@@ -316,6 +316,7 @@ static inline mf_gpu_va malum_tex_ensure_gpu_va(MalumV3DTexture *tex) {
         tex->_boHandle = tex->_viewOf->_boHandle;
         return tex->_gpuVa;
     }
+    if (tex->_rvTooLarge) return 0;
     if (tex->_iosurface && gDev.conn) {
         uint32_t sid = IOSurfaceGetID(tex->_iosurface);
         uint32_t h = 0;
