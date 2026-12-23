@@ -126,6 +126,67 @@ air_test mirror_bounds mirror_bounds
 air_test kernel_values grid_size texture_fence mix
 air_test fb_fetch fb_fetch
 air_test self_read self_read
+xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_strip "$root/tests/graphics/test_clip.c" -o clip \
+    "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" libdiagnostics.a "$out/lib/libmalum_mesa.a" \
+    "$out/obj/mfcs_zstd_stubs.o" -L"$("$llvm_config" --libdir)" "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
+./clip
+"$("$llvm_config" --bindir)/llvm-as" "$root/tests/graphics/air-unit/config.ll" -o config.bc
+xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_strip \
+    "$root/tests/graphics/test_config.c" -o config "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" \
+    libdiagnostics.a "$out/lib/libmalum_mesa.a" "$out/obj/mfcs_zstd_stubs.o" -L"$("$llvm_config" --libdir)" \
+    "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
+./config
+"$("$llvm_config" --bindir)/llvm-as" "$root/tests/graphics/air-unit/indirect.ll" -o indirect.bc
+xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_strip \
+    "$root/tests/graphics/test_indirect.c" -o indirect "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" \
+    libdiagnostics.a "$out/lib/libmalum_mesa.a" "$out/obj/mfcs_zstd_stubs.o" -L"$("$llvm_config" --libdir)" \
+    "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
+./indirect
+# the same shaders, for draws to count
+xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_strip \
+    "$root/tests/graphics/test_occlusion.c" -o occlusion "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" \
+    libdiagnostics.a "$out/lib/libmalum_mesa.a" "$out/obj/mfcs_zstd_stubs.o" -L"$("$llvm_config" --libdir)" \
+    "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
+./occlusion
+"$("$llvm_config" --bindir)/llvm-as" "$root/tests/graphics/air-unit/targets.ll" -o targets.bc
+xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_strip \
+    "$root/tests/graphics/test_targets.c" -o targets "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" \
+    libdiagnostics.a "$out/lib/libmalum_mesa.a" "$out/obj/mfcs_zstd_stubs.o" -L"$("$llvm_config" --libdir)" \
+    "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
+./targets
+"$("$llvm_config" --bindir)/llvm-as" "$root/tests/graphics/air-unit/mirror_bounds.ll" -o mirror_bounds.bc
+xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_strip \
+    "$root/tests/graphics/test_mirror_bounds.c" -o mirror_bounds "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" \
+    libdiagnostics.a "$out/lib/libmalum_mesa.a" "$out/obj/mfcs_zstd_stubs.o" -L"$("$llvm_config" --libdir)" \
+    "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
+./mirror_bounds
+"$("$llvm_config" --bindir)/llvm-as" "$root/tests/graphics/air-unit/grid_size.ll" -o grid_size.bc
+"$("$llvm_config" --bindir)/llvm-as" "$root/tests/graphics/air-unit/texture_fence.ll" -o texture_fence.bc
+"$("$llvm_config" --bindir)/llvm-as" "$root/tests/graphics/air-unit/mix.ll" -o mix.bc
+"$("$llvm_config" --bindir)/llvm-as" "$root/tests/graphics/air-unit/neighbours.ll" -o neighbours.bc
+xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_strip \
+    "$root/tests/graphics/test_kernel_values.c" -o kernel_values "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" \
+    libdiagnostics.a "$out/lib/libmalum_mesa.a" "$out/obj/mfcs_zstd_stubs.o" -L"$("$llvm_config" --libdir)" \
+    "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
+./kernel_values
+"$("$llvm_config" --bindir)/llvm-as" "$root/tests/graphics/air-unit/partial_groups.ll" -o partial_groups.bc
+xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_strip \
+    "$root/tests/graphics/test_partial_groups.c" -o partial_groups "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" \
+    libdiagnostics.a "$out/lib/libmalum_mesa.a" "$out/obj/mfcs_zstd_stubs.o" -L"$("$llvm_config" --libdir)" \
+    "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
+./partial_groups
+"$("$llvm_config" --bindir)/llvm-as" "$root/tests/graphics/air-unit/fb_fetch.ll" -o fb_fetch.bc
+xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_strip \
+    "$root/tests/graphics/test_fb_fetch.c" -o fb_fetch "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" \
+    libdiagnostics.a "$out/lib/libmalum_mesa.a" "$out/obj/mfcs_zstd_stubs.o" -L"$("$llvm_config" --libdir)" \
+    "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
+./fb_fetch
+"$("$llvm_config" --bindir)/llvm-as" "$root/tests/graphics/air-unit/self_read.ll" -o self_read.bc
+xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_strip \
+    "$root/tests/graphics/test_self_read.c" -o self_read "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" \
+    libdiagnostics.a "$out/lib/libmalum_mesa.a" "$out/obj/mfcs_zstd_stubs.o" -L"$("$llvm_config" --libdir)" \
+    "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
+./self_read
 
 for name in register_intervals byte_dot v3d71_cl merge icon_mips mfws; do
     if ! xcrun clang $CFLAGS -fsanitize=address,undefined -fno-sanitize-recover=all "$root/tests/graphics/test_$name.c" -o "$name" \
