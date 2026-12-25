@@ -1,61 +1,87 @@
-# Dragonfruit
+<h1 align="center">Dragonfruit</h1>
 
-Stock macOS 27.2.1, natively on a **Radxa Dragon Q8B** (Qualcomm SC8280XP, Adreno 690). No virtual machine, no Linux
-underneath.
+<p align="center"><strong>macOS 27, running directly on a Radxa Dragon Q8B.</strong><br>
+Qualcomm SC8280XP, Adreno 690, 4K over HDMI. No virtual machine, no Linux underneath.</p>
 
-Dragonfruit is built on [Project Malum](https://github.com/Cam396/ProjectMalum) by cam396, which runs macOS on the
-Raspberry Pi 5, and uses work from [Pectin](https://github.com/Cosmo/pectin). It adds the drivers, the boot path and a
-Vulkan back end for Metal that the Q8B needs. The full history of both sides is kept here.
+![The macOS desktop with Safari showing a test page: two icons and the words WebGL ok](docs/assets/q8b-desktop.png)
 
-**This is an experiment.** Use a board and a drive with nothing on them you need. The changes to macOS's boot weaken its
-security. There is no installer for the Q8B yet, and nothing here is a finished guide.
+*The real screen of the board on 25 December 2026, made smaller. Safari draws a test page with the Adreno 690.*
 
-## What works on the board (25 December 2026)
+Dragonfruit takes Apple's own build of macOS 27.2.1 (`26B131`), translates its kernel for the Q8B's processor and adds the
+drivers Apple never made. It is a port of [Project Malum](https://github.com/Cam396/ProjectMalum), which does this on the
+Raspberry Pi 5.
 
-One board has been tested.
+> [!WARNING]
+> This is an experiment, tested on one board. Use a drive with nothing on it you need. Starting macOS this way weakens its
+> security. There is no installer yet.
 
-| Part | State |
+## The goal
+
+A small computer next to the TV that is an **AirPlay receiver**, with sound over HDMI, using the receiver that is already
+in macOS.
+
+## What works
+
+| | State | Notes |
+|---|---|---|
+| **Desktop** | Works | 3840x2160, drawn by the GPU. About 54 frames a second in our measurement |
+| **Metal** | Partly | Through Vulkan, on Mesa's Turnip driver. [What is missing](#what-does-not-work-yet) |
+| **Safari** | Partly | Pages, WebGL and YouTube at 1080p60, but see the audio problem below |
+| **AirPlay** | Partly | Sound, and videos sent to the board. Mirroring has no picture |
+| **HDMI sound** | Works | Through the audio DSP |
+| **NVMe** | Works | As the system disk |
+| **Ethernet** | Works | |
+| **Bluetooth** | Partly | Keyboard and mouse. The mouse can drop out when Wi-Fi starts at the same time |
+| **Wi-Fi** | Partly | With a helper program of ours, not from the macOS menu |
+| **USB network to a Mac** | Slow | USB 2 only |
+| **OpenGL 4.6, Vulkan 1.3** | Partly | On the GPU, for programs started with our libraries |
+
+## What does not work yet
+
+- **Some videos do not start.** macOS puts back a limit for real-time threads that our kernel extension raises. Audio with
+  large buffers then fails to start, and the video waits for it. The cause is known, the fix is not written.
+- **Icons are missing** in YouTube's player.
+- **Video is decoded by the processor.** 4K at 60 frames a second drops frames.
+- **AirPlay mirroring** shows no picture, because macOS asks for Apple's video decoder.
+- **Sleep** does not work. Shutting down has hung or restarted the board.
+- **In Metal:** multisampling, layered rendering, and depth and stencil in separate textures.
+- **Protected video.** We do not work around copy protection.
+
+## How it works
+
+- **Boot.** A UEFI loader places the translated kernel and a small EL2 stub. macOS itself runs in EL1.
+- **Drivers.** One kernel extension brings storage, network, USB, display, sound, temperature and GPU.
+- **Graphics.** A Metal plug-in translates Apple's shader format and hands it to [Mesa's](https://www.mesa3d.org) Turnip, a
+  Vulkan driver, which talks to our kernel driver.
+
+| Folder | What is in it |
 |---|---|
-| Desktop | 3840x2160 over HDMI, drawn by the Adreno 690 through Metal |
-| Metal | Plug-in with a Vulkan back end on Mesa's Turnip. Gaps are listed below |
-| NVMe | System disk |
-| Ethernet, Bluetooth | Work. The mouse can drop out when Wi-Fi and Bluetooth start together |
-| HDMI sound | Through the audio DSP |
-| AirPlay receiver | Sound, and video sent as a stream |
-| Wi-Fi | Only with a helper program, not from the macOS menu |
-| USB network to a Mac | USB 2 only |
+| [`malum-kext`](malum-kext) | Kernel drivers. Files with `q8b` in the name are for this board |
+| [`malum-xlate`](malum-xlate) | Kernel translation, boot images, and the Q8B's loader in `q8b/` |
+| [`malum-vk`](malum-vk) | Metal on Vulkan, and the Turnip build |
+| [`malum-gl`](malum-gl) | OpenGL and Vulkan for programs |
+| [`malum-metal`](malum-metal), [`malum-air2v3d`](malum-air2v3d) | Metal plug-in and shader translation |
+| [`docs/research`](docs/research) | Notes and measurements, with dates |
 
-## Known problems
+Folders keep their names from Malum, so changes can move between the projects.
 
-- Videos in Safari can fail to start: macOS puts back a limit for real-time threads that our kext raises, and then
-  audio with large buffers does not start.
-- Some icons are missing in YouTube's player.
-- AirPlay screen mirroring has no picture.
-- Video is decoded by the processor. 4K at 60 frames a second drops frames.
-- Sleep does not work, and shutting down has hung or restarted the board.
-- Metal: multisampling, layered rendering and separate depth and stencil textures are not in this tree yet.
-- Protected video is not supported, and there are no plans to work around copy protection.
+## Build it
 
-## Where things are
+You need an Apple silicon Mac, your own copy of the macOS 27.2.1 IPSW, a heatsink with a fan and a 3.3 V USB serial adapter.
+**No software from Apple and no firmware from Qualcomm or Radxa is in this repository.**
 
-| Path | What |
-|---|---|
-| `malum-kext/` | Kernel drivers. Files with `q8b` in the name are for this board |
-| `malum-xlate/` | Kernel translation and boot images, with the Q8B's EFI loader in `q8b/` |
-| `malum-vk/` | Vulkan back end for Metal, and the Turnip build |
-| `malum-gl/` | OpenGL and Vulkan libraries for programs |
-| `malum-metal/`, `malum-air2v3d/` | Metal plug-in and shader translation |
-| `docs/research/` | Notes and measurements, with dates |
+Start with [the Q8B part of `malum-xlate`](malum-xlate/README.md#radxa-dragon-q8b-sc8280xp-experimental): it builds the image,
+runs it in QEMU and describes the first steps on the board. The [design](docs/superpowers/specs/2026-12-16-radxa-dragon-q8b-port-design.md)
+and the [hardware inventory](docs/research/2026-12-19-q8b-hardware-inventory.md) explain the rest. Some of these notes are
+older than the table above.
 
-The names of folders and files stay as they are in Malum, so that changes can move between the two projects. The
-Raspberry Pi 5 code is still here. For a Pi, use Project Malum itself.
+**Have a Raspberry Pi 5?** Use [Project Malum](https://github.com/Cam396/ProjectMalum) itself.
 
-## What you have to bring
+## Credits
 
-No Apple software and no Qualcomm or Radxa firmware is in this repository. You need your own copies.
+Dragonfruit stands on [Project Malum](https://github.com/Cam396/ProjectMalum) by cam396 and its contributors, on
+[Pectin](https://github.com/Cosmo/pectin), on Mesa's Turnip and on code from UniXNU. Linux and Radxa's board support showed
+how the hardware is driven.
 
-## License
-
-[MIT](LICENSE), with the exceptions in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and `REUSE.toml`.
-
+[MIT license](LICENSE), with the exceptions in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and `REUSE.toml`.
 Not affiliated with Apple, Qualcomm, Radxa or Raspberry Pi.
