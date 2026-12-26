@@ -140,7 +140,7 @@ static unsigned instructions(VkPipeline p, bool fragment) {
     return 0;
 }
 /* Consumes neither shader. */
-static struct result compile(nir_shader *s) {
+static struct result compile(nir_shader *s, const struct mf_air_info *info) {
     struct result res = {VK_ERROR_UNKNOWN};
     const bool cs = s->info.stage == MESA_SHADER_COMPUTE, fs = s->info.stage == MESA_SHADER_FRAGMENT;
     D(vkCreateDescriptorSetLayout);
@@ -173,6 +173,20 @@ static struct result compile(nir_shader *s) {
             cf[rt] = io_format(v->type);
         }
     struct air_vk_layout l;
+    if (cs) {
+        /* One generic dispatch: the function's workgroup size, and 64 bytes for a threadgroup buffer of any length. */
+        struct air_vk_dispatch d = {0};
+        for (unsigned i = 0; i < 3; i++)
+            d.local[i] = s->info.workgroup_size[i] ? s->info.workgroup_size[i] : (i == 0 ? 64 : 1);
+        for (unsigned i = 0; i < MF_AIR_MAX_TG_BUFFERS; i++)
+            if (info->tg_buffer_mask >> i & 1)
+                d.threadgroup_length[i] = info->tg_buffer_size[i] ? info->tg_buffer_size[i] : 64;
+        const char *why = NULL;
+        if (!air_vk_lower_compute(s, info, &d, &why)) {
+            res.why = why;
+            return res;
+        }
+    }
     if (!air_vk_lower(s, 0, samples, storage, &l)) {
         res.why = l.unsupported;
         return res;
@@ -284,7 +298,7 @@ static bool one(const void *bc, size_t size, const char *name, const struct mf_a
     c->stage[info->stage == MESA_SHADER_VERTEX ? 0 : info->stage == MESA_SHADER_FRAGMENT ? 1 : 2]++;
     c->fetch += info->fb_fetch_mask != 0;
     if (verbose) printf("  %s %s\n", name, what);
-    const struct result r = compile(s);
+    const struct result r = compile(s, info);
     ralloc_free(s);
     if (r.r == VK_SUCCESS && r.instrs) {
         c->good++;

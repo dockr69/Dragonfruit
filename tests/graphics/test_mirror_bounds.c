@@ -46,8 +46,8 @@ int main(void)
       return 1;
    }
    struct mfrp_draw_state st = { .pipeline = p };
-   struct mfrp_buffer_reads r[7];
-   for (unsigned i = 1; i < 7; ++i)
+   struct mfrp_buffer_reads r[8];
+   for (unsigned i = 1; i < 8; ++i)
       check(mfrp_buffer_reads(&st, 0, i, &r[i]) && r[i].arg_end == UINT64_MAX, "pointer arguments");
    uint64_t e = 0;
    /* verts[vid]: 16 bytes per vertex */
@@ -66,6 +66,12 @@ int main(void)
    /* prev[vid - 1]: vid 0 reads 4 * 0xffffffff bytes on, wrapped; no bound holds */
    for (uint64_t V = 0; V < 300; V += 13)
       check(!end_of(&r[6], V, 0, &e), "wrapping index");
+   /* bytes[char vertex_id]: 4 bytes per vertex; the bound holds while the offset stays below 2^8 */
+   for (uint64_t V = 0; V < 63; V += 7)
+      check(end_of(&r[7], V, 0, &e) && e >= 4 * V + 4 && e <= 2 * (4 * V + 4) && !r[7].ptr_i,
+            "char vertex_id index");
+   check(!end_of(&r[7], 63, 0, &e) && !end_of(&r[7], 256, 0, &e) && !end_of(&r[7], 300, 0, &e),
+         "char vertex_id index past its limit");
    mfrp_pipeline_destroy(p);
    if (failed) return 1;
    puts("PASS pointer argument read bounds: vertex and instance indexed, constant, loaded and wrapping offsets");
