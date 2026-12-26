@@ -1100,7 +1100,8 @@ static NSError *rv_make_error(NSInteger code, const char *msg) {
  * without archives the option changes nothing, as on Apple's driver. WindowServer keeps getting the pipeline: what
  * its compositor does on nil has not been tried. */
 static BOOL rv_archive_miss(id desc, NSUInteger opts, NSError **err) {
-    if (!(opts & (1u << 2)) || gDev.isWindowServer || ![rv_msg_o(desc, @selector(binaryArchives)) count]) return NO;
+    if (!(opts & (1u << 2)) || gDev.isWindowServer || ![rv_msg_o(desc, @selector(binaryArchives)) count])
+        return NO;
     if (err) *err = rv_make_error(3, "the pipeline's functions are in none of the binary archives");
     return YES;
 }
@@ -1850,7 +1851,8 @@ static void malum_warn_stub_library(void) {
     return [self newDefaultLibrary];
 }
 - (id)newRenderPipelineStateWithDescriptor:(id)desc options:(NSUInteger)opts reflection:(id *)refl error:(NSError **)err {
-    id pso = rv_archive_miss(desc, opts, err) ? nil : [self newRenderPipelineStateWithDescriptor:desc error:err];
+    id pso =
+        rv_archive_miss(desc, opts, err) ? nil : [self newRenderPipelineStateWithDescriptor:desc error:err];
     if (refl) *refl = pso ? reflect_render_pipeline(desc, opts) : nil;
     return pso;
 }

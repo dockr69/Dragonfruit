@@ -447,9 +447,9 @@ static void seeds(void) {
     [t getBytes:px bytesPerRow:256 fromRegion:all mipmapLevel:0];
     seed(s, "getBytes");
     [[t newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB] replaceRegion:all
-                                                                     mipmapLevel:0
-                                                                       withBytes:px
-                                                                     bytesPerRow:256];
+                                                                       mipmapLevel:0
+                                                                         withBytes:px
+                                                                       bytesPerRow:256];
     seed(s, "replaceRegion on a view");
     clear(t);
     seed(s, "a render pass");
@@ -524,19 +524,23 @@ static void seeds(void) {
 static void outcome(const char *what, id pso, id reflection, NSError *e) {
     const uint8_t got[3] = {pso != nil, reflection != nil, e != nil};
     keep(got, sizeof got);
-    printf("     %s: %s: pipeline %d, reflection %d, error %d\n", dev.name.UTF8String, what, got[0], got[1], got[2]);
+    printf("     %s: %s: pipeline %d, reflection %d, error %d\n", dev.name.UTF8String, what, got[0], got[1],
+           got[2]);
 }
 static void archive_miss(void) {
     static id<MTLBinaryArchive> empty;
     NSError *e = nil;
     if (!empty)
-        empty = [MTLCreateSystemDefaultDevice() newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new]
-                                                                         error:&e];
+        empty =
+            [MTLCreateSystemDefaultDevice() newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new]
+                                                                     error:&e];
     if (!need(empty, @"archive", e)) return;
     const MTLPipelineOption fail = MTLPipelineOptionFailOnBinaryArchiveMiss;
     for (int step = 0; step < 3; ++step) {
         NSArray *archives = step == 0 ? nil : step == 1 ? @[] : @[ empty ];
-        const char *which = step == 0 ? "no archives" : step == 1 ? "no archive in the array" : "an empty archive";
+        const char *which = step == 0   ? "no archives"
+                            : step == 1 ? "no archive in the array"
+                                        : "an empty archive";
         MTLRenderPipelineDescriptor *r = [MTLRenderPipelineDescriptor new];
         r.vertexFunction = [lib newFunctionWithName:@"quad_vertex"];
         r.fragmentFunction = [lib newFunctionWithName:@"quad_fragment"];
@@ -567,8 +571,8 @@ static void archive_miss(void) {
         else {
             [dev newRenderPipelineStateWithDescriptor:r
                                               options:fail
-                                    completionHandler:^(id<MTLRenderPipelineState> p, MTLRenderPipelineReflection *x,
-                                                        NSError *err) {
+                                    completionHandler:^(id<MTLRenderPipelineState> p,
+                                                        MTLRenderPipelineReflection *x, NSError *err) {
                                       ap = p, ar = x, ae = err;
                                       dispatch_semaphore_signal(done);
                                     }];
@@ -577,7 +581,8 @@ static void archive_miss(void) {
         outcome([NSString stringWithFormat:@"render later, %s", which].UTF8String, ap, ar, ae);
         NSError *plain = nil;
         id pp = [dev newRenderPipelineStateWithDescriptor:r options:0 reflection:nil error:&plain];
-        outcome([NSString stringWithFormat:@"render without the option, %s", which].UTF8String, pp, nil, plain);
+        outcome([NSString stringWithFormat:@"render without the option, %s", which].UTF8String, pp, nil,
+                plain);
     }
 }
 /* A command buffer behind an event is encoded now and run later: what its encoders were given is free afterwards. */
@@ -603,7 +608,8 @@ static void recorded(void) {
     const uint8_t freed = !gone;
     keep(&freed, 1);
     keep(to.contents, 256);
-    printf("     %s: the recorded copy's source is %s\n", dev.name.UTF8String, freed ? "free" : "still there");
+    printf("     %s: the recorded copy's source is %s\n", dev.name.UTF8String,
+           freed ? "free" : "still there");
 }
 
 /* Without a GPU: memory works, a copy and a pipeline are refused with a reason */

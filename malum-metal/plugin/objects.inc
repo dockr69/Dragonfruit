@@ -360,8 +360,7 @@ static inline void rv_tex_seed_done(MalumV3DTexture *r) {
     if (!r) return;
     const uint32_t before = r->_iosurface ? IOSurfaceGetSeed(r->_iosurface) : 0;
     rv_tex_bump_seed(r);
-    if (r->_iosurface && before == r->_lastIosurfSeed)
-        r->_lastIosurfSeed = IOSurfaceGetSeed(r->_iosurface);
+    if (r->_iosurface && before == r->_lastIosurfSeed) r->_lastIosurfSeed = IOSurfaceGetSeed(r->_iosurface);
 }
 static inline void rv_tex_mark_gpu_drew(MalumV3DTexture *t, int skippedPostSync) {
     rv_tex_finish_gpu_draw(t, skippedPostSync, ++gMalumTexGen);
