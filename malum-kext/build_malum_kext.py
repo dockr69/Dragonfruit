@@ -21,6 +21,8 @@ RO/RX split and per-file optimisation layout adopted from Pectin by Cosmo
 
 Single-instruction hook in bsd_init:
   - 0xfffffe000a474e8c: `bl _IOFindBSDRoot` -> `bl <target entry>` (ENTRY_SYMBOL)
+
+q8b only: the real-time limit is computed as timer/16 (kpi_rt_quantum.py).
 """
 
 from __future__ import annotations
@@ -830,6 +832,7 @@ def main() -> None:
     struct.pack_into("<I", kc, hook_off, new_insn)
 
     import gen_vma2_kpi
+    import kpi_rt_quantum
 
     ref = args.kc_ref.read_bytes()
     kc_syms, _ = gen_vma2_kpi.load_symbols(args.kc_ref)
@@ -849,6 +852,11 @@ def main() -> None:
     if cur_vmm not in (0xD503237F, 0xD503245F, new_vmm) and not cur_is_kext_b:
         raise RuntimeError(f"Unexpected instruction at sysctl_hv_vmm_present {vmm_target_va:#x}: {cur_vmm:#010x}")
     struct.pack_into("<I", kc, vmm_off, new_vmm)
+
+    if args.target == "q8b":  # CoreAudio's real-time threads on a 19.2 MHz timer (kpi_rt_quantum.py)
+        limit_va = kpi_rt_quantum.find_max_rt_quantum(ref, kc_syms, VIRT_BASE)
+        rt_va = kpi_rt_quantum.raise_max_rt_quantum(kc, limit_va, VIRT_BASE)
+        print(f"{tag} real-time limit: timer/16 instead of timer/20 @ {rt_va:#x}")
 
     if pi5:
         halt_va = hook_halt(kc, syms["malum_halt_hook"])

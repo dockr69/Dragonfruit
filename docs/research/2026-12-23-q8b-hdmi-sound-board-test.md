@@ -118,5 +118,9 @@ Open: who runs the fan while the ADSP is up, and how it is with the ADSP's fan s
 
 Safari asks for buffers of 4096 frames (85 ms). coreaudiod then wants a real-time thread with a computation of 1,200,000
 ticks, 50 ms at 24 MHz but 62.5 ms at this board's 19.2 MHz, and XNU's limit is 50 ms: measured, 960,000 ticks are
-accepted and 960,001 are not. The kext now raises that limit at boot (`malum-kext/rt_quantum.hpp`; the variable is
-found by `malum-kext/kpi_rt_quantum.py`). After that a device test with 512, 2048 and 4096 frames started each time.
+accepted and 960,001 are not. The kext first raised that limit once at boot; the running board showed 960,000 again
+later. `sched_timebase_init` (`0xfffffe0009f65988`, timer/20 stored at `0xfffffe000abb6b70`) runs from
+`rtclock_init`, which `clock_init` calls on the boot CPU and again each time a CPU is brought up or back from offline
+(XNU `processor_cpu_reinit`). The Q8B build therefore changes the computation itself to timer/16, 62.5 ms
+(`malum-kext/kpi_rt_quantum.py`). With the value raised once, a device test with 512, 2048 and 4096 frames started each
+time; the changed computation has not run on the board yet. Which event brings a CPU up again on the board is not known.
