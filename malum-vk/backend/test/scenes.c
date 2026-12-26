@@ -958,5 +958,6 @@ void scenes(void) {
     counting();
     kernels();
     own_kernels();
+    scenes_ycbcr();
     clear();
 }

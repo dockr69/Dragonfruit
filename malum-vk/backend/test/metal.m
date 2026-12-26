@@ -6,6 +6,8 @@
 #include "mfcs_fill_buffer_air.h"
 #include "mfcs_mip3d_air.h"
 #include "mfcs_mip_air.h"
+#include "mfcs_ycbcr_load_air.h"
+#include "mfcs_ycbcr_store_air.h"
 
 static id<MTLDevice> dev;
 static id<MTLCommandQueue> queue;
@@ -38,8 +40,10 @@ const void *metal_bitcode(const char *function, size_t *size) {
     } own[] = {{MFCS_COPY_KERNEL, kMfcsCopyAir, sizeof kMfcsCopyAir},
                {MFCS_FILL_KERNEL, kMfcsFillAir, sizeof kMfcsFillAir},
                {MFCS_MIP_KERNEL, kMfcsMipAir, sizeof kMfcsMipAir},
-               {MFCS_MIP3D_KERNEL, kMfcsMip3DAir, sizeof kMfcsMip3DAir}};
-    for (unsigned i = 0; i < 4; i++)
+               {MFCS_MIP3D_KERNEL, kMfcsMip3DAir, sizeof kMfcsMip3DAir},
+               {MFCS_YCC_STORE_KERNEL, kMfcsYccStoreAir, sizeof kMfcsYccStoreAir},
+               {MFCS_YCC_LOAD_KERNEL, kMfcsYccLoadAir, sizeof kMfcsYccLoadAir}};
+    for (unsigned i = 0; i < 6; i++)
         if (!strcmp(function, own[i].name)) return *size = own[i].size, own[i].air;
     static NSMutableDictionary<NSString *, NSData *> *all;
     if (!all) all = [NSMutableDictionary new];

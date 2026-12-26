@@ -45,4 +45,5 @@ void *test_surface_memory(void);                       /* the newest one's */
 void scene_check(void);
 unsigned checks(void); /* what has no counterpart in Metal; the number that failed */
 void scenes(void);
+void scenes_ycbcr(void); /* part of scenes() */
 #endif
