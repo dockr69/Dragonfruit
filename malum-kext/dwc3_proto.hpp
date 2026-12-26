@@ -17,11 +17,17 @@ enum class TrbType : uint8_t {
     ControlSetup = 2,
     ControlStatus2 = 3,
     ControlStatus3 = 4,
-    ControlData = 5
+    ControlData = 5,
+    Link = 8
 };
 
 /* A TRB the hardware owns (HWO set). */
 Trb make_trb(uint64_t dma, uint32_t len, TrbType type, bool last, bool ioc, bool chain) noexcept;
+/* A queued bulk request (IOC, no LST). chain: the next TRB belongs to it (its zero-length packet) and carries the
+ * interrupt. out: a short packet completes this TRB only (CSP) and raises an event (ISP/IMI). */
+Trb make_bulk_trb(uint64_t dma, uint32_t len, bool chain, bool out) noexcept;
+/* Closes a ring: the controller goes on at `ring`. Never written back, so it is owned for good. */
+Trb make_link_trb(uint64_t ring) noexcept;
 bool trb_owned_by_hw(const Trb &trb) noexcept;
 /* Bytes the hardware did not transfer, after completion. */
 uint32_t trb_remaining(const Trb &trb) noexcept;
@@ -50,10 +56,14 @@ struct DepCmd {
     uint32_t par0, par1, par2, cmd;
 };
 /* ep_type: 0 control, 1 isochronous, 2 bulk, 3 interrupt. */
-DepCmd depcfg(uint8_t phys, uint8_t ep_type, uint16_t mps, uint8_t fifo, uint8_t burst, bool modify) noexcept;
+/* queued: a ring endpoint, which reports each TRB (XferInProgress) and never ends its transfer. */
+DepCmd depcfg(uint8_t phys, uint8_t ep_type, uint16_t mps, uint8_t fifo, uint8_t burst, bool modify,
+              bool queued = false) noexcept;
 DepCmd depxfercfg() noexcept;
 DepCmd depstartcfg() noexcept;
 DepCmd start_transfer(uint64_t trb_dma) noexcept;
+/* Has the controller read the ring of the running transfer again. */
+DepCmd update_transfer(uint8_t resource) noexcept;
 DepCmd end_transfer(uint8_t resource, bool force) noexcept;
 DepCmd set_stall() noexcept;
 DepCmd clear_stall() noexcept;

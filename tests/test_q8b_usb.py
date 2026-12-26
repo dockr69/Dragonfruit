@@ -75,6 +75,15 @@ class TestUsbEpq(unittest.TestCase):
     def test_flush_without_restart_keeps_queue(self):
         self.run_case("flush_without_restart_keeps_queue")
 
+    def test_depth_keeps_four_in_flight(self):
+        self.run_case("depth_keeps_four_in_flight")
+
+    def test_depth_flush_hands_back_once(self):
+        self.run_case("depth_flush_hands_back_once")
+
+    def test_depth_refusal_keeps_the_order(self):
+        self.run_case("depth_refusal_keeps_the_order")
+
 
 class TestUsbStats(unittest.TestCase):
     """The per-direction throughput counters under usbdev_q8b (boot arg malum_usb_stats=1)."""
@@ -157,6 +166,65 @@ class TestUsb3Probe(unittest.TestCase):
         self.run_case("speed_choice")
 
 
+class TestDwc3Ring(unittest.TestCase):
+    """Several requests per bulk endpoint (boot arg malum_usb_queue) against a model of a TRB ring."""
+
+    @classmethod
+    def setUpClass(cls):
+        cxx = shutil.which("clang++") or shutil.which("g++")
+        if not cxx:
+            raise unittest.SkipTest("no host C++ compiler")
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.exe = Path(tmp.name) / "dwc3_ring_driver"
+        subprocess.run([cxx, "-std=c++20", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I", KEXT,
+                        TESTS / "dwc3_ring_driver.cpp", KEXT / "dwc3_dev.cpp", KEXT / "dwc3_proto.cpp",
+                        "-o", cls.exe], check=True)
+
+    def run_case(self, name):
+        result = subprocess.run([self.exe, name], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_queues_ahead(self):
+        self.run_case("queues_ahead")
+
+    def test_completions_follow_the_trbs(self):
+        self.run_case("completions_follow_the_trbs")
+
+    def test_ring_wraps(self):
+        self.run_case("ring_wraps")
+
+    def test_zlp_pairs_cross_the_link(self):
+        self.run_case("zlp_pairs_cross_the_link")
+
+    def test_short_out_packet_in_the_middle(self):
+        self.run_case("short_out_packet_in_the_middle")
+
+    def test_abort_with_several_in_flight(self):
+        self.run_case("abort_with_several_in_flight")
+
+    def test_reset_and_disconnect_while_busy(self):
+        self.run_case("reset_and_disconnect_while_busy")
+
+    def test_stall_deactivate_and_halt_end_transfers(self):
+        self.run_case("stall_deactivate_and_halt_end_transfers")
+
+    def test_update_failure_hands_everything_back(self):
+        self.run_case("update_failure_hands_everything_back")
+
+    def test_same_at_superspeed(self):
+        self.run_case("same_at_superspeed")
+
+    def test_many_completions_in_one_poll(self):
+        self.run_case("many_completions_in_one_poll")
+
+    def test_init_needs_a_ring(self):
+        self.run_case("init_needs_a_ring")
+
+    def test_fifo_and_backend_agree(self):
+        self.run_case("fifo_and_backend_agree")
+
+
 class TestDwc3Dev(unittest.TestCase):
     """The device-mode driver's register sequences and event handling (plan Task 6)."""
 
@@ -167,6 +235,9 @@ class TestDwc3Dev(unittest.TestCase):
     def run_case(self, name):
         result = subprocess.run([self.exe, name], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_single_request_trace_unchanged(self):
+        self.run_case("single_request_trace_unchanged")
 
     def test_init_sequence(self):
         self.run_case("init_sequence")

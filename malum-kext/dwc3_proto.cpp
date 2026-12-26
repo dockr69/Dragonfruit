@@ -4,13 +4,15 @@ namespace malum::dwc3 {
 namespace {
 
 constexpr uint32_t kTrbHwo = 1u << 0, kTrbLst = 1u << 1, kTrbChn = 1u << 2, kTrbIoc = 1u << 11;
+constexpr uint32_t kTrbCsp = 1u << 3, kTrbIspImi = 1u << 10;
 constexpr uint32_t kTrbSizeMask = 0x00ffffffu;
 
 constexpr uint32_t kCmdSetEpConfig = 1, kCmdSetXferResource = 2, kCmdSetStall = 4, kCmdClearStall = 5,
-                   kCmdStartTransfer = 6, kCmdEndTransfer = 8, kCmdStartConfig = 9;
+                   kCmdStartTransfer = 6, kCmdUpdateTransfer = 7,
+                   kCmdEndTransfer = 8, kCmdStartConfig = 9;
 constexpr uint32_t kCmdIoc = 1u << 8, kCmdAct = 1u << 10, kCmdForceRm = 1u << 11;
 
-constexpr uint32_t kCfgXferCompleteEn = 1u << 8, kCfgXferNotReadyEn = 1u << 10;
+constexpr uint32_t kCfgXferCompleteEn = 1u << 8, kCfgXferInProgressEn = 1u << 9, kCfgXferNotReadyEn = 1u << 10;
 constexpr uint32_t kCfgActionModify = 2u << 30;
 
 DepCmd command(uint32_t cmd) noexcept {
@@ -25,6 +27,16 @@ Trb make_trb(uint64_t dma, uint32_t len, TrbType type, bool last, bool ioc, bool
     if (chain) ctrl |= kTrbChn;
     if (ioc) ctrl |= kTrbIoc;
     return Trb{static_cast<uint32_t>(dma), static_cast<uint32_t>(dma >> 32), len & kTrbSizeMask, ctrl};
+}
+
+Trb make_bulk_trb(uint64_t dma, uint32_t len, bool chain, bool out) noexcept {
+    Trb t = make_trb(dma, len, TrbType::Normal, false, !chain, chain);
+    if (out) t.ctrl |= kTrbCsp | kTrbIspImi;
+    return t;
+}
+
+Trb make_link_trb(uint64_t ring) noexcept {
+    return make_trb(ring, 0u, TrbType::Link, false, false, false);
 }
 
 bool trb_owned_by_hw(const Trb &trb) noexcept {
@@ -54,13 +66,13 @@ Event decode_event(uint32_t raw) noexcept {
     return e;
 }
 
-DepCmd depcfg(uint8_t phys, uint8_t ep_type, uint16_t mps, uint8_t fifo, uint8_t burst,
-              bool modify) noexcept {
+DepCmd depcfg(uint8_t phys, uint8_t ep_type, uint16_t mps, uint8_t fifo, uint8_t burst, bool modify,
+              bool queued) noexcept {
     DepCmd c = command(kCmdSetEpConfig);
     c.par0 =
         ((ep_type & 0x3u) << 1) | ((mps & 0x7ffu) << 3) | ((fifo & 0x1fu) << 17) | ((burst & 0xfu) << 22);
     if (modify) c.par0 |= kCfgActionModify;
-    c.par1 = kCfgXferCompleteEn | ((phys & 0x1fu) << 25);
+    c.par1 = (queued ? kCfgXferInProgressEn : kCfgXferCompleteEn) | ((phys & 0x1fu) << 25);
     if (phys <= 1) c.par1 |= kCfgXferNotReadyEn;
     return c;
 }
@@ -80,6 +92,10 @@ DepCmd start_transfer(uint64_t trb_dma) noexcept {
     c.par0 = static_cast<uint32_t>(trb_dma >> 32);
     c.par1 = static_cast<uint32_t>(trb_dma);
     return c;
+}
+
+DepCmd update_transfer(uint8_t resource) noexcept {
+    return command(kCmdUpdateTransfer | (static_cast<uint32_t>(resource & 0x7fu) << 16));
 }
 
 DepCmd end_transfer(uint8_t resource, bool force) noexcept {

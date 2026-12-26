@@ -27,6 +27,7 @@ constexpr uint32_t GCTL = 0xc110, GEVNTADRLO = 0xc400, GEVNTADRHI = 0xc404, GEVN
                    GEVNTCOUNT = 0xc40c, GUSB3PIPECTL = 0xc2c0;
 constexpr uint32_t kRunStop = 1u << 31, kCsftrst = 1u << 30, kCmdAct = 1u << 10;
 constexpr uint64_t kDmaPa = 0x80000000ull;
+constexpr uint64_t kSingleRequestTrace = 0x47afca879c99751full;
 
 struct Write {
     bool core;
@@ -702,6 +703,63 @@ bool poll_delay_policy() {
     return true;
 }
 
+/* One request at a time (the default): every register write and every bulk and interrupt TRB over a scripted
+ * session, as one FNV-1a value taken from the driver before requests could be queued. */
+bool single_request_trace_unchanged() {
+    uint64_t hash = 0xcbf29ce484222325ull;
+    const auto mix = [&hash](uint32_t v) {
+        for (int i = 0; i < 4; ++i)
+            hash = (hash ^ ((v >> (8 * i)) & 0xffu)) * 0x100000001b3ull;
+    };
+    const auto trbs = [&mix](uint32_t phys) {
+        for (uint32_t i = 0; i < 8u; ++i) {
+            uint32_t w = 0;
+            std::memcpy(&w, g_dma + 4096 + 64 * phys + 4 * i, 4);
+            mix(w);
+        }
+    };
+    dwc3::Env e = env();
+    e.speed = 4u;
+    CHECK(dwc3::dev_init(e));
+    const auto hw = dwc3::dev_backend();
+    hw.connect(true);
+    g_core[DSTS] = 4u;
+    inject(dev_event(2));
+    (void)dwc3::dev_poll();
+    hw.set_address(3);
+    CHECK(hw.activate(0x81, 2, 1024) && hw.activate(0x02, 2, 1024) && hw.activate(0x83, 3, 16));
+    for (uint32_t round = 0; round < 3u; ++round) {
+        CHECK(hw.queue(0x81, 0x90000000ull, 2048, true) && hw.queue(0x02, 0x90010000ull, 3000, false));
+        CHECK(hw.queue(0x83, 0x90020000ull, 16, false) && !hw.queue(0x81, 0x90000000ull, 4, false));
+        trbs(3), trbs(4), trbs(7);
+        inject(ep_event(3, 1));
+        inject(ep_event(4, 1));
+        inject(ep_event(7, 1));
+        (void)dwc3::dev_poll();
+        CHECK(hw.queue(0x81, 0x90000000ull, 100, false) && hw.queue(0x02, 0x90010000ull, 1024, false));
+        trbs(3), trbs(4);
+        if (round == 0u) hw.abort(0x81), hw.abort(0x02);
+        if (round == 1u) hw.stall(0x81, true), hw.stall(0x81, false), hw.abort(0x81), hw.abort(0x02);
+        if (round == 2u) inject(dev_event(1)), (void)dwc3::dev_poll();
+        inject(ep_event(3, 1));
+        (void)dwc3::dev_poll();
+    }
+    CHECK(hw.queue(0x81, 0x90000000ull, 100, false));
+    hw.deactivate(0x81);
+    CHECK(hw.queue(0x02, 0x90010000ull, 1024, false));
+    inject(dev_event(0));
+    (void)dwc3::dev_poll();
+    CHECK(hw.halt());
+    for (const Write &w : g_writes)
+        mix(w.core), mix(w.off), mix(w.val);
+    for (const std::string &c : g_calls)
+        for (const char ch : c)
+            mix(static_cast<uint8_t>(ch));
+    if (hash != kSingleRequestTrace) std::fprintf(stderr, "trace 0x%llx\n", static_cast<unsigned long long>(hash));
+    CHECK(hash == kSingleRequestTrace);
+    return true;
+}
+
 struct Case {
     const char *name;
     bool (*fn)();
@@ -736,6 +794,7 @@ const Case kCases[] = {
     {"end_transfer_is_waited_for", end_transfer_is_waited_for},
     {"activity_counts_queue_and_events", activity_counts_queue_and_events},
     {"poll_delay_policy", poll_delay_policy},
+    {"single_request_trace_unchanged", single_request_trace_unchanged},
 };
 
 } // namespace

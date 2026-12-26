@@ -3,9 +3,10 @@
  * the NCM function and its network interface. Hook semantics follow AppleVirtIOUSBDeviceController, the one
  * in-kernel controller (usbdev_abi.hpp, spec "Recovered contract").
  *
- * Data goes through one physically contiguous bounce buffer per endpoint: the family's buffers need not be
- * contiguous, and the controller DMAs physical addresses (the stub leaves its stream ID in bypass). Each endpoint
- * runs one transfer at a time from a FIFO of the family's requests.
+ * Data goes through physically contiguous bounce buffers: the family's buffers need not be contiguous, and the
+ * controller DMAs physical addresses (the stub leaves its stream ID in bypass). Each endpoint runs one transfer at a
+ * time from a FIFO of the family's requests; with UsbHw::bulk_depth > 1 a bulk endpoint runs that many, each in its
+ * own bounce buffer, so the next block is with the controller while the current one is on the wire.
  */
 
 #include "usbdev_q8b.hpp"
@@ -34,13 +35,17 @@ constexpr uint32_t kWatchMs = 30000u;
 void *const kTagCtrlOutData = reinterpret_cast<void *>(1);
 void *const kTagCtrlOutStatus = reinterpret_cast<void *>(2);
 
+struct Bounce {
+    IOBufferMemoryDescriptor *md;
+    uint8_t *va;
+    uint64_t pa;
+};
+
 struct Ep {
     bool active, stalled;
     uint8_t type;
     uint16_t mps;
-    IOBufferMemoryDescriptor *bounce;
-    uint8_t *va;
-    uint64_t pa;
+    Bounce bounce[kMaxBulkDepth]; /* one per FIFO slot; [0] also for endpoint 0 */
     uint32_t cap;
     EpQueue fifo;
 };
@@ -83,30 +88,38 @@ const OSMetaClass *dev_getMetaClass(const void *) noexcept {
 }
 void dtor_noop(void *) noexcept {}
 
-bool ensure_bounce(Ep &e, uint32_t cap) noexcept {
-    if (e.bounce && e.cap >= cap) return true;
-    if (e.bounce) { /* M4: the address was an interrupt endpoint before and is bulk now; the caller idled it */
-        kpi_OSObject_release(reinterpret_cast<const OSObject *>(e.bounce));
-        e.bounce = nullptr;
-        e.va = nullptr;
-        e.pa = 0u;
-        e.cap = 0u;
-    }
+bool alloc_bounce(Bounce &b, uint32_t cap) noexcept {
     IOBufferMemoryDescriptor *md = kpi_IOBufferMemoryDescriptor_withOptions(
         kIOMemoryPhysicallyContiguous | kIODirectionBoth, cap, 4096u);
     if (!md) return false;
     IOByteCount seg = 0u;
-    e.va = static_cast<uint8_t *>(kpi_IOBufferMemoryDescriptor_getBytesNoCopy(md));
-    e.pa = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(reinterpret_cast<IOMemoryDescriptor *>(md), 0u,
-                                                            &seg, 0u);
-    if (!e.va || !e.pa || seg < cap) {
+    b.va = static_cast<uint8_t *>(kpi_IOBufferMemoryDescriptor_getBytesNoCopy(md));
+    b.pa = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(reinterpret_cast<IOMemoryDescriptor *>(md), 0u, &seg,
+                                                            0u);
+    if (!b.va || !b.pa || seg < cap) {
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(md));
-        e.va = nullptr;
+        b = Bounce{};
         return false;
     }
-    e.bounce = md;
-    e.cap = cap;
+    b.md = md;
     return true;
+}
+
+/* `slots` buffers of at least cap bytes; how many there are now, 0 when not even one. */
+uint32_t ensure_bounce(Ep &e, uint32_t cap, uint32_t slots) noexcept {
+    if (e.cap < cap) { /* M4: the address was an interrupt endpoint before and is bulk now; the caller idled it */
+        for (Bounce &b : e.bounce) {
+            if (b.md) kpi_OSObject_release(reinterpret_cast<const OSObject *>(b.md));
+            b = Bounce{};
+        }
+        e.cap = 0u;
+    }
+    const uint32_t bytes = e.cap ? e.cap : cap;
+    uint32_t have = 0u;
+    while (have < slots && (e.bounce[have].md || alloc_bounce(e.bounce[have], bytes)))
+        ++have;
+    if (have != 0u) e.cap = bytes;
+    return have;
 }
 
 uint32_t length_of(void *tag) noexcept {
@@ -115,9 +128,10 @@ uint32_t length_of(void *tag) noexcept {
     return static_cast<uint32_t>(at<uint64_t>(tag, abi::kReqLength));
 }
 
-/* EpOps.start: the bounce buffer takes the request (IN data copied in), then the hardware takes the buffer. */
-int32_t start_request(uint8_t addr, void *tag) noexcept {
+/* EpOps.start: the slot's bounce buffer takes the request (IN data copied in), then the hardware takes it. */
+int32_t start_request(uint8_t addr, void *tag, uint32_t slot) noexcept {
     Ep &e = ep(addr);
+    const Bounce &b = e.bounce[slot];
     const uint32_t len = length_of(tag);
     const bool in = (addr & 0x80u) != 0u;
     if (len > e.cap) {
@@ -125,33 +139,34 @@ int32_t start_request(uint8_t addr, void *tag) noexcept {
         return kIOReturnBadArgument;
     }
     if (in && len != 0u)
-        kpi_IOMemoryDescriptor_readBytes(at<IOMemoryDescriptor *>(tag, abi::kReqBuffer), 0u, e.va, len);
+        kpi_IOMemoryDescriptor_readBytes(at<IOMemoryDescriptor *>(tag, abi::kReqBuffer), 0u, b.va, len);
     /* The controller is not DMA-coherent: IN data reaches memory, OUT data finds no dirty line over it. */
-    if (len != 0u) cpu_cache_clean_inv(e.va, len);
+    if (len != 0u) cpu_cache_clean_inv(b.va, len);
     const bool whole = e.mps != 0u && len != 0u && len % e.mps == 0u;
     const uint32_t w_length = uint32_t(g_setup[6]) | uint32_t(g_setup[7]) << 8;
     /* bulk IN: a whole number of packets ends with a ZLP; control IN: only when short of wLength (M2) */
     const bool zlp = in && whole && (e.type == 2u || (addr == 0x80u && len < w_length));
-    const bool ok = g_hw.queue(addr, e.pa, len, zlp);
+    const bool ok = g_hw.queue(addr, b.pa, len, zlp);
     if (ok && g_stats_on) g_stats->record_start(addr, len, now_usec()); /* accepted starts only */
     return ok ? kIOReturnSuccess : kIOReturnError;
 }
 
 /* EpOps.complete: the result goes to the control request or back to the family's request. */
-void complete_request(uint8_t addr, void *tag, uint32_t actual, int32_t status) noexcept {
+void complete_request(uint8_t addr, void *tag, uint32_t actual, int32_t status, uint32_t slot) noexcept {
     Ep &e = ep(addr);
-    /* the FIFO already popped this request, so the count is what still waits for the next start. */
-    if (g_stats_on) g_stats->record_complete(addr, e.fifo.count != 0u, now_usec());
+    uint8_t *va = e.bounce[slot].va;
+    /* the FIFO already popped this request: the controller waits only if nothing else is in flight. */
+    if (g_stats_on) g_stats->record_complete(addr, e.fifo.count != 0u && e.fifo.inflight == 0u, now_usec());
     void *cr = control_request();
     if (!(addr & 0x80u) && actual != 0u)
-        cpu_cache_clean_inv(e.va, actual); /* drop lines read before the DMA */
+        cpu_cache_clean_inv(va, actual); /* drop lines read before the DMA */
     if (tag == kTagCtrlOutData) {
-        if (status == kIOReturnSuccess && cr) kpi_IOUSBDeviceControlRequest_inputDataPacket(cr, e.va, actual);
+        if (status == kIOReturnSuccess && cr) kpi_IOUSBDeviceControlRequest_inputDataPacket(cr, va, actual);
     } else if (tag == kTagCtrlOutStatus) {
         if (status == kIOReturnSuccess && cr) kpi_IOUSBDeviceControlRequest_inputDataPacket(cr, nullptr, 0u);
     } else {
         if (!(addr & 0x80u) && status == kIOReturnSuccess && actual != 0u)
-            kpi_IOMemoryDescriptor_writeBytes(at<IOMemoryDescriptor *>(tag, abi::kReqBuffer), 0u, e.va,
+            kpi_IOMemoryDescriptor_writeBytes(at<IOMemoryDescriptor *>(tag, abi::kReqBuffer), 0u, va,
                                               actual);
         at<uint64_t>(tag, abi::kReqActual) = actual;
         at<IOReturn>(tag, abi::kReqStatus) = status;
@@ -165,8 +180,11 @@ bool enqueue(uint8_t addr, void *tag) noexcept {
     return epq_enqueue(ep(addr).fifo, addr, tag, kOps);
 }
 
-/* Hands every queued request back as aborted; the hardware has ended the transfer in flight. */
+/* Hands every queued request back as aborted; the hardware has ended the transfers in flight. With several in flight
+ * the backend may have taken requests after it ended them for a reset, so it is told to abort again (nothing is
+ * running then in the usual case). */
 void flush(uint8_t addr, bool restart) noexcept {
+    if (ep(addr).fifo.depth > 1u && ep(addr).fifo.inflight != 0u) g_hw.abort(addr);
     epq_flush(ep(addr).fifo, addr, kIOReturnAborted, restart, kOps);
     if (g_stats_on) g_stats->clear_pending(addr); /* an abort is no transfer end, so no wait gap */
 }
@@ -196,6 +214,12 @@ IOReturn h_stall(void *, int addr, bool stall) noexcept {
     Ep &e = ep(static_cast<uint8_t>(addr));
     e.stalled = stall && (addr & 0x0f) != 0; /* M3: endpoint 0 clears a protocol stall at the next setup */
     g_hw.stall(static_cast<uint8_t>(addr), stall);
+    if (e.fifo.depth > 1u) { /* the stall ended the ring transfer under the requests in flight */
+        if (stall)
+            flush(static_cast<uint8_t>(addr), false);
+        else if (e.active)
+            epq_kick(e.fifo, static_cast<uint8_t>(addr), kOps);
+    }
     return kIOReturnSuccess;
 }
 IOReturn h_abort(void *, int addr) noexcept {
@@ -226,12 +250,20 @@ IOReturn h_activate(void *, int addr, int type, int mps, int, uint32_t) noexcept
     const auto a = static_cast<uint8_t>(addr);
     Ep &e = ep(a);
     const uint32_t need = type == 2 ? kBulkBytes : kSmallBytes;
-    if (e.bounce && e.cap < need && e.active) { /* no DMA may target the buffer ensure_bounce replaces */
+    if (e.cap != 0u && e.cap < need && e.active) { /* no DMA may target the buffer ensure_bounce replaces */
         g_hw.deactivate(a);                     /* EndTransfer, waited for */
         flush(a, false);
         e.active = false;
     }
-    if (!ensure_bounce(e, need)) return kIOReturnNoMemory;
+    const uint32_t depth = type == 2 && (a & 0x0fu) != 0u ? g_hw.bulk_depth : 1u;
+    if (e.fifo.depth > 1u && e.fifo.inflight != 0u) flush(a, false); /* reconfiguring ends the ring transfer */
+    const uint32_t slots = ensure_bounce(e, need, depth);
+    if (slots == 0u) return kIOReturnNoMemory;
+    if (slots < depth) klog("[Q8B-USB] ep 0x%02x: %u of %u bounce buffers\n", a, slots, depth);
+    if (e.fifo.inflight == 0u) {
+        e.fifo.depth = slots;
+        e.fifo.slot = 0u;
+    }
     e.type = static_cast<uint8_t>(type);
     /* M1: the packet size on the wire, clamped as dwc3_dev's hw_activate does, decides the bulk ZLP */
     if (type == 2)
@@ -364,6 +396,9 @@ IOReturn gated_event(OSObject *, void *kind, void *a, void *b, void *c) noexcept
                        kOps);
         break;
     }
+    case 6: /* shutdown: the ring transfers are ended, their requests go back */
+        flush_all();
+        break;
     case 5: { /* stats report: at most one line per 10 s window with traffic */
         if (!g_stats_on) break;
         char line[256];
@@ -492,7 +527,7 @@ void start_thread(void *) noexcept {
         return;
     }
     Ep &out0 = ep(0x00u), &in0 = ep(0x80u);
-    if (!ensure_bounce(out0, kSmallBytes) || !ensure_bounce(in0, kSmallBytes)) {
+    if (!ensure_bounce(out0, kSmallBytes, 1u) || !ensure_bounce(in0, kSmallBytes, 1u)) {
         klog("[Q8B-USB] endpoint 0 buffers could not be allocated\n");
         return;
     }
@@ -561,6 +596,7 @@ void quiesce() noexcept {
         klog("[Q8B-USB] gadget off the bus (controller halted)\n");
     else
         klog("[Q8B-USB] gadget did not halt in time: core soft reset to stop its DMA\n");
+    if (g_hw.bulk_depth > 1u) run_gated(6u);
 }
 
 bool start(const UsbHw &hw) noexcept {

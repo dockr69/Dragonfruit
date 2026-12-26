@@ -5,6 +5,7 @@
 
 #include "usb_q8b.hpp"
 #include "dwc3_dev.hpp"
+#include "malum_platform.hpp"
 #include "q8b_devtree.hpp"
 #include "usb3_probe.hpp"
 #include "usbdev_q8b.hpp"
@@ -19,6 +20,7 @@ constexpr uint32_t kIOMemoryPhysicallyContiguous = 0x10u, kIODirectionBoth = 3u;
 
 MmioRegion g_core, g_qs, g_gcc, g_phy, g_cc_dir;
 IOLock *g_lock = nullptr;
+platform::UncachedDmaRegion g_ring; /* the bulk TRB rings, with malum_usb_queue > 1 */
 bool g_irq_mode = false; /* boot arg malum_usb_irq=1 — adaptive polling */
 uint32_t g_poll_wake = 0; /* the poll sleep's wait event; nothing ever signals it, only the deadline ends it */
 
@@ -178,6 +180,22 @@ bool dma_area(dwc3::DmaArea &out) noexcept {
     return out.va && out.pa && seg >= dwc3::kDmaBytes; /* kept for the kernel's lifetime */
 }
 
+/* Boot arg malum_usb_queue: env.queue and the uncached ring memory it needs; 1 (one transfer at a time) when the
+ * argument is absent or that memory cannot be had uncached. */
+void setup_queue(dwc3::Env &env) noexcept {
+    uint32_t queue = 1u;
+    if (!kpi_PE_parse_boot_argn("malum_usb_queue", &queue, sizeof(queue)) || queue <= 1u) return;
+    if (queue > dwc3::kMaxQueue) queue = dwc3::kMaxQueue;
+    if (!g_ring.alloc(dwc3::kRingAreaBytes) || memory_attribute(g_ring.as<void>()) == 0xffu) {
+        klog("[Q8B-USB] no uncached memory for the TRB rings: one transfer at a time\n");
+        return;
+    }
+    env.queue = queue;
+    env.ring = {g_ring.as<uint8_t>(), g_ring.phys, dwc3::kRingAreaBytes};
+    klog("[Q8B-USB] %u requests per bulk endpoint in flight (TRB rings, attribute 0x%x)\n", queue,
+         memory_attribute(g_ring.as<void>()));
+}
+
 } // namespace
 
 bool start_gadget() noexcept {
@@ -211,6 +229,7 @@ bool start_gadget() noexcept {
         usb3_probe_run(g_probe, g_core_base); /* read-only; before init, so a failed init still reports */
     }
     env.speed = wanted_speed();
+    setup_queue(env);
     if (!dwc3::dev_init(env)) {
         klog("[Q8B-USB] DWC3 device-mode init failed (soft reset or endpoint 0 command)\n");
         return false;

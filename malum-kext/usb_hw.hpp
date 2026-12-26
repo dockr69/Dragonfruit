@@ -8,12 +8,15 @@
 
 namespace malum::usbdev_q8b {
 
+inline constexpr uint32_t kMaxBulkDepth = 8u;
+
 struct UsbHw {
     bool (*activate)(uint8_t addr, uint8_t type, uint16_t mps) noexcept; /* type in USB numbering, 2 = bulk */
     void (*deactivate)(uint8_t addr) noexcept; /* ends a transfer in flight without reporting it */
     void (*abort)(uint8_t addr) noexcept;      /* the same, the endpoint stays configured */
-    /* One transfer per endpoint at a time, reported by on_complete. On endpoint 0 a zero length is the status
-     * stage; zlp asks for a zero-length packet after a bulk IN transfer that fills its last packet. */
+    /* One transfer per endpoint at a time (bulk endpoints: bulk_depth), reported by on_complete in the order
+     * queued. On endpoint 0 a zero length is the status stage; zlp asks for a zero-length packet after a bulk IN
+     * transfer that fills its last packet. */
     bool (*queue)(uint8_t addr, uint64_t dma, uint32_t len, bool zlp) noexcept;
     void (*stall)(uint8_t addr, bool on) noexcept;
     void (*set_address)(uint8_t addr) noexcept;
@@ -23,6 +26,7 @@ struct UsbHw {
     /* Before power goes away: off the bus for good (later connect(true) calls do nothing) and no more DMA.
      * True when the controller halted cleanly, false when it took a core reset to stop it. */
     bool (*halt)() noexcept;
+    uint32_t bulk_depth = 1u; /* queue calls a bulk endpoint takes before the first completes */
 };
 
 /* Backend -> Apple's stack. Callable from any thread; each runs on the controller's work loop. */

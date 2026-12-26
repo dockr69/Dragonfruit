@@ -2,7 +2,8 @@
 /* DWC3 (Synopsys DWC_usb3x) in device mode behind the Q8B USB gadget: the UsbHw backend usbdev_q8b drives.
  * No KPI calls: register access, DMA memory, cache maintenance, locking and delays come in through Env, so
  * tests/dwc3_dev_driver.cpp runs it against a register model. Register facts: Linux drivers/usb/dwc3/core.h and
- * gadget.h (facts only). One transfer per endpoint at a time; events are polled, not taken by interrupt. */
+ * gadget.h (facts only). One transfer per endpoint at a time unless Env::queue says more for bulk endpoints;
+ * events are polled, not taken by interrupt. */
 
 #include "usb_hw.hpp"
 
@@ -23,6 +24,13 @@ struct DmaArea {
 };
 inline constexpr uint32_t kDmaBytes = 16384u;
 
+/* Bulk endpoints with Env::queue > 1 (boot arg malum_usb_queue) take that many requests at a time from a TRB ring
+ * per physical endpoint: kRingTrbs - 1 transfer TRBs and a Link TRB back to the first. The rings live in Env::ring,
+ * which must be mapped uncached: the CPU submits TRBs while the controller writes its results into their
+ * neighbours, and a write-back of a cached line would overwrite those. */
+inline constexpr uint32_t kMaxQueue = usbdev_q8b::kMaxBulkDepth, kRingTrbs = 32u, kRingStride = 16u * kRingTrbs;
+inline constexpr uint32_t kRingAreaBytes = 32u * kRingStride;
+
 struct Env {
     Mmio core, qscratch;
     DmaArea dma;
@@ -31,6 +39,8 @@ struct Env {
     void (*unlock)() noexcept;
     void (*delay_us)(uint32_t us) noexcept;
     uint32_t speed = 0u; /* DCFG speed asked for: 0 high speed, 4 SuperSpeed, 5 SuperSpeed Plus (PHY ready) */
+    uint32_t queue = 1u; /* requests in flight per bulk endpoint, 1 to kMaxQueue; 1: one transfer at a time */
+    DmaArea ring{};      /* queue > 1: kRingAreaBytes, 4 KiB aligned, uncached; never handed to sync */
 };
 
 /* Soft reset, device mode, VBUS valid forced through qscratch, Env::speed, event buffer, endpoint 0 and its

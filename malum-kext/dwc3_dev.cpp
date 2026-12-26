@@ -3,7 +3,11 @@
  * the databook as Linux documents it: the data stage starts when the function queues it, the status stage
  * only after the controller reported XferNotReady(Status).
  *
- * DMA area layout: event buffer (4 KiB), two TRBs per physical endpoint, the 8-byte setup packet. */
+ * DMA area layout: event buffer (4 KiB), two TRBs per physical endpoint, the 8-byte setup packet.
+ *
+ * With Env::queue > 1 a bulk endpoint keeps one transfer running over its own ring in Env::ring: the first request
+ * starts it, later ones are added with UpdateTransfer, and it only ends with EndTransfer. No TRB has LST. A request
+ * is done when the controller has cleared HWO in its TRBs; events only say when to look. */
 
 #include "dwc3_dev.hpp"
 #include "dwc3_proto.hpp"
@@ -40,6 +44,8 @@ constexpr uint32_t kEndTransferWaitUs = 100u; /* databook, as Linux documents it
 constexpr uint32_t kPollStepUs = 100u, kPollSteps = 1000u; /* 100 ms */
 constexpr uint32_t kCmdSteps = 1000u;                      /* 1 ms at 1 us */
 constexpr uint32_t kChunk = 32u;                           /* events handled per locked pass */
+constexpr uint8_t kRingData = kRingTrbs - 1u;              /* the last TRB of a ring is the Link TRB */
+static_assert(2u * kMaxQueue < kRingData, "a full queue must leave a TRB the controller stops at");
 
 enum class Ep0 : uint8_t { Idle, Setup, Data, StatusWait, Status };
 
@@ -49,6 +55,16 @@ struct EpState {
     uint16_t mps;
     uint32_t req_len, trb_len;
     uint32_t starts; /* accepted queue calls: the completion ticket (usb_hw.hpp on_complete) */
+    bool queued;     /* a ring endpoint */
+};
+
+/* The requests in a ring endpoint's ring, oldest first. */
+struct Ring {
+    uint32_t len[kMaxQueue];
+    uint8_t zlp;            /* bit per len[] slot: the request has a second, zero-length TRB */
+    uint8_t first, count;   /* oldest slot in len[], requests in flight */
+    uint8_t deq, enq;       /* TRB index of the oldest request, and of the next one */
+    bool broken;            /* the transfer was ended under them: dev_poll reports them */
 };
 
 struct Action {
@@ -63,6 +79,7 @@ Env g_env{};
 bool g_ready = false, g_cable_pending = false;
 bool g_stopped = false; /* hw_halt ran: the gadget never goes back on the bus */
 EpState g_ep[32]{};
+Ring g_ring[32]{};
 uint32_t g_evt_pos = 0, g_dsts_speed = 0;
 uint32_t g_ticks = 0, g_frame = 0, g_quiet = 0, g_replugs = 0, g_off_bus = 0; /* host watch, in dev_poll calls */
 bool g_ss = false, g_ss_proven = false; /* ask for Env::speed now; SuperSpeed has carried the network */
@@ -96,6 +113,47 @@ uint16_t ep0_mps() noexcept {
 }
 uint32_t round_up(uint32_t len, uint16_t mps) noexcept {
     return mps ? (len + mps - 1u) / mps * mps : len;
+}
+
+/* The ring memory is uncached: these order the TRB words for the controller. */
+void trb_write_barrier() noexcept {
+#if defined(__aarch64__)
+    __asm__ volatile("dmb oshst" ::: "memory");
+#else
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+#endif
+}
+void trb_read_barrier() noexcept {
+#if defined(__aarch64__)
+    __asm__ volatile("dmb oshld" ::: "memory");
+#else
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+#endif
+}
+volatile Trb *ring_trb(uint8_t phys, uint8_t i) noexcept {
+    return reinterpret_cast<volatile Trb *>(g_env.ring.va + kRingStride * phys) + i;
+}
+uint64_t ring_pa(uint8_t phys, uint8_t i = 0u) noexcept {
+    return g_env.ring.pa + kRingStride * phys + 16u * i;
+}
+uint8_t ring_next(uint8_t i) noexcept {
+    return static_cast<uint8_t>((i + 1u) % kRingData);
+}
+/* The control word last: the controller takes the TRB once it sees HWO. */
+void put_trb(uint8_t phys, uint8_t i, const Trb &t) noexcept {
+    volatile Trb *p = ring_trb(phys, i);
+    p->bpl = t.bpl;
+    p->bph = t.bph;
+    p->size = t.size;
+    trb_write_barrier();
+    p->ctrl = t.ctrl;
+}
+/* Only while the endpoint has no transfer: nothing of the ring is the controller's then. */
+void ring_reset(uint8_t phys) noexcept {
+    for (uint8_t i = 0; i < kRingData; ++i)
+        put_trb(phys, i, Trb{});
+    put_trb(phys, kRingData, make_link_trb(ring_pa(phys)));
+    g_ring[phys] = Ring{};
 }
 
 /* Polls until (reg & mask) == want, at most kPollSteps * kPollStepUs. */
@@ -132,13 +190,49 @@ bool start_trbs(uint8_t phys, uint32_t count) noexcept {
     return g_ep[phys].busy;
 }
 
-void end_transfer_on(uint8_t phys) noexcept {
+void stop_transfer(uint8_t phys) noexcept {
     if (!g_ep[phys].busy) return;
     DepCmd c = end_transfer(g_ep[phys].resource, true);
     c.cmd &= ~(1u << 8); /* no CMDIOC: wait the fixed time instead of the CmdComplete event */
     (void)dep_cmd(phys, c);
     g_env.delay_us(kEndTransferWaitUs); /* before the next StartTransfer on this endpoint */
     g_ep[phys].busy = false;
+}
+
+/* Ends the transfer and forgets the requests in the ring: the caller hands them back. */
+void end_transfer_on(uint8_t phys) noexcept {
+    stop_transfer(phys);
+    g_ring[phys].count = 0u;
+    g_ring[phys].broken = false;
+}
+
+/* One request into the ring of a bulk endpoint: StartTransfer if none is running, else UpdateTransfer. */
+bool queue_ring(uint8_t phys, uint64_t dma, uint32_t len, bool zlp) noexcept {
+    EpState &e = g_ep[phys];
+    Ring &r = g_ring[phys];
+    if (r.broken || r.count >= g_env.queue) return false;
+    const bool in = (phys & 1u) != 0u, extra = in && zlp;
+    if (!e.busy) ring_reset(phys);
+    const uint8_t at = r.enq;
+    /* The zero-length TRB first: the controller waits at the data TRB, so the pair appears at once. */
+    if (extra) put_trb(phys, ring_next(at), make_bulk_trb(dma, 0u, false, false));
+    put_trb(phys, at, make_bulk_trb(dma, in ? len : round_up(len, e.mps), extra, !in));
+    if (!e.busy) {
+        e.busy = dep_cmd(phys, start_transfer(ring_pa(phys, at)));
+        if (!e.busy) return false;
+    } else if (!dep_cmd(phys, update_transfer(e.resource))) {
+        stop_transfer(phys);
+        r.broken = r.count != 0u;
+        return false;
+    }
+    const uint8_t slot = static_cast<uint8_t>((r.first + r.count) % kMaxQueue);
+    r.len[slot] = len;
+    r.zlp = static_cast<uint8_t>(extra ? r.zlp | 1u << slot : r.zlp & ~(1u << slot));
+    ++r.count;
+    r.enq = extra ? ring_next(ring_next(at)) : ring_next(at);
+    ++e.starts;
+    __atomic_add_fetch(&g_activity, 1u, __ATOMIC_RELAXED); /* an accepted start */
+    return true;
 }
 
 /* The next setup packet: an 8-byte ControlSetup TRB on physical endpoint 0. */
@@ -195,11 +289,13 @@ bool hw_activate(uint8_t addr, uint8_t type, uint16_t mps) noexcept {
     /* packets per burst less one: IOUSBDeviceFamily announces 15 (bMaxBurst) for the bulk endpoints */
     const uint8_t burst = type == 2u && g_dsts_speed >= 4u ? 15u : 0u;
     const bool in = (addr & 0x80u) != 0;
-    if (g_ep[phys].busy) end_transfer_on(phys); /* M5: reconfigured while a transfer runs */
-    if (!dep_cmd(phys, depcfg(phys, type, mps, in ? num : 0u, burst, false)) || !dep_cmd(phys, depxfercfg()))
+    const bool queued = g_env.queue > 1u && type == 2u;
+    end_transfer_on(phys); /* M5: reconfigured while a transfer runs */
+    if (!dep_cmd(phys, depcfg(phys, type, mps, in ? num : 0u, burst, false, queued)) ||
+        !dep_cmd(phys, depxfercfg()))
         return false;
     wr(DALEPENA, rd(DALEPENA) | (1u << phys));
-    g_ep[phys] = EpState{true, false, type, g_ep[phys].resource, mps, 0u, 0u, g_ep[phys].starts};
+    g_ep[phys] = EpState{true, false, type, g_ep[phys].resource, mps, 0u, 0u, g_ep[phys].starts, queued};
     return true;
 }
 
@@ -253,6 +349,7 @@ bool hw_queue(uint8_t addr, uint64_t dma, uint32_t len, bool zlp) noexcept {
     }
     const uint8_t phys = phys_of(addr);
     EpState &e = g_ep[phys];
+    if (e.active && e.queued) return queue_ring(phys, dma, len, zlp);
     if (!e.active || e.busy) return false;
     const bool in = (addr & 0x80u) != 0, extra = in && zlp;
     e.req_len = len;
@@ -275,6 +372,7 @@ void hw_stall(uint8_t addr, bool on) noexcept {
         }
         return;
     }
+    if (on && g_ep[phys_of(addr)].queued) end_transfer_on(phys_of(addr));
     (void)dep_cmd(phys_of(addr), on ? set_stall() : clear_stall());
 }
 
@@ -348,6 +446,8 @@ bool core_start() noexcept {
         e = EpState{};
         e.starts = starts;
     }
+    for (Ring &r : g_ring)
+        r = Ring{};
     wr(DCTL, (rd(DCTL) & ~kDctlRunStop) | kDctlCsftrst);
     if (!poll(DCTL, kDctlCsftrst, 0u)) return false;
     wr(GCTL, (rd(GCTL) & ~kGctlPrtcapMask) | kGctlPrtcapDevice);
@@ -463,12 +563,55 @@ void ep0_event(const Event &e, Action *out, uint32_t &n) noexcept {
     }
 }
 
+/* Reports the oldest request as moved (from its TRB) or failed, and takes it out of the ring. */
+void ring_pop(uint8_t phys, bool done, bool ok, Action *out, uint32_t &n) noexcept {
+    EpState &ep = g_ep[phys];
+    Ring &r = g_ring[phys];
+    const bool zlp = (r.zlp >> r.first & 1u) != 0u;
+    const uint32_t len = r.len[r.first];
+    const uint32_t trb_len = (phys & 1u) ? len : round_up(len, ep.mps);
+    const uint32_t moved = done ? trb_len - (ring_trb(phys, r.deq)->size & 0x00ffffffu) : 0u;
+    push(out, n,
+         Action{Action::Complete, addr_of(phys), ok, moved < len ? moved : len, ep.starts - r.count + 1u, {}});
+    r.deq = zlp ? ring_next(ring_next(r.deq)) : ring_next(r.deq);
+    r.first = static_cast<uint8_t>((r.first + 1u) % kMaxQueue);
+    --r.count;
+}
+
+/* The controller has handed back every TRB of the oldest request. */
+bool ring_head_done(uint8_t phys) noexcept {
+    const Ring &r = g_ring[phys];
+    if (ring_trb(phys, r.deq)->ctrl & 1u) return false; /* HWO */
+    if ((r.zlp >> r.first & 1u) && (ring_trb(phys, ring_next(r.deq))->ctrl & 1u)) return false;
+    trb_read_barrier();
+    return true;
+}
+
+/* Requests whose transfer was ended by a refused UpdateTransfer, as far as there is room. */
+void report_broken(Action *out, uint32_t &n) noexcept {
+    for (uint8_t phys = 2u; phys < 32u; ++phys) {
+        Ring &r = g_ring[phys];
+        while (r.broken && r.count != 0u && n < 2u * kChunk) {
+            const bool done = ring_head_done(phys);
+            ring_pop(phys, done, done, out, n);
+        }
+        if (r.count == 0u) r.broken = false;
+    }
+}
+
 void ep_event(const Event &e, Action *out, uint32_t &n) noexcept {
     if (e.ep < 2u) {
         ep0_event(e, out, n);
         return;
     }
     EpState &ep = g_ep[e.ep];
+    if (ep.queued) {
+        /* A late event of an ended transfer finds no request, or only TRBs still owned. */
+        if (e.type != kEpEvtXferInProgress || !ep.busy) return;
+        while (g_ring[e.ep].count != 0u && ring_head_done(e.ep))
+            ring_pop(e.ep, true, (e.status & 1u) == 0u, out, n);
+        return;
+    }
     if (e.type != kEpEvtXferComplete || !ep.busy) return; /* an ended transfer's late event */
     ep.busy = false;
     g_env.sync(trbs(e.ep), 32u);
@@ -506,6 +649,8 @@ void run(const Action &a) noexcept {
 
 bool dev_init(const Env &env) noexcept {
     if (!env.dma.va || env.dma.bytes < kDmaBytes || (env.dma.pa & 0xfffu)) return false;
+    if (env.queue == 0u || env.queue > kMaxQueue) return false;
+    if (env.queue > 1u && (!env.ring.va || env.ring.bytes < kRingAreaBytes || (env.ring.pa & 0xfffu))) return false;
     g_env = env;
     Locked l;
     g_ready = false;
@@ -524,6 +669,8 @@ bool hw_halt() noexcept {
     Locked l;
     g_stopped = true;
     g_ready = false; /* dev_poll reports nothing more */
+    for (uint8_t phys = 2u; phys < 32u; ++phys) /* ring transfers never end by themselves */
+        if (g_ep[phys].queued) end_transfer_on(phys);
     wr(DCTL, rd(DCTL) & ~(kDctlRunStop | kDctlCsftrst));
     for (uint32_t i = 0; i < kPollSteps; ++i) {
         if (rd(DSTS) & kDstsHalted) return true;
@@ -541,7 +688,7 @@ bool hw_halt() noexcept {
 
 UsbHw dev_backend() noexcept {
     return UsbHw{hw_activate,    hw_deactivate, hw_abort,    hw_queue, hw_stall,
-                 hw_set_address, hw_connect,    hw_ep0_idle, hw_ready, hw_halt};
+                 hw_set_address, hw_connect,    hw_ep0_idle, hw_ready, hw_halt, g_env.queue};
 }
 
 uint64_t dev_activity() noexcept {
@@ -570,7 +717,10 @@ bool dev_poll() noexcept {
             const uint32_t pending = rd(GEVNTCOUNT) & 0xfffcu;
             const uint32_t take = pending < 4u * kChunk ? pending : 4u * kChunk;
             if (take) g_env.sync(g_env.dma.va, kEventBytes);
-            for (uint32_t done = 0; done < take; done += 4u) {
+            uint32_t done = 0u;
+            for (; done < take; done += 4u) {
+                /* a ring endpoint reports up to a queue of requests per event: it stays unread without room */
+                if (g_env.queue > 1u && n + kMaxQueue > 2u * kChunk) break;
                 const uint8_t *p = g_env.dma.va + (g_evt_pos + done) % kEventBytes;
                 const uint32_t raw = p[0] | (p[1] << 8) | (p[2] << 16) | (static_cast<uint32_t>(p[3]) << 24);
                 const Event e = decode_event(raw);
@@ -580,12 +730,13 @@ bool dev_poll() noexcept {
                 else
                     ep_event(e, actions, n);
             }
-            if (take) {
-                g_evt_pos = (g_evt_pos + take) % kEventBytes;
-                wr(GEVNTCOUNT, take);
+            report_broken(actions, n);
+            if (done) {
+                g_evt_pos = (g_evt_pos + done) % kEventBytes;
+                wr(GEVNTCOUNT, done);
                 __atomic_add_fetch(&g_activity, 1u, __ATOMIC_RELAXED); /* events were processed */
             }
-            more = take < pending;
+            more = done < pending;
         }
         for (uint32_t i = 0; i < n; ++i)
             run(actions[i]);
