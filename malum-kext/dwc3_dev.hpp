@@ -49,4 +49,17 @@ usbdev_q8b::UsbHw dev_backend() noexcept;
 inline constexpr uint32_t kQuietMs = 10000u, kSlowQuietMs = 300000u, kQuickReplugs = 5u, kOffBusMs = 500u;
 bool dev_poll() noexcept;
 
+/* Boot arg malum_usb_irq=1: the poll thread's delay policy. While the activity marker is recent the
+ * poll thread sleeps kFastPollUs instead of kSlowPollUs: polling speeds up under traffic and costs nothing
+ * when idle. No interrupt is taken: the Apple device tree names no DWC3 node, so there is no interrupt to
+ * take; polling stays the fallback and the silent-host watch. */
+inline constexpr uint32_t kActivityWindowUs = 2000u, kFastPollUs = 100u, kSlowPollUs = 1000u;
+inline uint32_t poll_delay_us(uint64_t activity_age_us) noexcept {
+    return activity_age_us < kActivityWindowUs ? kFastPollUs : kSlowPollUs;
+}
+
+/* Queue calls the hardware accepted and event passes that ran, each +1 under the lock (the poll thread
+ * reads it without the lock). dev_init leaves it running: it only ever grows. */
+uint64_t dev_activity() noexcept;
+
 } // namespace malum::dwc3

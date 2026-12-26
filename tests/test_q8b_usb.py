@@ -76,6 +76,84 @@ class TestUsbEpq(unittest.TestCase):
         self.run_case("flush_without_restart_keeps_queue")
 
 
+class TestUsbStats(unittest.TestCase):
+    """The per-direction throughput counters under usbdev_q8b (boot arg malum_usb_stats=1)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cxx = shutil.which("clang++") or shutil.which("g++")
+        if not cxx:
+            raise unittest.SkipTest("no host C++ compiler")
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.exe = Path(tmp.name) / "usb_stats_driver"
+        subprocess.run([cxx, "-std=c++20", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I", KEXT,
+                        TESTS / "usb_stats_driver.cpp", "-o", cls.exe], check=True)
+
+    def run_case(self, name):
+        result = subprocess.run([self.exe, name], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_ring_cap(self):
+        self.run_case("ring_cap")
+
+    def test_ring_median_odd_even(self):
+        self.run_case("ring_median_odd_even")
+
+    def test_window_counts_and_sizes(self):
+        self.run_case("window_counts_and_sizes")
+
+    def test_one_line_per_window(self):
+        self.run_case("one_line_per_window")
+
+    def test_quiet_window_says_nothing(self):
+        self.run_case("quiet_window_says_nothing")
+
+    def test_wait_gap_recorded(self):
+        self.run_case("wait_gap_recorded")
+
+    def test_flush_clears_pending_wait(self):
+        self.run_case("flush_clears_pending_wait")
+
+    def test_directions_are_separate(self):
+        self.run_case("directions_are_separate")
+
+
+class TestUsb3Probe(unittest.TestCase):
+    """The read-only USB-3 probe's register facts and decoders (boot arg malum_usb3_probe)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cxx = shutil.which("clang++") or shutil.which("g++")
+        if not cxx:
+            raise unittest.SkipTest("no host C++ compiler")
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.exe = Path(tmp.name) / "usb3_probe_driver"
+        subprocess.run([cxx, "-std=c++20", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I", KEXT,
+                        TESTS / "usb3_probe_driver.cpp", "-o", cls.exe], check=True)
+
+    def run_case(self, name):
+        result = subprocess.run([self.exe, name], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_addresses_match_sources(self):
+        self.run_case("addresses_match_sources")
+
+    def test_ssphy_ifc_decode(self):
+        self.run_case("ssphy_ifc_decode")
+
+    def test_susphy_bit(self):
+        self.run_case("susphy_bit")
+
+    def test_speed_field_names(self):
+        self.run_case("speed_field_names")
+
+    def test_phy_gate(self):
+        self.run_case("phy_gate")
+
+
 class TestDwc3Dev(unittest.TestCase):
     """The device-mode driver's register sequences and event handling (plan Task 6)."""
 
@@ -146,6 +224,14 @@ class TestDwc3Dev(unittest.TestCase):
 
     def test_end_transfer_is_waited_for(self):
         self.run_case("end_transfer_is_waited_for")
+
+    def test_activity_counts_queue_and_events(self):
+        """the activity marker the adaptive poll watches: accepted starts and event passes, nothing else."""
+        self.run_case("activity_counts_queue_and_events")
+
+    def test_poll_delay_policy(self):
+        """fast poll while activity is recent (2 ms window), the usual 1 ms otherwise."""
+        self.run_case("poll_delay_policy")
 
 
 class TestDwc3Proto(unittest.TestCase):

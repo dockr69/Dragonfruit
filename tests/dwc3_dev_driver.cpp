@@ -513,6 +513,36 @@ bool control_out_data_stage() {
     return true;
 }
 
+/* (malum_usb_irq=1): the activity marker the poll thread watches: +1 per accepted queue call and per
+ * event pass, nothing for refused calls or idle polls. */
+bool activity_counts_queue_and_events() {
+    CHECK(dwc3::dev_init(env()));
+    const auto hw = dwc3::dev_backend();
+    hw.connect(true);
+    const uint64_t a0 = dwc3::dev_activity();
+    CHECK(hw.activate(0x81, 2, 512));
+    CHECK(hw.queue(0x81, 0x90000000ull, 100, false));
+    CHECK(dwc3::dev_activity() == a0 + 1u); /* the accepted start */
+    CHECK(!hw.queue(0x81, 0x90000000ull, 100, false)); /* busy: refused, no marker */
+    CHECK(dwc3::dev_activity() == a0 + 1u);
+    inject(ep_event(3, 1));
+    (void)dwc3::dev_poll();
+    CHECK(dwc3::dev_activity() == a0 + 2u); /* one pass that processed events */
+    (void)dwc3::dev_poll();
+    CHECK(dwc3::dev_activity() == a0 + 2u); /* an idle poll: nothing */
+    return true;
+}
+
+/* the poll delay policy — fast while the activity marker is recent, the usual 1 ms otherwise. */
+bool poll_delay_policy() {
+    CHECK(dwc3::kActivityWindowUs == 2000u && dwc3::kFastPollUs == 100u && dwc3::kSlowPollUs == 1000u);
+    CHECK(dwc3::poll_delay_us(0u) == dwc3::kFastPollUs);
+    CHECK(dwc3::poll_delay_us(dwc3::kActivityWindowUs - 1u) == dwc3::kFastPollUs);
+    CHECK(dwc3::poll_delay_us(dwc3::kActivityWindowUs) == dwc3::kSlowPollUs);
+    CHECK(dwc3::poll_delay_us(1000000u) == dwc3::kSlowPollUs);
+    return true;
+}
+
 struct Case {
     const char *name;
     bool (*fn)();
@@ -538,6 +568,8 @@ const Case kCases[] = {
     {"trbs_do_not_share_cache_lines", trbs_do_not_share_cache_lines},
     {"resource_survives_other_commands", resource_survives_other_commands},
     {"end_transfer_is_waited_for", end_transfer_is_waited_for},
+    {"activity_counts_queue_and_events", activity_counts_queue_and_events},
+    {"poll_delay_policy", poll_delay_policy},
 };
 
 } // namespace

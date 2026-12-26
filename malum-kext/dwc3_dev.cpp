@@ -61,6 +61,7 @@ bool g_stopped = false; /* hw_halt ran: the gadget never goes back on the bus */
 EpState g_ep[32]{};
 uint32_t g_evt_pos = 0, g_dsts_speed = 0;
 uint32_t g_ticks = 0, g_frame = 0, g_quiet = 0, g_replugs = 0, g_off_bus = 0; /* host watch, in dev_poll calls */
+uint64_t g_activity = 0; /* +1 per accepted queue call and per event pass, under the lock */
 Ep0 g_ep0 = Ep0::Idle;
 Ep0Plan g_plan{};
 bool g_status_ready = false, g_status_req = false;
@@ -237,7 +238,11 @@ bool queue_ep0(uint8_t addr, uint64_t dma, uint32_t len, bool zlp) noexcept {
 
 bool hw_queue(uint8_t addr, uint64_t dma, uint32_t len, bool zlp) noexcept {
     Locked l;
-    if ((addr & 0x0fu) == 0u) return queue_ep0(addr, dma, len, zlp);
+    if ((addr & 0x0fu) == 0u) {
+        const bool ok = queue_ep0(addr, dma, len, zlp);
+        if (ok) __atomic_add_fetch(&g_activity, 1u, __ATOMIC_RELAXED); /* an accepted start */
+        return ok;
+    }
     const uint8_t phys = phys_of(addr);
     EpState &e = g_ep[phys];
     if (!e.active || e.busy) return false;
@@ -248,6 +253,7 @@ bool hw_queue(uint8_t addr, uint64_t dma, uint32_t len, bool zlp) noexcept {
     if (extra) trbs(phys)[1] = make_trb(dma, 0u, TrbType::Normal, true, true, false);
     if (!start_trbs(phys, extra ? 2u : 1u)) return false;
     ++e.starts;
+    __atomic_add_fetch(&g_activity, 1u, __ATOMIC_RELAXED); /* an accepted start */
     return true;
 }
 
@@ -507,6 +513,10 @@ UsbHw dev_backend() noexcept {
                  hw_set_address, hw_connect,    hw_ep0_idle, hw_ready, hw_halt};
 }
 
+uint64_t dev_activity() noexcept {
+    return __atomic_load_n(&g_activity, __ATOMIC_RELAXED);
+}
+
 bool dev_poll() noexcept {
     if (!g_ready) return false;
     bool replugged = false, back = false, first = true;
@@ -538,6 +548,7 @@ bool dev_poll() noexcept {
             if (take) {
                 g_evt_pos = (g_evt_pos + take) % kEventBytes;
                 wr(GEVNTCOUNT, take);
+                __atomic_add_fetch(&g_activity, 1u, __ATOMIC_RELAXED); /* events were processed */
             }
             more = take < pending;
         }

@@ -161,6 +161,16 @@ These are the kext's defaults. Your packed image can already set some, like `mal
 | `malum_cpufreq` | `1` | Q8B: `0` leaves the CPU clocks as the firmware set them (always at the top). On, both clock domains follow the load, from about 1 GHz to the top. Needs the thermal guard. |
 | `malum_fan` | `1` | Q8B: `0` leaves the fan's PMIC PWM channel alone (the fan keeps what the firmware set). The fan is also left alone when the ADSP has booted, when anything read is unexpected, or with `malum_thermal=0` ([research note](../docs/research/2026-12-23-q8b-fan.md)). |
 | `malum_fan_pct` | curve | Q8B: hold the fan at this speed in percent (30..100). An unreadable sensor or the critical temperature still means 100. |
+| `malum_usb_irq` | `0` | Q8B, USB gadget: `1` polls the controller every 100 us while there is traffic, every millisecond otherwise. On the board 267/286 Mbit/s instead of 160 (USB 2, to and from a Mac). No interrupt is used. |
+| `malum_usb_stats` | `0` | Q8B, USB gadget: `1` logs one line per 10 s with traffic: transfers, sizes, and the wait between two of them. |
+| `malum_usb3_probe` | `0` | Q8B, USB gadget, reads only: `1` logs the controller's USB 3 values, `2` also the power, the clocks and, if all of them run, the state of the USB 3 PHY. Logged at the start and again after a minute. |
+| `malum_nvme_serial` | `0` | Q8B: `1` sends the NVMe drive one command at a time. |
+| `malum_adsp_smp2p` | `0` | Q8B, with `malum_adsp_probe=1`: `1` opens the SMP2P link to the audio DSP; `malum_adsp_link=1` does it as well. |
+| `malum_bt_mfr` | chip | Q8B: the manufacturer number the Bluetooth controller reports to macOS; `15` is Broadcom. |
+| `malum_bt_trace` | `0` | Q8B: `1` logs the Bluetooth packets between macOS and the controller. |
+| `malum_gpu_ddr` | `0` | Q8B: `1` or `2` runs the memory-bandwidth vote up to that level before the GPU bring-up (`[Q8B-DDR]`). |
+| `malum_gpu_recover` | `0` | Q8B: `1` resets a hung A690. Board tests only: the reset can take the whole SoC down. |
+| `malum_gpu_root` | `0` | Q8B: `1` lets only root open the GPU, for tests without WindowServer. |
 | `malum_usb_host` | `0` | Q8B: `1` starts the xHCI host on the multiport DWC3 (USB-A ports) after the GDSC/clock/SMMU preflight. |
 | `malum_disp_probe` | `0` | Q8B: `1` logs the DP2 and MDP registers UEFI left (read-only board probe). |
 | `malum_wifi_probe` | `0` | Q8B kext only, board only, MT7925 (`14c3:7925`, pcie4). Each level includes the ones below and logs before every step (`[Q8B-WIFI]`): `1` checks power, clocks, link and config space and reads chip ID and revision through BAR0; `2` runs the firmware-own/driver-own handshake; `3` resets the Wi-Fi subsystem; `4` sets up the DMA rings (memory below 4 GiB from the loader, bus mastering on for the duration of the probe); `5` sends the first MCU command (patch semaphore); `6` downloads the ROM patch; `7` downloads and starts the RAM code; `8` reads MAC address, streams and bands. `6` and up need `make_bundle.py --wifi-fw DIR`. No scan and no network yet. The packer adds `/chosen/malum-wifi` for this boot-arg, and only then does the loader (which must be as new as the bundle) touch the card. No level has run on a board yet. |

@@ -6,6 +6,7 @@
 #include "usb_q8b.hpp"
 #include "dwc3_dev.hpp"
 #include "q8b_devtree.hpp"
+#include "usb3_probe.hpp"
 #include "usbdev_q8b.hpp"
 #include "vma2_kpi.hpp"
 
@@ -16,8 +17,10 @@ namespace {
 constexpr uint64_t kCoreBytes = 0xcd00u, kQscratchBytes = 0x400u;
 constexpr uint32_t kIOMemoryPhysicallyContiguous = 0x10u, kIODirectionBoth = 3u;
 
-MmioRegion g_core, g_qs;
+MmioRegion g_core, g_qs, g_gcc, g_phy;
 IOLock *g_lock = nullptr;
+bool g_irq_mode = false; /* boot arg malum_usb_irq=1 — adaptive polling */
+uint32_t g_poll_wake = 0; /* the poll sleep's wait event; nothing ever signals it, only the deadline ends it */
 
 uint32_t core_rd(uint32_t off) noexcept {
     return g_core.rd32(off);
@@ -44,15 +47,98 @@ void delay_us(uint32_t us) noexcept {
     kpi_IODelay(us);
 }
 
+/* malum_usb3_probe: the values once more a minute after the start; the first lines have left the kernel's message
+ * buffer by the time anybody can log in. Written before the poll thread exists. */
+constexpr uint64_t kProbeAgainUs = 60000000ull;
+uint32_t g_probe = 0u;
+uint64_t g_core_base = 0u;
+void usb3_probe_run(uint32_t level, uint64_t core_base) noexcept;
+
+/* a bounded timer sleep, as the network and bluetooth workers use it: the wait is queued before the
+ * block, so the deadline always ends it and no core spins. Honest note: sub-millisecond granularity depends
+ * on the kernel's timer tick; with a 1 ms tick the fast path degrades to 1 ms, which the stats show. */
+void poll_sleep(uint32_t us) noexcept {
+    uint64_t at = 0u, delta = 0u;
+    kpi_clock_get_uptime(&at);
+    kpi_nanoseconds_to_absolutetime(static_cast<uint64_t>(us) * 1000u, &delta);
+    if (kpi_assert_wait_deadline(&g_poll_wake, kThreadUnint, at + delta) == kThreadWaiting)
+        (void)kpi_thread_block(nullptr);
+}
+
 /* Events are polled: no interrupt handler is registered for the controller's SPI. */
 void poll_thread(void *) noexcept {
+    uint64_t last_act = 0u, last_act_us = 0u; /* the activity marker and when it last changed */
     for (;;) {
         const uint32_t dsts = core_rd(0xc70cu);
         if (dwc3::dev_poll())
             klog("[Q8B-USB] no host answers: controller restarted (DSTS 0x%x DCTL 0x%x PHYCFG 0x%x HS_PHY 0x%x)\n", dsts,
                  core_rd(0xc704u), core_rd(0xc200u), qs_rd(0x10u));
-        kpi_IOSleep(1u);
+        if (g_probe != 0u && now_usec() >= kProbeAgainUs) {
+            usb3_probe_run(g_probe, g_core_base);
+            g_probe = 0u;
+        }
+        usbdev_q8b::stats_tick(); /* the throughput line, when malum_usb_stats=1 */
+        if (!g_irq_mode) { /* off: exactly the old sleep */
+            kpi_IOSleep(1u);
+            continue;
+        }
+        const uint64_t now = now_usec();
+        const uint64_t act = dwc3::dev_activity();
+        if (act != last_act) {
+            last_act = act;
+            last_act_us = now;
+        }
+        poll_sleep(dwc3::poll_delay_us(now - last_act_us));
     }
+}
+
+/* Read-only USB 3 values (boot arg malum_usb3_probe). 1 reads the DWC3 core registers the
+ * gadget already maps; 2 additionally reads the GCC power/clock state and, only when phy_touchable
+ * says the domain is on and all four clocks run, the QMP PHY's USB3 PCS status — a read with the domain or
+ * the pipe clock off can hang the bus. A protocol line names every access before it happens.
+ * Connector orientation (TLMM GPIO 166) is not read at all: the SMB2351's CC_OUT behaviour after the
+ * UEFI handover is not known. The decoders and the addresses are in usb3_probe.hpp, host-tested. */
+void usb3_probe_run(uint32_t level, uint64_t core_base) noexcept {
+    using namespace usb3_probe;
+    klog("[Q8B-USB] usb3 probe level %u (read-only)\n", level);
+    klog("[Q8B-USB] usb3 probe: read GHWPARAMS3 at 0x%llx+0x%x\n", core_base, kGhwparams3);
+    const uint32_t ghwp = core_rd(kGhwparams3);
+    klog("[Q8B-USB] usb3 probe: GHWPARAMS3 0x%x -> SSPHY_IFC %s\n", ghwp, ssphy_ifc_name(ghwp));
+    klog("[Q8B-USB] usb3 probe: read GUSB3PIPECTL at 0x%llx+0x%x\n", core_base, kGusb3pipectl);
+    const uint32_t pipe = core_rd(kGusb3pipectl);
+    klog("[Q8B-USB] usb3 probe: GUSB3PIPECTL 0x%x -> SUSPHY %u\n", pipe, susphy(pipe) ? 1u : 0u);
+    klog("[Q8B-USB] usb3 probe: read DCFG at 0x%llx+0x%x\n", core_base, kDcfg);
+    const uint32_t dcfg = core_rd(kDcfg);
+    klog("[Q8B-USB] usb3 probe: DCFG 0x%x -> speed %s\n", dcfg, speed_name(speed_field(dcfg)));
+    klog("[Q8B-USB] usb3 probe: read DSTS at 0x%llx+0x%x\n", core_base, kDsts);
+    const uint32_t dsts = core_rd(kDsts);
+    klog("[Q8B-USB] usb3 probe: DSTS 0x%x -> ConnectSpd %s\n", dsts, speed_name(speed_field(dsts)));
+    if (level < 2u) return;
+    klog("[Q8B-USB] usb3 probe: orientation not read (no proven source for the CC mux after UEFI)\n");
+    if (!g_gcc.valid() && !g_gcc.map(kGccBase, kGccBytes)) {
+        klog("[Q8B-USB] usb3 probe: GCC could not be mapped, PHY state unknown\n");
+        return;
+    }
+    klog("[Q8B-USB] usb3 probe: read USB30_PRIM GDSC at 0x%llx+0x%x\n", kGccBase, kGccGdsc);
+    const uint32_t gdsc = g_gcc.rd32(kGccGdsc);
+    klog("[Q8B-USB] usb3 probe: GDSC 0x%x -> PWR_ON %u\n", gdsc, (gdsc & kGccGdscPwrOn) ? 1u : 0u);
+    uint32_t clks[kGccPhyClkCount];
+    for (uint32_t i = 0; i < kGccPhyClkCount; ++i) {
+        clks[i] = g_gcc.rd32(kGccPhyClks[i]);
+        klog("[Q8B-USB] usb3 probe: clock %s (0x%x) 0x%x -> %s\n", kGccPhyClkNames[i], kGccPhyClks[i], clks[i],
+             (clks[i] & kGccClkEn) == 0u ? "disabled" : (clks[i] & kGccClkOff) != 0u ? "enabled, halted" : "running");
+    }
+    if (!phy_touchable(gdsc, clks)) {
+        klog("[Q8B-USB] usb3 probe: PHY not touched (domain or clock off; a read could hang the bus)\n");
+        return;
+    }
+    if (!g_phy.valid() && !g_phy.map(kQmpPhyBase, kQmpPhyBytes)) {
+        klog("[Q8B-USB] usb3 probe: QMP PHY could not be mapped, state unknown\n");
+        return;
+    }
+    klog("[Q8B-USB] usb3 probe: read USB3 PCS_STATUS1 at 0x%llx+0x%x\n", kQmpPhyBase, kPhyPcsStatus1Off);
+    const uint32_t st1 = g_phy.rd32(kPhyPcsStatus1Off);
+    klog("[Q8B-USB] usb3 probe: PCS_STATUS1 0x%x -> PHY %s\n", st1, (st1 & kPhyPhyStatus) ? "not ready" : "ready");
 }
 
 bool dma_area(dwc3::DmaArea &out) noexcept {
@@ -93,11 +179,22 @@ bool start_gadget() noexcept {
     }
     klog("[Q8B-USB] GSNPSID 0x%x GCTL 0x%x DSTS 0x%x PHYCFG 0x%x HS_PHY 0x%x before init\n", core_rd(0xc120u),
          core_rd(0xc110u), core_rd(0xc70cu), core_rd(0xc200u), qs_rd(0x10u));
+    uint32_t probe = 0u;
+    if (kpi_PE_parse_boot_argn("malum_usb3_probe", &probe, sizeof(probe)) && probe != 0u) {
+        g_probe = probe >= 2u ? 2u : 1u;
+        g_core_base = reg[0];
+        usb3_probe_run(g_probe, g_core_base); /* read-only; before init, so a failed init still reports */
+    }
     if (!dwc3::dev_init(env)) {
         klog("[Q8B-USB] DWC3 device-mode init failed (soft reset or endpoint 0 command)\n");
         return false;
     }
     klog("[Q8B-USB] DWC3 in device mode, high speed\n");
+    uint32_t irq_mode = 0u;
+    g_irq_mode = kpi_PE_parse_boot_argn("malum_usb_irq", &irq_mode, sizeof(irq_mode)) && irq_mode == 1u;
+    if (g_irq_mode)
+        klog("[Q8B-USB] irq mode on: adaptive polling, 100 us while active (no interrupt: the device tree "
+             "names no DWC3 IRQ)\n");
     if (!usbdev_q8b::start(dwc3::dev_backend())) return false;
     (void)kpi_IOCreateThread(poll_thread, nullptr);
     return true;

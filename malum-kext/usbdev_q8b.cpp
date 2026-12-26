@@ -11,6 +11,7 @@
 #include "usbdev_q8b.hpp"
 #include "usb_epq.hpp"
 #include "usb_mac.hpp"
+#include "usb_stats.hpp"
 #include "usbdev_abi.hpp"
 #include "kheap.hpp"
 #include "vma2_kpi.hpp"
@@ -53,6 +54,10 @@ uint32_t g_speed = abi::kSpeedHigh;
 uint32_t g_ctrl_out_len = 0u;
 bool g_on_bus = false;
 bool g_quiesced = false; /* shutdown_q8b: off the bus for good, goOnBus no longer reconnects */
+bool g_stats_on = false; /* boot arg malum_usb_stats=1 */
+/* The stats rings are ~9 KiB: the RW slot is a fixed 24 KiB shared by every driver, so this goes on the
+ * heap (kheap.hpp), allocated in start() when the switch is on. */
+usb_stats::UsbStats *g_stats = nullptr;
 uint8_t g_setup[8]{};
 
 template <typename Ret, typename... Args> Ret vcall(void *obj, uint32_t slot, Args... args) noexcept {
@@ -127,12 +132,16 @@ int32_t start_request(uint8_t addr, void *tag) noexcept {
     const uint32_t w_length = uint32_t(g_setup[6]) | uint32_t(g_setup[7]) << 8;
     /* bulk IN: a whole number of packets ends with a ZLP; control IN: only when short of wLength (M2) */
     const bool zlp = in && whole && (e.type == 2u || (addr == 0x80u && len < w_length));
-    return g_hw.queue(addr, e.pa, len, zlp) ? kIOReturnSuccess : kIOReturnError;
+    const bool ok = g_hw.queue(addr, e.pa, len, zlp);
+    if (ok && g_stats_on) g_stats->record_start(addr, len, now_usec()); /* accepted starts only */
+    return ok ? kIOReturnSuccess : kIOReturnError;
 }
 
 /* EpOps.complete: the result goes to the control request or back to the family's request. */
 void complete_request(uint8_t addr, void *tag, uint32_t actual, int32_t status) noexcept {
     Ep &e = ep(addr);
+    /* the FIFO already popped this request, so the count is what still waits for the next start. */
+    if (g_stats_on) g_stats->record_complete(addr, e.fifo.count != 0u, now_usec());
     void *cr = control_request();
     if (!(addr & 0x80u) && actual != 0u)
         cpu_cache_clean_inv(e.va, actual); /* drop lines read before the DMA */
@@ -159,6 +168,7 @@ bool enqueue(uint8_t addr, void *tag) noexcept {
 /* Hands every queued request back as aborted; the hardware has ended the transfer in flight. */
 void flush(uint8_t addr, bool restart) noexcept {
     epq_flush(ep(addr).fifo, addr, kIOReturnAborted, restart, kOps);
+    if (g_stats_on) g_stats->clear_pending(addr); /* an abort is no transfer end, so no wait gap */
 }
 
 void flush_all() noexcept {
@@ -350,6 +360,12 @@ IOReturn gated_event(OSObject *, void *kind, void *a, void *b, void *c) noexcept
                        kOps);
         break;
     }
+    case 5: { /* stats report: at most one line per 10 s window with traffic */
+        if (!g_stats_on) break;
+        char line[256];
+        if (g_stats->report(now_usec(), line, sizeof(line))) klog("[Q8B-USB] %s\n", line);
+        break;
+    }
     default:
         break;
     }
@@ -519,6 +535,11 @@ void on_complete(uint8_t addr, uint32_t actual, bool ok, uint32_t ticket) noexce
     run_gated(4u, addr, actual, (static_cast<uintptr_t>(ticket) << 1) | (ok ? 1u : 0u));
 }
 
+void stats_tick() noexcept {
+    if (!g_stats_on) return;
+    run_gated(5u);
+}
+
 bool register_classes() noexcept {
     if (g_meta.vptr) return true;
     void *mod = mod_load_begin("com.apple.driver.FairPlayIOKit");
@@ -542,6 +563,16 @@ bool start(const UsbHw &hw) noexcept {
     if (g_self) return true;
     if (!g_ep && !(g_ep = kheap::array<Ep>(32))) return false;
     if (!load_family() || !register_classes()) return false;
+    uint32_t stats_on = 0u;
+    g_stats_on = kpi_PE_parse_boot_argn("malum_usb_stats", &stats_on, sizeof(stats_on)) && stats_on == 1u;
+    if (g_stats_on) {
+        g_stats = kheap::array<usb_stats::UsbStats>(1);
+        g_stats_on = g_stats != nullptr;
+        if (g_stats_on)
+            klog("[Q8B-USB] stats on: one line per 10 s (malum_usb_stats=1)\n");
+        else
+            klog("[Q8B-USB] stats off: no heap room\n");
+    }
     g_hw = hw;
     g_vptr = clone_vtable(kpi_vtable_IOUSBDeviceController, kpi::kVtableSlotsIOUSBDeviceController);
     g_self = kpi_IOMallocData(kInstanceSize);

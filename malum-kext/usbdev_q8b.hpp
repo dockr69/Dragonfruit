@@ -17,4 +17,8 @@ bool start(const UsbHw &hw) noexcept;
 /* Before power goes away (shutdown_q8b): off the bus and the controller halted; later goOnBus calls fail. */
 void quiesce() noexcept;
 
+/* malum_usb_stats=1: the poll thread calls this about every millisecond; it reports the throughput
+ * line on the work loop when a 10 s window with traffic has elapsed. Without the switch it does nothing. */
+void stats_tick() noexcept;
+
 } // namespace malum::usbdev_q8b
