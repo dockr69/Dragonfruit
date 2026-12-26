@@ -38,23 +38,23 @@ extern "C" const malum::IORegistryPlane *const kpi_gIODTPlane = nullptr;
 
 namespace host {
 
-#define CHECK(condition)                                                                    \
-    do {                                                                                   \
-        if (!(condition)) {                                                                \
-            std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition);          \
-            std::fflush(nullptr);                                                          \
-            std::_Exit(1);                                                                 \
-        }                                                                                  \
+#define CHECK(condition)                                                                                     \
+    do {                                                                                                     \
+        if (!(condition)) {                                                                                  \
+            std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition);                             \
+            std::fflush(nullptr);                                                                            \
+            std::_Exit(1);                                                                                   \
+        }                                                                                                    \
     } while (false)
 
 /* Stub-controlled state, set by each scenario before start_if_requested(). */
-int g_boot_arg = -1;               /* value of malum_q8b_wifi; -1: the argument is absent */
-bool g_on_board = true;            /* the DeviceTree names an SC8280XP */
-const char *g_serial = "";         /* the NVMe "Serial Number" */
+int g_boot_arg = -1;       /* value of malum_q8b_wifi; -1: the argument is absent */
+bool g_on_board = true;    /* the DeviceTree names an SC8280XP */
+const char *g_serial = ""; /* the NVMe "Serial Number" */
 bool g_lock_alloc_fail = false;
 bool g_thread_create_fail = false;
-bool g_reg_result = true;          /* what the fake start_mac80211_service returns */
-bool g_scan_before_start = false;  /* the fake queues a scan while registering */
+bool g_reg_result = true;         /* what the fake start_mac80211_service returns */
+bool g_scan_before_start = false; /* the fake queues a scan while registering */
 
 std::atomic<int> g_threads_created{0};
 std::atomic<int> g_alloc_count{0};
@@ -110,7 +110,9 @@ extern "C" void kpi_OSObject_release(const malum::OSObject *object) {
     if (object == reinterpret_cast<const malum::OSObject *>(host::kFakeNvme)) host::g_nvme_releases++;
 }
 
-extern "C" void kpi_bzero(void *dst, size_t len) { std::memset(dst, 0, len); }
+extern "C" void kpi_bzero(void *dst, size_t len) {
+    std::memset(dst, 0, len);
+}
 
 extern "C" void *kpi_IOMallocData(size_t size) {
     host::g_alloc_count++;
@@ -122,9 +124,13 @@ extern "C" malum::IOLock *kpi_IOLockAlloc(void) {
     return new malum::IOLock;
 }
 
-extern "C" void kpi_IOLockLock(malum::IOLock *lock) { lock->m.lock(); }
+extern "C" void kpi_IOLockLock(malum::IOLock *lock) {
+    lock->m.lock();
+}
 
-extern "C" void kpi_IOLockUnlock(malum::IOLock *lock) { lock->m.unlock(); }
+extern "C" void kpi_IOLockUnlock(malum::IOLock *lock) {
+    lock->m.unlock();
+}
 
 extern "C" void kpi_IOLockFree(malum::IOLock *lock) {
     host::g_lock_freed++;
@@ -148,7 +154,9 @@ extern "C" void *kpi_IOCreateThread(malum::IOThreadFunc fn, void *arg) {
 
 extern "C" void kpi_IOExitThread(void) {}
 
-extern "C" void kpi_IOSleep(unsigned int milliseconds) { usleep(milliseconds * 1000u); }
+extern "C" void kpi_IOSleep(unsigned int milliseconds) {
+    usleep(milliseconds * 1000u);
+}
 
 extern "C" malum::OSDictionary *kpi_IOService_serviceMatching(const char *, malum::OSDictionary *) {
     return reinterpret_cast<malum::OSDictionary *>(host::kFakeDict);
@@ -167,10 +175,12 @@ extern "C" const malum::OSObject *kpi_IORegistryEntry_getProperty(const void *se
     return nullptr;
 }
 
-extern "C" const char *kpi_OSString_getCStringNoCopy(const malum::OSObject *) { return host::g_serial; }
+extern "C" const char *kpi_OSString_getCStringNoCopy(const malum::OSObject *) {
+    return host::g_serial;
+}
 
 extern "C" const malum::OSObject *kpi_OSMetaClassBase_safeMetaCast(const malum::OSObject *me,
-                                                                    const malum::OSMetaClass *) {
+                                                                   const malum::OSMetaClass *) {
     return me;
 }
 
@@ -183,7 +193,9 @@ extern "C" unsigned int kpi_OSData_getLength(const malum::OSObject *) {
     return static_cast<unsigned int>(sizeof(host::kSocName));
 }
 
-extern "C" const void *kpi_OSData_getBytesNoCopy(const malum::OSObject *) { return host::kSocName; }
+extern "C" const void *kpi_OSData_getBytesNoCopy(const malum::OSObject *) {
+    return host::kSocName;
+}
 
 /* ---- the fake IO80211 registration path and WCL event sink (same namespace as the declarations) ---- */
 
@@ -239,9 +251,11 @@ using malum::wifi_native::native::StationEndpoint;
 void expected_wifi_mac(uint8_t out[6], const char *serial) {
     uint8_t buf[64 + 5];
     size_t k = 0;
-    for (; *serial && k < 64; ++serial) buf[k++] = static_cast<uint8_t>(*serial);
+    for (; *serial && k < 64; ++serial)
+        buf[k++] = static_cast<uint8_t>(*serial);
     const uint8_t tag[5] = {'/', 'w', 'i', 'f', 'i'};
-    for (uint8_t c : tag) buf[k++] = c;
+    for (uint8_t c : tag)
+        buf[k++] = c;
     malum::usb_mac::derive(buf, k, out);
 }
 
@@ -254,7 +268,8 @@ void case_order() {
      * address derived from the board serial with the "/wifi" tag */
     uint8_t expected[6];
     expected_wifi_mac(expected, g_serial);
-    for (int i = 0; i < 6; ++i) CHECK(g_address_at_start[i] == expected[i]);
+    for (int i = 0; i < 6; ++i)
+        CHECK(g_address_at_start[i] == expected[i]);
     CHECK((g_address_at_start[0] & 0x02u) != 0u); /* locally administered */
     CHECK((g_address_at_start[0] & 0x01u) == 0u); /* unicast */
     /* the tag keeps it apart from the USB address derived from the same serial */
@@ -317,7 +332,8 @@ void case_scan() {
     const ScanEventRecord &record = g_events[0];
     CHECK(record.type == kWclScanDone);
     CHECK(record.count == 4);
-    CHECK(record.payload[0] == 0 && record.payload[1] == 0 && record.payload[2] == 0 && record.payload[3] == 0);
+    CHECK(record.payload[0] == 0 && record.payload[1] == 0 && record.payload[2] == 0 &&
+          record.payload[3] == 0);
     CHECK(record.context == static_cast<void *>(&g_station_seen->wcl));
     std::puts("scan: OK");
 }
@@ -361,7 +377,8 @@ void case_join() {
     kpi_IOLockLock(station->lock);
     CHECK(!station->join_pending && !station->associated && !station->connected);
     CHECK(station->cached_pmk_len == 0);
-    for (uint8_t byte : station->cached_pmk) CHECK(byte == 0);
+    for (uint8_t byte : station->cached_pmk)
+        CHECK(byte == 0);
     kpi_IOLockUnlock(station->lock);
 }
 
@@ -383,7 +400,8 @@ void case_keys() {
     }));
     kpi_IOLockLock(station->lock);
     for (unsigned i = 0; i < 3; ++i)
-        for (uint8_t byte : station->key_ring[i].key_data) CHECK(byte == 0);
+        for (uint8_t byte : station->key_ring[i].key_data)
+            CHECK(byte == 0);
     kpi_IOLockUnlock(station->lock);
 }
 

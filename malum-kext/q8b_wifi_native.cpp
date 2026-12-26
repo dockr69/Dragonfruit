@@ -45,7 +45,8 @@ void station_mac(uint8_t out[6]) noexcept {
         seed[length] = static_cast<uint8_t>(serial[length]);
         ++length;
     }
-    for (uint8_t c : tag) seed[length++] = c;
+    for (uint8_t c : tag)
+        seed[length++] = c;
     release(nvme);
     malum::usb_mac::derive(seed, length, out);
 }
@@ -76,7 +77,8 @@ Replies take_requests(StationEndpoint &station) noexcept {
                 {station.join_request, sizeof(station.join_request)}, request) ==
                 malum::wifi_native::native::JoinRequestResult::Valid &&
             request.candidate_at(0, candidate))
-            for (unsigned i = 0; i < 6u; ++i) replies.bssid[i] = candidate.bssid[i];
+            for (unsigned i = 0; i < 6u; ++i)
+                replies.bssid[i] = candidate.bssid[i];
         erase_secret(station.join_request, sizeof(station.join_request));
     }
     erase_secret(station.cached_pmk, sizeof(station.cached_pmk));
@@ -90,7 +92,8 @@ Replies take_requests(StationEndpoint &station) noexcept {
     station.join_abort_pending = false;
     if (station.mac_pending) {
         station.mac_pending = false;
-        for (unsigned i = 0; i < 6u; ++i) station.radio_address[i] = station.pending_address[i];
+        for (unsigned i = 0; i < 6u; ++i)
+            station.radio_address[i] = station.pending_address[i];
     }
     station.country_pending = false;
     kpi_IOLockUnlock(station.lock);
@@ -127,7 +130,8 @@ void drop_packets(StationEndpoint &station) noexcept {
 void worker(void *context) noexcept {
     auto *station = static_cast<StationEndpoint *>(context);
     station_mac(station->address); /* the registry reads station.address when it starts the station */
-    for (unsigned i = 0; i < 6u; ++i) station->radio_address[i] = station->address[i];
+    for (unsigned i = 0; i < 6u; ++i)
+        station->radio_address[i] = station->address[i];
     /* The station is still owned exclusively here: set the radio "on" before registering, so the menu
      * never sees a window in which the interface exists but reports the radio off. */
     station->radio_up = true;
