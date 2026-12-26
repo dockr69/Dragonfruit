@@ -307,6 +307,22 @@ static inline void rv_tex_refresh_iosurf(MalumV3DTexture *t) {
         r->_contentGen = ++gMalumTexGen;
     }
 }
+/* The IOSurface under a texture: its own, or the one of the buffer it was made from. NULL: none. */
+static inline void *rv_tex_surface(MalumV3DTexture *t) {
+    MalumV3DTexture *root = rv_tex_root(t);
+    return !root ? NULL : root->_parentBuf ? root->_parentBuf->_iosurface : root->_iosurface;
+}
+/* Another process that reads this surface on the GPU (WindowServer, the iOS Simulator's display blitter,
+ * any client caching per IOSurface) only sees new contents when the seed moves; Apple's driver
+ * moves it with each write, by the CPU or the GPU. IOSurfaceIncrementSeed is not exported, but an
+ * (AvoidSync) write lock moves it. WindowServer's own surfaces keep their damage tracking
+ * instead. "seedbump" in malum_off: off. */
+static inline void rv_tex_bump_seed(MalumV3DTexture *r) {
+    void *surface = rv_tex_surface(r);
+    if (surface && !gIsWindowServer && !rv_off("seedbump") &&
+        IOSurfaceLock(surface, 2u /* kIOSurfaceLockAvoidSync */, NULL) == KERN_SUCCESS)
+        IOSurfaceUnlock(surface, 2u, NULL);
+}
 static inline void rv_tex_mark_cpu_wrote(MalumV3DTexture *t) {
     MalumV3DTexture *r = rv_tex_root(t);
     if (!r) return;
@@ -314,21 +330,12 @@ static inline void rv_tex_mark_cpu_wrote(MalumV3DTexture *t) {
     r->_gpuNeedsCpuSync = 0;
     r->_uifDirty = 1;
     if (t != r) t->_uifDirty = 1;
+    rv_tex_bump_seed(r);
     if (r->_iosurface) r->_lastIosurfSeed = IOSurfaceGetSeed(r->_iosurface);
     r->_contentGen = ++gMalumTexGen;
     rv_tex_damage_all(r);
     /* the surface's other textures have generations of their own (WindowServer tracks damage instead) */
     if (!gIsWindowServer) mfcs_surface_written(rv_surface_alias(r));
-}
-/* Another process that reads this surface on the GPU (the iOS Simulator's display blitter,
- * any client caching per IOSurface) only sees a new frame when the seed moves; Apple's
- * driver bumps it after each GPU write. IOSurfaceIncrementSeed is not exported, but an
- * (AvoidSync) write lock/unlock bumps it. WindowServer's own surfaces keep their
- * damage tracking instead. "seedbump" in malum_off: off. */
-static inline void rv_tex_bump_seed(MalumV3DTexture *r) {
-    if (r->_iosurface && !gIsWindowServer && !rv_off("seedbump") &&
-        IOSurfaceLock(r->_iosurface, 2u /* kIOSurfaceLockAvoidSync */, NULL) == KERN_SUCCESS)
-        IOSurfaceUnlock(r->_iosurface, 2u, NULL);
 }
 /* a draw whose rectangles the caller reports to rv_sd_draw(). Without 'bump' the GPU is still
  * drawing (a queued pass): the caller moves the seed once it is done (rv_tex_seed_done). */
@@ -350,10 +357,11 @@ static inline void rv_tex_finish_gpu_draw(MalumV3DTexture *t, int skippedPostSyn
 /* The seed move rv_tex_finish_gpu_draw_ex left out, after the GPU finished. A move by anyone
  * else since then still reads as their write (rv_tex_refresh_iosurf). */
 static inline void rv_tex_seed_done(MalumV3DTexture *r) {
-    if (!r || !r->_iosurface) return;
-    const uint32_t before = IOSurfaceGetSeed(r->_iosurface);
+    if (!r) return;
+    const uint32_t before = r->_iosurface ? IOSurfaceGetSeed(r->_iosurface) : 0;
     rv_tex_bump_seed(r);
-    if (before == r->_lastIosurfSeed) r->_lastIosurfSeed = IOSurfaceGetSeed(r->_iosurface);
+    if (r->_iosurface && before == r->_lastIosurfSeed)
+        r->_lastIosurfSeed = IOSurfaceGetSeed(r->_iosurface);
 }
 static inline void rv_tex_mark_gpu_drew(MalumV3DTexture *t, int skippedPostSync) {
     rv_tex_finish_gpu_draw(t, skippedPostSync, ++gMalumTexGen);

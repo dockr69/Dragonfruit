@@ -629,7 +629,7 @@ static void rv_encode_barrier(MalumV3DCommandBuffer *cb) {
     else
         rv_render_barrier(cb);
 }
-/* r (an IOSurface texture's root) was the target of a pass that is still queued */
+/* r (the root of a texture over an IOSurface) was the target of a pass that is still queued */
 static void rv_cb_seed_later(MalumV3DCommandBuffer *cb, MalumV3DTexture *r) {
     for (int i = 0; i < cb->_rvSeedCount; ++i)
         if (cb->_rvSeedTex[i] == r) return;

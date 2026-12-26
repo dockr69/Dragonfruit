@@ -392,6 +392,132 @@ static void surface(void) {
     [s unlockWithOptions:kIOSurfaceLockReadOnly seed:NULL];
 }
 
+/* An IOSurface's seed: what else has the surface (WindowServer, another process) copies it again only when the seed
+ * moved. Every write moves it on Apple's driver, no read does. By whether it moved; the two runs are told apart by
+ * the order the tests run in, the Mac first. */
+@interface NSObject (SurfaceBuffer)
+- (id<MTLBuffer>)newBufferWithIOSurface:(IOSurfaceRef)surface;
+@end
+static IOSurface *new_surface(void) {
+    IOSurface *s = [[IOSurface alloc] initWithProperties:@{
+        IOSurfacePropertyKeyWidth : @64,
+        IOSurfacePropertyKeyHeight : @64,
+        IOSurfacePropertyKeyBytesPerElement : @4,
+        IOSurfacePropertyKeyPixelFormat : @((uint32_t)'BGRA'),
+    }];
+    if (malum_fake_surface) {
+        malum_fake_surface(s.allocationSize);
+        malum_fake_surface_id(s.surfaceID);
+    }
+    return s;
+}
+static uint32_t seed_was;
+static void seed(IOSurface *s, const char *what) {
+    const uint32_t now = IOSurfaceGetSeed((__bridge IOSurfaceRef)s);
+    const uint8_t moved = now != seed_was;
+    seed_was = now;
+    keep(&moved, 1);
+    printf("     %s: seed %s after %s\n", dev.name.UTF8String, moved ? "moved" : "stayed", what);
+}
+static void clear(id<MTLTexture> t) {
+    MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
+    r.colorAttachments[0].texture = t;
+    r.colorAttachments[0].loadAction = MTLLoadActionClear;
+    r.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    [[cb renderCommandEncoderWithDescriptor:r] endEncoding];
+    run(cb);
+}
+static void seeds(void) {
+    IOSurface *s = new_surface();
+    MTLTextureDescriptor *d =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                           width:64
+                                                          height:64
+                                                       mipmapped:NO];
+    d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite |
+              MTLTextureUsagePixelFormatView;
+    id<MTLTexture> t = [dev newTextureWithDescriptor:d iosurface:(__bridge IOSurfaceRef)s plane:0];
+    if (!need(t, @"surface texture", nil)) return;
+    const MTLRegion all = MTLRegionMake2D(0, 0, 64, 64);
+    static uint32_t px[64 * 64];
+    seed_was = IOSurfaceGetSeed((__bridge IOSurfaceRef)s);
+    [t replaceRegion:all mipmapLevel:0 withBytes:px bytesPerRow:256];
+    seed(s, "replaceRegion");
+    [t getBytes:px bytesPerRow:256 fromRegion:all mipmapLevel:0];
+    seed(s, "getBytes");
+    [[t newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB] replaceRegion:all
+                                                                     mipmapLevel:0
+                                                                       withBytes:px
+                                                                     bytesPerRow:256];
+    seed(s, "replaceRegion on a view");
+    clear(t);
+    seed(s, "a render pass");
+    id<MTLBuffer> b = buffer(64 * 64 * 4, 3);
+    id<MTLTexture> other = checkers(false);
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLBlitCommandEncoder> c = [cb blitCommandEncoder];
+    [c copyFromBuffer:b
+               sourceOffset:0
+          sourceBytesPerRow:256
+        sourceBytesPerImage:0
+                 sourceSize:MTLSizeMake(64, 64, 1)
+                  toTexture:t
+           destinationSlice:0
+           destinationLevel:0
+          destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [c endEncoding];
+    run(cb);
+    seed(s, "a copy from a buffer");
+    cb = [queue commandBuffer];
+    c = [cb blitCommandEncoder];
+    [c copyFromTexture:other toTexture:t];
+    [c endEncoding];
+    run(cb);
+    seed(s, "a copy from a texture");
+    cb = [queue commandBuffer];
+    c = [cb blitCommandEncoder];
+    [c copyFromTexture:t
+                     sourceSlice:0
+                     sourceLevel:0
+                    sourceOrigin:MTLOriginMake(0, 0, 0)
+                      sourceSize:MTLSizeMake(64, 64, 1)
+                        toBuffer:b
+               destinationOffset:0
+          destinationBytesPerRow:256
+        destinationBytesPerImage:0];
+    [c endEncoding];
+    run(cb);
+    seed(s, "a copy to a buffer");
+    NSError *e = nil;
+    id<MTLComputePipelineState> p =
+        [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"paint"] error:&e];
+    if (!need(p, @"pipeline", e)) return;
+    cb = [queue commandBuffer];
+    id<MTLComputeCommandEncoder> k = [cb computeCommandEncoder];
+    [k setComputePipelineState:p];
+    [k setTexture:t atIndex:0];
+    [k setTexture:other atIndex:1];
+    [k dispatchThreadgroups:MTLSizeMake(8, 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [k endEncoding];
+    run(cb);
+    seed(s, "a kernel that writes it");
+    /* a texture over a buffer over a surface */
+    IOSurface *under = new_surface();
+    id<MTLBuffer> over = [(id)dev newBufferWithIOSurface:(__bridge IOSurfaceRef)under];
+    if (!need(over, @"buffer of a surface", nil)) return;
+    d.storageMode = over.storageMode;
+    id<MTLTexture> l = [over newTextureWithDescriptor:d offset:0 bytesPerRow:under.bytesPerRow];
+    if (!need(l, @"texture over it", nil)) return;
+    seed_was = IOSurfaceGetSeed((__bridge IOSurfaceRef)under);
+    [l replaceRegion:all mipmapLevel:0 withBytes:px bytesPerRow:256];
+    seed(under, "replaceRegion on a texture over its buffer");
+    [l getBytes:px bytesPerRow:256 fromRegion:all mipmapLevel:0];
+    seed(under, "getBytes there");
+    clear(l);
+    seed(under, "a render pass into it");
+}
+
 /* Without a GPU: memory works, a copy and a pipeline are refused with a reason */
 static void without(void) {
     const bool mac = [[(id)dev vendorName] hasPrefix:@"Apple"];
@@ -426,6 +552,7 @@ static const struct {
              {"render_stencil", render_stencil, 1},
              {"surface", surface, 1},
              {"two_planes", two_planes, 2},
+             {"seeds", seeds, 0},
              {"without", without, 0}};
 
 static NSData *result(id<MTLDevice> d, NSString *source, unsigned i) {

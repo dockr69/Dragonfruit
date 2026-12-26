@@ -1611,7 +1611,7 @@ RV_TILE_SETTERS
         for (unsigned i = 0; i < MFRP_MAX_RTS; ++i) {
             if (_colorTexs[i]) {
                 MalumV3DTexture *r = rv_tex_root(_colorTexs[i]);
-                const int seedLater = queued && r->_iosurface && !gIsWindowServer;
+                const int seedLater = queued && rv_tex_surface(r) && !gIsWindowServer;
                 rv_tex_finish_gpu_draw_ex(_colorTexs[i], gIsWindowServer ? 1 : 0, i ? ++gMalumTexGen : stored,
                                           !seedLater);
                 if (seedLater) rv_cb_seed_later(_cb, r);

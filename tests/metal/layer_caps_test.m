@@ -4,8 +4,12 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#import <IOSurface/IOSurface.h>
 #import <objc/runtime.h>
 #include <dlfcn.h>
+@interface NSObject (SurfaceBuffer)
+- (id)newBufferWithIOSurface:(IOSurfaceRef)s;
+@end
 static int fails = 0;
 #define CHECK(c, ...) do { printf((c) ? "ok   " : "FAIL "); printf(__VA_ARGS__); printf("\n"); if (!(c)) ++fails; } while (0)
 static int gPresents = 0; static IMP gOrigPresent;
@@ -33,6 +37,25 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
     CHECK(gPresents == 0, "not presented before commit");
     [(id<MTLCommandBuffer>)cb commit];
     CHECK(gPresents == 1, "presented by commit (CAMetalDrawable -present called %d time)", gPresents);
+  }
+  // --- other processes look for new contents by a surface's seed: a CPU write moves it, a read does not
+  IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+      (id)kIOSurfaceWidth: @64, (id)kIOSurfaceHeight: @48, (id)kIOSurfaceBytesPerElement: @4,
+      (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA')});
+  MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:64 height:48 mipmapped:NO];
+  id<MTLTexture> direct = [dev newTextureWithDescriptor:sd iosurface:surface plane:0];
+  id<MTLBuffer> over = [(id)dev newBufferWithIOSurface:surface];
+  id<MTLTexture> onBuffer = [over newTextureWithDescriptor:sd offset:0 bytesPerRow:IOSurfaceGetBytesPerRow(surface)];
+  CHECK(direct && onBuffer, "textures of a surface, directly and over its buffer");
+  static uint32_t pixels[64 * 48];
+  for (int i = 0; direct && onBuffer && i < 2; ++i) {
+    id<MTLTexture> st = i ? onBuffer : direct;
+    const uint32_t seed = IOSurfaceGetSeed(surface);
+    [st replaceRegion:MTLRegionMake2D(0, 0, 64, 48) mipmapLevel:0 withBytes:pixels bytesPerRow:64 * 4];
+    const uint32_t written = IOSurfaceGetSeed(surface);
+    CHECK(written != seed, "a write moves the surface's seed (%s)", i ? "over its buffer" : "its texture");
+    [st getBytes:pixels bytesPerRow:64 * 4 fromRegion:MTLRegionMake2D(0, 0, 64, 48) mipmapLevel:0];
+    CHECK(IOSurfaceGetSeed(surface) == written, "a read does not");
   }
   // --- C4 refusals (application)
   MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:64 height:64 mipmapped:YES];
