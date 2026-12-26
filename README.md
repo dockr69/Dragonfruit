@@ -33,7 +33,7 @@ in macOS.
 | **Ethernet** | Works | |
 | **Bluetooth** | Partly | Keyboard and mouse. The mouse can drop out when Wi-Fi starts at the same time |
 | **Wi-Fi** | Partly | With a helper program of ours, not from the macOS menu |
-| **USB network to a Mac** | Slow | USB 2 only |
+| **USB network to a Mac** | Partly | USB 3 at 4.8 Gbit/s to the board and 2.0 back (`malum_usb3=2 malum_usb_queue=4`); in some starts only USB 2 at 0.3 |
 | **OpenGL 4.6, Vulkan 1.3** | Partly | On the GPU, for programs started with our libraries |
 
 ## What does not work yet
