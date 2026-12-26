@@ -168,7 +168,7 @@ These are the kext's defaults. Your packed image can already set some, like `mal
 | `malum_adsp_smp2p` | `0` | Q8B, with `malum_adsp_probe=1`: `1` opens the SMP2P link to the audio DSP; `malum_adsp_link=1` does it as well. |
 | `malum_bt_mfr` | chip | Q8B: the manufacturer number the Bluetooth controller reports to macOS; `15` is Broadcom. |
 | `malum_bt_trace` | `0` | Q8B: `1` logs the Bluetooth packets between macOS and the controller. |
-| `malum_gpu_ddr` | `0` | Q8B: `1` or `2` runs the memory-bandwidth vote up to that level before the GPU bring-up (`[Q8B-DDR]`). |
+| `malum_gpu_ddr` | `0` | Q8B: before the GPU bring-up, `1` reads what a memory-bandwidth vote needs, `2` also sends the vote (`[Q8B-DDR]`). |
 | `malum_gpu_recover` | `0` | Q8B: `1` resets a hung A690. Board tests only: the reset can take the whole SoC down. |
 | `malum_gpu_root` | `0` | Q8B: `1` lets only root open the GPU, for tests without WindowServer. |
 | `malum_usb_host` | `0` | Q8B: `1` starts the xHCI host on the multiport DWC3 (USB-A ports) after the GDSC/clock/SMMU preflight. |
