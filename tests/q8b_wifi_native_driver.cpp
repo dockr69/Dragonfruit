@@ -32,6 +32,8 @@ extern "C" const malum::IORegistryPlane *const kpi_gIODTPlane = nullptr;
 
 #include "q8b_wifi_native.hpp"
 #include "usb_mac.hpp"
+#include "wifi_io80211_26b131.hpp"
+#include "wifi_native_skywalk.hpp"
 #include "wifi_native_registry.hpp"
 
 namespace host {
@@ -74,6 +76,8 @@ struct ScanEventRecord {
 ScanEventRecord g_events[16];
 std::atomic<int> g_event_count{0};
 std::mutex g_events_mutex;
+const void *g_dropped[8]{};
+std::atomic<int> g_dropped_count{0};
 
 /* Opaque fake objects: only ever handed back through the stubs below, never dereferenced. */
 constexpr uintptr_t kFakeDict = 0x1001;
@@ -81,6 +85,7 @@ constexpr uintptr_t kFakeNvme = 0x1002;
 constexpr uintptr_t kFakeString = 0x1003;
 constexpr uintptr_t kFakeDtEntry = 0x1004;
 constexpr uintptr_t kFakeOsData = 0x1005;
+std::atomic<int> g_nvme_releases{0};
 
 /* "Qualcomm SC8280XP", the name the loader's DeviceTree gives the SoC (q8b_pcie.hpp on_board). */
 const char kSocName[] = "Qualcomm SC8280XP";
@@ -101,7 +106,9 @@ extern "C" void malum_darwin_iolog_tramp(const char *fmt, const uint64_t *, size
     std::fprintf(stderr, "[klog] %s\n", fmt);
 }
 
-extern "C" void kpi_OSObject_release(const malum::OSObject *) {}
+extern "C" void kpi_OSObject_release(const malum::OSObject *object) {
+    if (object == reinterpret_cast<const malum::OSObject *>(host::kFakeNvme)) host::g_nvme_releases++;
+}
 
 extern "C" void kpi_bzero(void *dst, size_t len) { std::memset(dst, 0, len); }
 
@@ -212,10 +219,19 @@ void post_stock_scan_event(void *context, uint32_t type, ByteView payload) noexc
     }
 }
 
+PacketTransmission transmit_skywalk_packet(::IOSkywalkTxCompletionQueue &, ::IOSkywalkPacket &packet,
+                                           SendFrame send, void *) noexcept {
+    if (!send) host::g_dropped[host::g_dropped_count++ % 8] = &packet;
+    return PacketTransmission::Dropped;
+}
+
 } // namespace malum::wifi_native::native
 
 namespace host {
 
+using malum::wifi_native::native::kMessageAssocComplete;
+using malum::wifi_native::native::kMessageConnectComplete;
+using malum::wifi_native::native::kMessageSetSsidComplete;
 using malum::wifi_native::native::kWclScanDone;
 using malum::wifi_native::native::StationEndpoint;
 
@@ -248,6 +264,7 @@ void case_order() {
     /* the radio is already "on" and the lock in place at the moment of publication */
     CHECK(g_radio_up_at_start);
     CHECK(g_lock_at_start != nullptr);
+    CHECK(g_nvme_releases.load() == 1); /* the matched service is given back */
     std::puts("order: OK");
 }
 
@@ -305,25 +322,105 @@ void case_scan() {
     std::puts("scan: OK");
 }
 
-void case_join() {
+/* A WPA2 join with one candidate access point, as macOS words it. */
+void queue_join(StationEndpoint &station, const uint8_t *bssid) {
+    std::memset(station.join_request, 0, sizeof(station.join_request));
+    station.join_request[0x14] = 0x08; /* WPA2-PSK */
+    station.join_request[0x1c] = 4;    /* SSID length */
+    std::memcpy(station.join_request + 0x20, "test", 4);
+    station.join_request[0x214] = 1; /* one candidate */
+    std::memcpy(station.join_request + 0x218 + 4, bssid, 6);
+    station.join_pending = true;
+}
+
+StationEndpoint *started() {
     g_boot_arg = 2;
     g_serial = "TESTSERIAL01";
     malum::q8b_wifi_native::start_if_requested();
     CHECK(wait_for([] { return g_start_calls.load() == 1; }));
-    StationEndpoint *station = g_station_seen;
-    /* a join request lands; step 1 refuses it and stays unassociated */
+    return g_station_seen;
+}
+
+/* A join is refused with the events macOS waits for, and the key it came with does not stay in memory. */
+void case_join() {
+    StationEndpoint *station = started();
+    const uint8_t bssid[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
     kpi_IOLockLock(station->lock);
-    station->join_pending = true;
-    station->associated = true;
-    station->connected = true;
+    std::memset(station->cached_pmk, 0x5a, sizeof(station->cached_pmk));
+    station->cached_pmk_len = 32;
+    queue_join(*station, bssid);
+    kpi_IOLockUnlock(station->lock);
+    CHECK(wait_for([] { return g_event_count.load() >= 3; }));
+    CHECK(g_event_count.load() == 3);
+    const uint32_t types[3] = {kMessageAssocComplete, kMessageSetSsidComplete, kMessageConnectComplete};
+    for (int i = 0; i < 3; ++i) {
+        CHECK(g_events[i].type == types[i]);
+        CHECK(g_events[i].payload[0] == 1); /* status: failed */
+    }
+    CHECK(std::memcmp(g_events[2].payload + 4, bssid, 4) == 0);
+    kpi_IOLockLock(station->lock);
+    CHECK(!station->join_pending && !station->associated && !station->connected);
+    CHECK(station->cached_pmk_len == 0);
+    for (uint8_t byte : station->cached_pmk) CHECK(byte == 0);
+    kpi_IOLockUnlock(station->lock);
+}
+
+/* Keys macOS hands over are dropped and wiped, so the ring never fills up. */
+void case_keys() {
+    StationEndpoint *station = started();
+    kpi_IOLockLock(station->lock);
+    for (unsigned i = 0; i < 3; ++i) {
+        station->key_ring[i].key_len = 16;
+        std::memset(station->key_ring[i].key_data, 0x5a, sizeof(station->key_ring[i].key_data));
+    }
+    station->key_tail = 3;
     kpi_IOLockUnlock(station->lock);
     CHECK(wait_for([&] {
         kpi_IOLockLock(station->lock);
-        const bool done = !station->join_pending && !station->associated && !station->connected;
+        const bool done = station->key_head == station->key_tail;
         kpi_IOLockUnlock(station->lock);
         return done;
     }));
-    std::puts("join: OK");
+    kpi_IOLockLock(station->lock);
+    for (unsigned i = 0; i < 3; ++i)
+        for (uint8_t byte : station->key_ring[i].key_data) CHECK(byte == 0);
+    kpi_IOLockUnlock(station->lock);
+}
+
+/* Packets macOS submits are completed as dropped: there is no radio to send them. */
+void case_tx() {
+    StationEndpoint *station = started();
+    static char packets[2], queue;
+    kpi_IOLockLock(station->lock);
+    station->tx = reinterpret_cast<::IOSkywalkTxCompletionQueue *>(&queue);
+    CHECK(station->tx_waiting.push(0, reinterpret_cast<::IOSkywalkPacket *>(&packets[0])));
+    CHECK(station->tx_waiting.push(2, reinterpret_cast<::IOSkywalkPacket *>(&packets[1])));
+    kpi_IOLockUnlock(station->lock);
+    CHECK(wait_for([] { return g_dropped_count.load() == 2; }));
+    CHECK(g_dropped[0] == &packets[0] && g_dropped[1] == &packets[1]);
+    CHECK(wait_for([&] {
+        kpi_IOLockLock(station->lock);
+        const bool done = station->tx_waiting.count() == 0;
+        kpi_IOLockUnlock(station->lock);
+        return done;
+    }));
+}
+
+/* The registry hands the interface radio_address when it is enabled. */
+void case_address() {
+    StationEndpoint *station = started();
+    CHECK(std::memcmp(station->radio_address, station->address, 6) == 0);
+    const uint8_t chosen[6] = {0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee};
+    kpi_IOLockLock(station->lock);
+    std::memcpy(station->pending_address, chosen, 6);
+    station->mac_pending = true;
+    kpi_IOLockUnlock(station->lock);
+    CHECK(wait_for([&] {
+        kpi_IOLockLock(station->lock);
+        const bool done = !station->mac_pending && std::memcmp(station->radio_address, chosen, 6) == 0;
+        kpi_IOLockUnlock(station->lock);
+        return done;
+    }));
 }
 
 void case_bootarg_ignored(int value, bool present) {
@@ -399,6 +496,12 @@ int main(int argc, char **argv) {
         host::case_scan();
     } else if (!std::strcmp(name, "join")) {
         host::case_join();
+    } else if (!std::strcmp(name, "keys")) {
+        host::case_keys();
+    } else if (!std::strcmp(name, "tx")) {
+        host::case_tx();
+    } else if (!std::strcmp(name, "address")) {
+        host::case_address();
     } else if (!std::strcmp(name, "bootarg1")) {
         host::case_bootarg_ignored(1, true);
     } else if (!std::strcmp(name, "bootarg0")) {

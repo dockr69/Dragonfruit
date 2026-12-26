@@ -225,7 +225,11 @@ IOReturn controller_address(const void *, uint8_t *address) noexcept {
 
 IOReturn driver_version(void *, void *, uint8_t *version) noexcept {
     if (!version) return kIOReturnBadArgument;
+#ifdef MALUM_Q8B
+    constexpr char identifier[] = "MediaTek MT7925 PCIe";
+#else
     constexpr char identifier[] = "Broadcom CYW43455 SDIO";
+#endif
     store_le32(version, 1);
     store_le16(version + 4, sizeof(identifier) - 1);
     mem_copy(version + 6, identifier, sizeof(identifier));
@@ -234,7 +238,11 @@ IOReturn driver_version(void *, void *, uint8_t *version) noexcept {
 
 IOReturn hardware_version(void *, void *, uint8_t *version) noexcept {
     if (!version) return kIOReturnBadArgument;
+#ifdef MALUM_Q8B
+    constexpr char identifier[] = "MediaTek MT7925";
+#else
     constexpr char identifier[] = "Broadcom CYW43455 rev 6";
+#endif
     store_le32(version, 1);
     store_le16(version + 4, sizeof(identifier) - 1);
     mem_copy(version + 6, identifier, sizeof(identifier));

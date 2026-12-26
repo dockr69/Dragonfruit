@@ -13,14 +13,16 @@ TESTS = Path(__file__).resolve().parent
 KEXT = TESTS.parent / "malum-kext"
 
 # The worker plus the shared, chip-independent pieces it links against.
-WORKER_SOURCES = ("q8b_wifi_native.cpp", "wifi_native_scan_events.cpp", "wifi_native_wcl_scan.cpp")
+WORKER_SOURCES = ("q8b_wifi_native.cpp", "wifi_native_scan_events.cpp", "wifi_native_wcl_scan.cpp",
+                  "wifi_native_wcl_join.cpp")
 # Added to the Q8B build for the registration path; already part of the Pi 5 build (unchanged there).
 SHARED_SOURCES = ("wifi_native_registry.cpp", "wifi_native_wcl_scan.cpp", "wifi_native_wcl_join.cpp",
-                  "wifi_native_wcl_kernel.cpp", "wifi_native_scan_events.cpp", "wifi_sdio_dat1.cpp")
+                  "wifi_native_wcl_kernel.cpp", "wifi_native_scan_events.cpp", "wifi_sdio_dat1.cpp",
+                  "wifi_native_skywalk.cpp")
 # Chip-bound to the Pi 5 (BCM2712/CYW43455); must stay out of the Q8B build.
 PI_ONLY_SOURCES = ("wifi_native.cpp", "wifi_native_boot.cpp", "wifi_native_join_worker.cpp",
                    "wifi_native_sae.cpp", "wifi_native_sae_join.cpp", "wifi_native_scan_worker.cpp",
-                   "wifi_native_skywalk.cpp", "wifi_native_skywalk_radio.cpp", "wifi_native_wpa2.cpp")
+                   "wifi_native_skywalk_radio.cpp", "wifi_native_wpa2.cpp")
 
 
 class TestQ8BWifiNativeWorker(unittest.TestCase):
@@ -44,7 +46,7 @@ class TestQ8BWifiNativeWorker(unittest.TestCase):
         )
 
     def test_cases(self):
-        for case in ("order", "off", "scan", "join", "bootarg1", "bootarg0", "absent",
+        for case in ("order", "off", "scan", "join", "keys", "tx", "address", "bootarg1", "bootarg0", "absent",
                      "notboard", "errlock", "errthread", "errreg"):
             with self.subTest(case):
                 r = subprocess.run([self.exe, case], capture_output=True, text=True)
@@ -67,6 +69,14 @@ class TestQ8BWifiNativeBuild(unittest.TestCase):
         # the chip-bound Pi 5 pieces stay out of the Q8B build
         for name in PI_ONLY_SOURCES:
             self.assertNotIn(name, b.SOURCES_Q8B, name)
+
+    def test_registry_names_the_chip_it_runs_on(self):
+        source = (KEXT / "wifi_native_registry.cpp").read_text()
+        for name in ("driver_version", "hardware_version"):
+            body = source.split(f"IOReturn {name}(")[1].split("\n}\n")[0]
+            q8b, pi5 = body.split("#ifdef MALUM_Q8B")[1].split("#else")
+            self.assertIn("MediaTek MT7925", q8b, name)
+            self.assertIn("Broadcom CYW43455", pi5.split("#endif")[0], name)
 
     def test_entry_hook(self):
         source = (KEXT / "malum_q8b_entry.cpp").read_text()

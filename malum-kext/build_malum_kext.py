@@ -154,7 +154,7 @@ SOURCES_Q8B = ["kext_runtime.cpp", "osmetaclass_lock.cpp", "nvme_core.cpp", "nvm
                "q8b_wifi_hw.cpp", "q8b_wifi_net.cpp", "q8b_wifi.cpp",
                "q8b_wifi_native.cpp", "wifi_native_registry.cpp", "wifi_native_wcl_scan.cpp",
                "wifi_native_wcl_join.cpp", "wifi_native_wcl_kernel.cpp", "wifi_native_scan_events.cpp",
-               "wifi_sdio_dat1.cpp", "malum_q8b_entry.cpp"]
+               "wifi_sdio_dat1.cpp", "wifi_native_skywalk.cpp", "malum_q8b_entry.cpp"]
 TARGET_SOURCES = {"pi5": SOURCES, "q8b": SOURCES_Q8B}
 ENTRY_SYMBOL = {"pi5": "malum_pi5_before_find_bsd_root", "q8b": "malum_q8b_before_find_bsd_root"}
 
