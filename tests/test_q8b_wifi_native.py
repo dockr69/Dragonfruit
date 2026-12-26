@@ -1,0 +1,82 @@
+"""Host tests for the Q8B native Wi-Fi worker (step 1: register the interface, answer radio and
+status only). The worker is compiled against stubbed KPIs and a fake IO80211 registration path; the
+real ScanEvents and WCL beacon writer are linked in unchanged."""
+
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+TESTS = Path(__file__).resolve().parent
+KEXT = TESTS.parent / "malum-kext"
+
+# The worker plus the shared, chip-independent pieces it links against.
+WORKER_SOURCES = ("q8b_wifi_native.cpp", "wifi_native_scan_events.cpp", "wifi_native_wcl_scan.cpp")
+# Added to the Q8B build for the registration path; already part of the Pi 5 build (unchanged there).
+SHARED_SOURCES = ("wifi_native_registry.cpp", "wifi_native_wcl_scan.cpp", "wifi_native_wcl_join.cpp",
+                  "wifi_native_wcl_kernel.cpp", "wifi_native_scan_events.cpp", "wifi_sdio_dat1.cpp")
+# Chip-bound to the Pi 5 (BCM2712/CYW43455); must stay out of the Q8B build.
+PI_ONLY_SOURCES = ("wifi_native.cpp", "wifi_native_boot.cpp", "wifi_native_join_worker.cpp",
+                   "wifi_native_sae.cpp", "wifi_native_sae_join.cpp", "wifi_native_scan_worker.cpp",
+                   "wifi_native_skywalk.cpp", "wifi_native_skywalk_radio.cpp", "wifi_native_wpa2.cpp")
+
+
+class TestQ8BWifiNativeWorker(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cxx = shutil.which("clang++") or shutil.which("g++")
+        if not cxx:
+            raise unittest.SkipTest("no host C++ compiler")
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        # the worker's headers include the generated vtable slot header
+        subprocess.run([sys.executable, str(KEXT / "gen_vma2_kpi.py"), "--out-dir", tmp.name, "--synthetic"],
+                       check=True, capture_output=True)
+        cls.exe = Path(tmp.name) / "q8b_wifi_native_driver"
+        subprocess.run(
+            [cxx, "-std=c++20", "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+             "-Wall", "-Wextra", "-Werror", "-I", KEXT, "-I", tmp.name,
+             TESTS / "q8b_wifi_native_driver.cpp",
+             *(KEXT / name for name in WORKER_SOURCES), "-o", cls.exe],
+            check=True,
+        )
+
+    def test_cases(self):
+        for case in ("order", "off", "scan", "join", "bootarg1", "bootarg0", "absent",
+                     "notboard", "errlock", "errthread", "errreg"):
+            with self.subTest(case):
+                r = subprocess.run([self.exe, case], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+class TestQ8BWifiNativeBuild(unittest.TestCase):
+    def test_sources(self):
+        sys.path.insert(0, str(KEXT))
+        self.addCleanup(sys.path.remove, str(KEXT))
+        import build_malum_kext as b
+
+        # the new worker is Q8B-only
+        self.assertIn("q8b_wifi_native.cpp", b.SOURCES_Q8B)
+        self.assertNotIn("q8b_wifi_native.cpp", b.SOURCES)
+        # the shared registration path is in the Q8B build (and stays in the Pi 5 build, unchanged)
+        for name in SHARED_SOURCES:
+            self.assertIn(name, b.SOURCES_Q8B, name)
+            self.assertIn(name, b.SOURCES, name)
+        # the chip-bound Pi 5 pieces stay out of the Q8B build
+        for name in PI_ONLY_SOURCES:
+            self.assertNotIn(name, b.SOURCES_Q8B, name)
+
+    def test_entry_hook(self):
+        source = (KEXT / "malum_q8b_entry.cpp").read_text()
+        self.assertIn("q8b_wifi_native::start_if_requested()", source)
+
+    def test_only_answers_to_value_two(self):
+        worker = (KEXT / "q8b_wifi_native.cpp").read_text()
+        self.assertIn('"malum_q8b_wifi"', worker)
+        self.assertIn("!= 2", worker)
+
+
+if __name__ == "__main__":
+    unittest.main()
