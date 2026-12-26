@@ -1,6 +1,6 @@
 # Can macOS use a video decoder of ours on the Q8B?
 
-VideoToolbox accepts one. Whether Safari then uses it for VP9 on the board is open; nothing here ran on the board.
+VideoToolbox accepts one, on the board too. Whether Safari then uses it for VP9 is open.
 
 VideoToolbox has no public call for this, but it exports `VTRegisterVideoDecoder` and `VTRegisterVideoDecoderWithInfo`.
 WebKit registers its own software VP9 decoder with the first (`WebKitVP9Decoder.cpp`, WebKit `956f84cfdc69`). Pectin
@@ -24,12 +24,25 @@ This Mac decodes H.264, VP9 and AV1 in hardware, so for those codecs only the la
 WebKit makes the supplemental call for VP9 in its GPU process (`GPUProcess::updateGPUProcessPreferences`). The board's
 Metal plug-in loads in that process, so a decoder can be registered from there.
 
+## Measured on the board
+
+Q8B, macOS 27.2.1, the same program in a process of its own. Before any call every codec below reported 0.
+
+| Codec | Calls made | `VTIsHardwareDecodeSupported` | Our decoder asked |
+|---|---|---|---|
+| `vp09` | `VTRegisterVideoDecoderWithInfo` only | 0 | no |
+| `vp09` | supplemental call only | 0 | no |
+| `vp09` | both, in either order | 1 | yes |
+| `vp09` | supplemental call and `VTRegisterVideoDecoder` | 0 | yes |
+| `av01`, `vp08` | `VTRegisterVideoDecoderWithInfo` only | 1 | yes |
+
+The plain call does not claim hardware, so it suits a first proof in software.
+
 ## Open
 
-- Does the supplemental call open `vp09` on the board, which has no Apple VP9 hardware?
 - Is the plug-in loaded before WebKit asks for VP9 hardware? WebKit keeps the answer.
 - WebKit registers its software decoder only when it finds no VP9 hardware. If ours claims to be hardware and then fails,
   nothing may be left to play the video. It needs a switch, and must not claim hardware it does not have.
 - The SC8280XP video block itself: firmware start under our EL2 stub, interface, memory. Not examined here.
 
-Next: the same measurement on the board, then a decoder in the plug-in that only logs and refuses, to see whether Safari asks it.
+Next: a decoder in the plug-in that only logs and refuses, to see whether Safari asks it.
