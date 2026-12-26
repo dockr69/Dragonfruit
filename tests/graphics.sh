@@ -2,6 +2,8 @@
 # Exercise the V3D command encoder and compositor without a Pi.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
+source "$root/malum-metal/revision.sh"
+require_current_graphics_libs "$root"
 out="$root/build/graphics/out"
 tests="$root/build/tests/graphics"
 mkdir -p "$tests/out/test"

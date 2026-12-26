@@ -9,8 +9,12 @@ CC="$(xcrun -f clang)"
 CXX="$(xcrun -f clang++)"
 AR="$(xcrun -f ar)"
 source "$ROOT/flags.sh"
+source "$ROOT/revision.sh"
 
 mkdir -p "$OUT/obj" "$OUT/lib" "$OUT/bin" "$OUT/generated"
+# Taken before compiling and written after it: a failed build leaves none.
+rm -f "$OUT/graphics.revision"
+revision=$(graphics_revision "$PROJECT")
 # Mesa's NIR builders use C compound literals and C99 designators.
 read -ra libs < "$OUT/mesa.libs"
 "$CXX" ${CFLAGS/-std=c11/-std=c++20} -Wno-c++11-narrowing -Wno-c99-designator \
@@ -48,3 +52,4 @@ rm -f "$OUT/lib/libair2nir.a"
 "$CC" $CFLAGS -c "$AIR/mfcs_zstd_stubs.c" -o "$OUT/obj/mfcs_zstd_stubs.o"
 LLVM_STATIC="$("$LLVM_CONFIG" --link-static --libs core bitreader ipo instcombine scalaropts transformutils analysis target)"
 echo "$LLVM_STATIC" > "$OUT/llvm-static.libs"
+echo "$revision" > "$OUT/graphics.revision"

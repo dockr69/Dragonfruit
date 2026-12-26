@@ -135,7 +135,8 @@ xcrun clang -fobjc-arc -O2 -Wall -framework Cocoa malum-metal/pointer/malum_poin
 
 ## Verification
 
-Run these after building. The AIR and Metal tests need access to the Metal compiler service. The last suite's
+Run these after building: `tests/graphics.sh` and `tests/air.sh` stop if the libraries under
+`build/graphics/out` were built from other sources, which rebuilding Mesa alone does not change. The AIR and Metal tests need access to the Metal compiler service. The last suite's
 `stitch` test also needs a Core Image stitchable shader fixture you have to provide yourself,
 `$MALUM_GRAPHICS_INPUTS/tests/fisheye_coreimage.ci.metal`, and is skipped without it. Keep it out of the repo.
 

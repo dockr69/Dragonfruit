@@ -2,6 +2,8 @@
 # Compare runtime AIR lowering and reflection with the macOS compiler.
 set -euo pipefail
 project="$(cd "$(dirname "$0")/.." && pwd)"
+source "$project/malum-metal/revision.sh"
+require_current_graphics_libs "$project"
 ROOT="$project/malum-metal"
 OUT="$project/build/graphics/out"
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
