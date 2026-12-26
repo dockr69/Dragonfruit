@@ -522,6 +522,14 @@ class TestMalumMsm(unittest.TestCase):
 TURNIP_WORK = Path(os.environ.get("MALUM_TURNIP_WORK", Path.home() / "Downloads" / "malum-turnip"))
 
 
+# What com.apple.WebKit.GPU may not do of what a GPU driver tends to (measured on macOS 27.2.1): of the character devices
+# only /dev/random is left, and that for reading; without hw.pagesize sysconf(_SC_PHYS_PAGES) fails.
+WEBKIT_SANDBOX = """(version 1)(allow default)
+(deny file-read-data file-write-data (literal "/dev/null") (literal "/dev/zero") (literal "/dev/urandom"))
+(deny file-write-data (literal "/dev/random"))
+(deny sysctl-read (sysctl-name "hw.pagesize"))"""
+
+
 class TestLibdrmMalum(unittest.TestCase):
     """The libdrm subset Turnip links against (malum-vk/libdrm_malum.c) on the fake backend; and the real Turnip
     (built by malum-vk/turnip/build_turnip_macos.sh --fake) through it, if that build exists."""
@@ -546,9 +554,21 @@ class TestLibdrmMalum(unittest.TestCase):
                             TESTS / "libdrm_malum_driver.cpp", TESTS / "turnip_fake_backend.cpp", t / "a.o", t / "b.o",
                             "-framework", "IOSurface", "-framework", "CoreFoundation",
                             *(KEXT / s for s in TestA690UserClient.SOURCES), "-o", t / "x"], check=True)
-            r = subprocess.run([t / "x"], capture_output=True, text=True)
+            for sandbox in ([], ["/usr/bin/sandbox-exec", "-p", WEBKIT_SANDBOX]):
+                with self.subTest(sandbox=bool(sandbox)):
+                    r = subprocess.run([*sandbox, t / "x"], capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertEqual(r.stdout.count("PASS "), 7, r.stdout)
+
+    def test_turnip_in_webkits_sandbox(self) -> None:
+        """Safari's GPU process got no Metal device: the driver could not open its node there."""
+        out = TURNIP_WORK / "out-fake"
+        if not (out / "turnip_surface").exists():
+            self.skipTest("no fake Turnip build with surfaces: malum-vk/turnip/build_turnip_macos.sh --fake")
+        r = subprocess.run(["/usr/bin/sandbox-exec", "-p", WEBKIT_SANDBOX, out / "turnip_surface",
+                            out / "libvulkan_freedreno.dylib", "--no-gpu"], capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(r.stdout.count("PASS "), 7, r.stdout)
+        self.assertIn("PASS turnip_surface\n", r.stdout)
 
     def test_turnip_smoke(self) -> None:
         out = TURNIP_WORK / "out-fake"

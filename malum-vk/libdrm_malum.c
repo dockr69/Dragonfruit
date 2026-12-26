@@ -1,16 +1,18 @@
 /* libdrm_malum: the libdrm functions Turnip's msm backend, Mesa's sync provider and the Vulkan runtime call, on
  * malum_msm. Built as libdrm.dylib against libdrm 2.4.124's headers (malum-vk/turnip/build_turnip_macos.sh).
  *
- * The device: drmGetDevices2 reports one render node, /dev/null, when the backend says the accelerator is there.
+ * The device: drmGetDevices2 reports one render node, /dev/random, when the backend says the accelerator is there.
+ * The node only lends descriptors, nothing is read from it. It is this one because the sandbox of WebKit's GPU
+ * process refuses /dev/null and /dev/zero, and allows this one for reading only (hence Turnip patch 0006).
  * Turnip opens that path (once for the physical device, again for each logical one). All such descriptors share
  * one malum_msm connection of the process, since a kernel client slot is scarce; it is opened at the first call and
  * kept for the life of the process, and replaced for new descriptors once a submission failed with EIO (the kernel
  * refuses a client for good after a hang). Each descriptor records the buffers and queues it made; a buffer two
  * descriptors imported is closed by the last. The first call on a descriptor marks the open file description
  * O_NONBLOCK: an unmarked one is a new open() even if its number is an old one's, and what the closed one left is
- * closed then. Calls on other descriptors fail with EBADF; if the kernel refuses a connection, errno says why. Buffers are mapped with drmMalumMap (Turnip patch), not
- * mmap: a /dev/null descriptor has no pages.
- * A surface to import is a /dev/null descriptor too, with a tag and the IOSurface id as its file offset (macOS keeps
+ * closed then. Calls on other descriptors fail with EBADF; if the kernel refuses a connection, errno says why.
+ * Buffers are mapped with drmMalumMap (Turnip patch), not mmap: the node has no pages of ours.
+ * A surface to import is a descriptor of the node too, with a tag and the IOSurface id as its file offset (macOS keeps
  * one for the node): dup and close work as for a dma-buf, and there is no table that a reused number could confuse.
  * Return conventions follow libdrm: drmIoctl-style calls return -1 with errno; drmCommand* and the waits return
  * -errno (and set errno). Only binary syncobjs: no timeline capability, no fd export/import. Buffers: import
@@ -30,7 +32,7 @@
 #include "malum_msm.h"
 #include "msm_drm_uapi.h"
 
-#define MALUM_NODE "/dev/null"
+#define MALUM_NODE "/dev/random"
 #define MAX_FDS 64
 #define SURFACE_TAG 0x4d535246ll /* "MSRF", bits 63:32 of a surface descriptor's offset */
 
@@ -402,7 +404,7 @@ int drmMalumSurfaceFD(uint32_t surface) {
         errno = EINVAL;
         return -1;
     }
-    const int fd = open(MALUM_NODE, O_RDWR | O_CLOEXEC);
+    const int fd = open(MALUM_NODE, O_RDONLY | O_CLOEXEC);
     if (fd >= 0 && lseek(fd, (off_t)(SURFACE_TAG << 32 | surface), SEEK_SET) >= 0 && surface_of(fd) == surface)
         return fd;
     const int err = fd < 0 ? errno : ENOTSUP; /* a node without an offset cannot carry the id */

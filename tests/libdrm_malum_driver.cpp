@@ -1,4 +1,4 @@
-// Host checks for malum-vk/libdrm_malum.c: all descriptors of the /dev/null node share one connection of the
+// Host checks for malum-vk/libdrm_malum.c: all descriptors of its device node share one connection of the
 // process (a kernel client slot is scarce), an import lives until the last descriptor that made it closes it, a
 // lost connection is replaced for new descriptors, other descriptors are refused; libdrm return conventions.
 // Backend: tests/turnip_fake_backend.cpp (the real service on the fake CP).
@@ -61,6 +61,18 @@ struct drm_gem_close {
 
 namespace {
 
+/* as Turnip does: the node the library reports, read-only (a sandbox may refuse writing) */
+int open_node() {
+    static char path[64];
+    void *dev = nullptr;
+    if (!path[0] && drmGetDevices2(0, &dev, 1) == 1) {
+        char **nodes = *static_cast<char ***>(dev); /* drmDevice's first member */
+        std::snprintf(path, sizeof path, "%s", nodes[2] /* DRM_NODE_RENDER */);
+        drmFreeDevices(&dev, 1);
+    }
+    return open(path, O_RDONLY);
+}
+
 uint32_t new_bo(int fd) {
     drm_msm_gem_new a{4096, MSM_BO_WC, 0};
     return drmCommandWriteRead(fd, DRM_MSM_GEM_NEW, &a, sizeof a) == 0 ? a.handle : 0;
@@ -70,7 +82,7 @@ bool descriptors() {
     void *devs[4] = {};
     CHECK(drmGetDevices2(0, devs, 4) == 1);
     drmFreeDevices(devs, 1);
-    const int a = open("/dev/null", O_RDWR), b = open("/dev/null", O_RDWR);
+    const int a = open_node(), b = open_node();
     CHECK(a >= 0 && b >= 0);
     _drmVersion *v = drmGetVersion(a);
     CHECK(v && v->name_len == 3 && v->name[0] == 'm');
@@ -82,14 +94,14 @@ bool descriptors() {
     CHECK(malum_fake_opens() == 1);
     /* a reused number after close is attached again, to the same connection */
     close(a);
-    const int a2 = open("/dev/null", O_RDWR);
+    const int a2 = open_node();
     CHECK(a2 == a);
     const uint32_t hc = new_bo(a2);
     CHECK(hc != 0 && hc != ha && hc != hb && malum_fake_opens() == 1);
     /* many more descriptors than the table holds, each closed again: no slot, no connection is used up */
     /* also with numbers that differ, so that the closed ones' entries have to be swept when the table is full */
     for (int i = 0; i < 200; ++i) {
-        const int fd = open("/dev/null", O_RDWR), high = fcntl(fd, F_DUPFD, 100 + i);
+        const int fd = open_node(), high = fcntl(fd, F_DUPFD, 100 + i);
         CHECK(high >= 100 && drmGetVersion(high));
         close(fd);
         close(high);
@@ -111,7 +123,7 @@ bool descriptors() {
 }
 
 bool conventions() {
-    const int fd = open("/dev/null", O_RDWR);
+    const int fd = open_node();
     uint32_t s = 0, first = 0;
     CHECK(drmSyncobjCreate(fd, 0, &s) == 0 && s != 0);
     errno = 0;
@@ -130,7 +142,7 @@ bool conventions() {
 
 /* a surface travels as a descriptor that carries its id */
 bool surfaces() {
-    const int a = open("/dev/null", O_RDWR), b = open("/dev/null", O_RDWR);
+    const int a = open_node(), b = open_node();
     uint32_t ha = 0, h = 0, hb = 0;
     malum_fake_surface(5 * 4096);
     errno = 0;
@@ -181,7 +193,7 @@ bool surfaces() {
 
 /* after a hang the kernel refuses the client for good: new descriptors get a fresh one */
 bool lost_connection() {
-    const int fd = open("/dev/null", O_RDWR);
+    const int fd = open_node();
     drm_msm_submitqueue q{};
     CHECK(drmCommandWriteRead(fd, DRM_MSM_SUBMITQUEUE_NEW, &q, sizeof q) == 0);
     drm_msm_gem_submit_bo bo{MSM_SUBMIT_BO_READ, new_bo(fd), 0};
@@ -200,7 +212,7 @@ bool lost_connection() {
     const uint32_t before = malum_fake_opens();
     malum_fake_hang();
     CHECK(drmCommandWriteRead(fd, DRM_MSM_GEM_SUBMIT, &s, sizeof s) == -EIO);
-    const int next = open("/dev/null", O_RDWR);
+    const int next = open_node();
     CHECK(drmGetVersion(next) && malum_fake_opens() == before + 1);
     close(next);
     close(fd);
@@ -213,7 +225,7 @@ bool lost_connection() {
 bool recovers_again_and_again() {
     malum_fake_heal(); /* from the hang above */
     for (int round = 0; round < 12; ++round) {
-        const int low = open("/dev/null", O_RDWR), fd = fcntl(low, F_DUPFD, 300 + round);
+        const int low = open_node(), fd = fcntl(low, F_DUPFD, 300 + round);
         close(low);
         drm_msm_submitqueue q{};
         CHECK(drmCommandWriteRead(fd, DRM_MSM_SUBMITQUEUE_NEW, &q, sizeof q) == 0);
@@ -245,7 +257,7 @@ bool recovers_again_and_again() {
 bool refused() {
     malum_drm_set_backend(nullptr); /* drops the connection */
     malum_fake_refuse(ENOSPC);
-    const int fd = open("/dev/null", O_RDWR);
+    const int fd = open_node();
     errno = 0;
     CHECK(drmGetVersion(fd) == nullptr && errno == ENOSPC);
     drm_msm_param prm{MSM_PIPE_3D0, MSM_PARAM_GPU_ID, 0, 0, 0};

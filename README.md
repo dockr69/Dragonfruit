@@ -26,7 +26,7 @@ in macOS.
 |---|---|---|
 | **Desktop** | Works | 3840x2160, drawn by the GPU. About 54 frames a second in our measurement |
 | **Metal** | Partly | Through Vulkan, on Mesa's Turnip driver. [What is missing](#what-does-not-work-yet) |
-| **Safari** | Partly | Pages, WebGL and YouTube at 1080p60, but see the audio problem below |
+| **Safari** | Partly | Pages, drawn by the GPU, and YouTube at 1080p60. WebGL only without antialiasing |
 | **AirPlay** | Partly | Sound, and videos sent to the board. Mirroring has no picture |
 | **HDMI sound** | Works | Through the audio DSP |
 | **NVMe** | Works | As the system disk |
@@ -38,9 +38,7 @@ in macOS.
 
 ## What does not work yet
 
-- **Some videos do not start.** macOS puts back a limit for real-time threads that our kernel extension raises. Audio with
-  large buffers then fails to start, and the video waits for it. The cause is known, the fix is not written.
-- **Icons are missing** in YouTube's player.
+- **WebGL with antialiasing**, which is what pages ask for by default, draws nothing: it needs multisampling, see below.
 - **Video is decoded by the processor.** 4K at 60 frames a second drops frames.
 - **AirPlay mirroring** shows no picture, because macOS asks for Apple's video decoder.
 - **Sleep** does not work. Shutting down has hung or restarted the board.

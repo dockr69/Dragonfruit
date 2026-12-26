@@ -17,6 +17,9 @@ VK="$REPO/malum-vk" R="$REPO/malum-air2v3d/runtime"
 # a tree patched before 0003 existed builds as well, but takes no IOSurface: the desktop would stay on the CPU
 grep -q drmMalumBoSize "$M/src/freedreno/vulkan/tu_knl_drm_msm.cc" ||
     { echo "$M lacks patch 0003: run malum-vk/turnip/build_air_probe.sh" >&2; exit 1; }
+# and one from before 0006 finds no GPU in WebKit's GPU process
+grep -q "may not read hw.pagesize" "$M/src/util/os_misc.c" ||
+    { echo "$M lacks patch 0006: run malum-vk/turnip/build_air_probe.sh" >&2; exit 1; }
 ninja -C "$B" src/freedreno/vulkan/libvulkan_freedreno.dylib > "$WORK/ninja.log" ||
     { tail -20 "$WORK/ninja.log" >&2; exit 1; }
 mkdir -p "$OUT"

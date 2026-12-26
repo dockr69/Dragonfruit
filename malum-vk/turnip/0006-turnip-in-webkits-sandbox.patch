@@ -1,0 +1,35 @@
+--- a/src/freedreno/vulkan/tu_knl.cc
++++ b/src/freedreno/vulkan/tu_knl.cc
+@@ -426,7 +426,8 @@
+    int fd;
+    int master_fd = -1;
+ 
+-   fd = open(path, O_RDWR | O_CLOEXEC);
++   /* Malum: sandboxes (WebKit's GPU process) allow the node for reading only, and nothing is written to it */
++   fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+       return vk_startup_errorf(instance, VK_ERROR_INCOMPATIBLE_DRIVER,
+                                "failed to open device %s", path);
+--- a/src/freedreno/vulkan/tu_knl_drm_msm.cc
++++ b/src/freedreno/vulkan/tu_knl_drm_msm.cc
+@@ -69,7 +69,7 @@
+ static VkResult
+ msm_device_init(struct tu_device *dev)
+ {
+-   int fd = open(dev->physical_device->fd_path, O_RDWR | O_CLOEXEC);
++   int fd = open(dev->physical_device->fd_path, O_RDONLY | O_CLOEXEC); /* Malum: as in tu_knl.cc */
+    if (fd < 0) {
+       return vk_startup_errorf(
+             dev->physical_device->instance, VK_ERROR_INITIALIZATION_FAILED,
+--- a/src/util/os_misc.c
++++ b/src/util/os_misc.c
+@@ -370,7 +370,8 @@
+ bool
+ os_get_total_physical_memory(uint64_t *size)
+ {
+-#if HAVE_SYSCONF && HAVE_SC_PHYS_PAGES
++/* Malum: WebKit's GPU process may not read hw.pagesize, which this sysconf needs on macOS */
++#if HAVE_SYSCONF && HAVE_SC_PHYS_PAGES && !DETECT_OS_APPLE
+    const long phys_pages = sysconf(_SC_PHYS_PAGES);
+    const long page_size = sysconf(_SC_PAGESIZE);
+ 
