@@ -518,6 +518,32 @@ static void seeds(void) {
     seed(under, "a render pass into it");
 }
 
+/* A command buffer behind an event is encoded now and run later: what its encoders were given is free afterwards. */
+static void recorded(void) {
+    id<MTLSharedEvent> ev = [dev newSharedEvent];
+    id<MTLBuffer> to = [dev newBufferWithLength:256 options:0];
+    __weak id<MTLBuffer> gone = nil;
+    if (!need(ev, @"event", nil) || !need(to, @"buffer", nil)) return;
+    @autoreleasepool {
+        id<MTLBuffer> from = buffer(256, 1);
+        gone = from;
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        [cb encodeWaitForEvent:ev value:1];
+        id<MTLBlitCommandEncoder> c = [cb blitCommandEncoder];
+        [c copyFromBuffer:from sourceOffset:0 toBuffer:to destinationOffset:0 size:256];
+        [c endEncoding];
+        [cb commit];
+        ev.signaledValue = 1;
+        [cb waitUntilCompleted];
+    }
+    for (int i = 0; gone && i < 200; i++)
+        usleep(10000);
+    const uint8_t freed = !gone;
+    keep(&freed, 1);
+    keep(to.contents, 256);
+    printf("     %s: the recorded copy's source is %s\n", dev.name.UTF8String, freed ? "free" : "still there");
+}
+
 /* Without a GPU: memory works, a copy and a pipeline are refused with a reason */
 static void without(void) {
     const bool mac = [[(id)dev vendorName] hasPrefix:@"Apple"];
@@ -553,6 +579,7 @@ static const struct {
              {"surface", surface, 1},
              {"two_planes", two_planes, 2},
              {"seeds", seeds, 0},
+             {"recorded", recorded, 0},
              {"without", without, 0}};
 
 static NSData *result(id<MTLDevice> d, NSString *source, unsigned i) {
