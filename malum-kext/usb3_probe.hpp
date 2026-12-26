@@ -13,8 +13,8 @@
  * The PHY block is not mapped by the kext and may sit behind an off power domain or clock: reading a
  * clockless PHY register can hang the bus. The probe reads the GCC first and touches the PHY
  * only when phy_touchable says the domain is on and all four clocks run.
- * Connector orientation (TLMM GPIO 166) is not probed at all: the SMB2351's CC_OUT behaviour after the
- * UEFI handover has no proven source. */
+ * Connector orientation: the PHY's own setting (TYPEC_CTRL) and the board's CC_DIR line (TLMM GPIO 166) are
+ * logged side by side; whether the line still follows the plug after the UEFI handover is not known. */
 
 #include <stdint.h>
 
@@ -59,6 +59,13 @@ inline const char *speed_name(uint32_t spd) noexcept {
     }
 }
 
+/* The DCFG speed for boot arg malum_usb3 (1: Gen 1, 2: Gen 2, else high speed) on a core with this GHWPARAMS3. */
+inline constexpr uint32_t dcfg_speed(uint32_t arg, uint32_t ghwparams3) noexcept {
+    const uint32_t ifc = ssphy_ifc(ghwparams3);
+    if (arg == 0u || arg > 2u || ifc == 0u || ifc == 3u) return 0u;
+    return arg == 2u && ifc == 2u ? 5u : 4u;
+}
+
 /* ---- GCC block: base and size from sc8280xp.dtsi, register offsets from the Linux clock driver ---- */
 inline constexpr uint64_t kGccBase = 0x00100000ull, kGccBytes = 0x1f0000ull;
 /* USB30_PRIM_GDSC: .gdscr 0xf004 (gcc-sc8280xp.c usb30_prim_gdsc); powered = PWR_ON bit 31 set
@@ -78,6 +85,14 @@ inline constexpr uint64_t kQmpPhyBase = 0x088eb000ull, kQmpPhyBytes = 0x4000ull;
  * 0x088ec414. PHYSTATUS, bit 6 (phy-qcom-qmp.h), reads 0 once the PHY is ready. */
 inline constexpr uint32_t kPhyUsb3Pcs = 0x1400u, kPhyPcsStatus1 = 0x014u, kPhyPhyStatus = 1u << 6;
 inline constexpr uint32_t kPhyPcsStatus1Off = kPhyUsb3Pcs + kPhyPcsStatus1; /* 0x1414 */
+
+/* The DP_COM block at the PHY's base (phy-qcom-qmp-dp-com-v3.h): mode and TYPEC_CTRL, whose bit 1 hands the lane
+ * choice to software and whose bit 0 picks the reversed plug (phy-qcom-qmp-combo.c SW_PORTSELECT_*). */
+inline constexpr uint32_t kPhyModeCtrl = 0x00u, kPhyTypecCtrl = 0x10u;
+
+/* TLMM GPIO 166, USB0_CC_DIR on this board: 4 KiB per line, level in bit 0 of +4 (pinctrl-sc8280xp.c). */
+inline constexpr uint64_t kCcDirGpio = 0x0f100000ull + 166u * 0x1000u, kGpioBytes = 0x1000ull;
+inline constexpr uint32_t kGpioIo = 4u;
 
 /* A PHY read with the domain or a clock off can hang the bus. An enabled clock can still stand still (the pipe
  * clock comes from the PHY itself), so CLK_OFF counts too. */

@@ -17,7 +17,7 @@ namespace {
 constexpr uint64_t kCoreBytes = 0xcd00u, kQscratchBytes = 0x400u;
 constexpr uint32_t kIOMemoryPhysicallyContiguous = 0x10u, kIODirectionBoth = 3u;
 
-MmioRegion g_core, g_qs, g_gcc, g_phy;
+MmioRegion g_core, g_qs, g_gcc, g_phy, g_cc_dir;
 IOLock *g_lock = nullptr;
 bool g_irq_mode = false; /* boot arg malum_usb_irq=1 — adaptive polling */
 uint32_t g_poll_wake = 0; /* the poll sleep's wait event; nothing ever signals it, only the deadline ends it */
@@ -88,7 +88,11 @@ void poll_thread(void *) noexcept {
             last_act = act;
             last_act_us = now;
         }
-        poll_sleep(dwc3::poll_delay_us(now - last_act_us));
+        const uint32_t us = dwc3::poll_delay_us(now - last_act_us, dwc3::dev_superspeed());
+        if (us == dwc3::kSpinPollUs)
+            kpi_IODelay(us);
+        else
+            poll_sleep(us);
     }
 }
 
@@ -96,8 +100,7 @@ void poll_thread(void *) noexcept {
  * gadget already maps; 2 additionally reads the GCC power/clock state and, only when phy_touchable
  * says the domain is on and all four clocks run, the QMP PHY's USB3 PCS status — a read with the domain or
  * the pipe clock off can hang the bus. A protocol line names every access before it happens.
- * Connector orientation (TLMM GPIO 166) is not read at all: the SMB2351's CC_OUT behaviour after the
- * UEFI handover is not known. The decoders and the addresses are in usb3_probe.hpp, host-tested. */
+ * The decoders and the addresses are in usb3_probe.hpp, host-tested. */
 void usb3_probe_run(uint32_t level, uint64_t core_base) noexcept {
     using namespace usb3_probe;
     klog("[Q8B-USB] usb3 probe level %u (read-only)\n", level);
@@ -114,7 +117,6 @@ void usb3_probe_run(uint32_t level, uint64_t core_base) noexcept {
     const uint32_t dsts = core_rd(kDsts);
     klog("[Q8B-USB] usb3 probe: DSTS 0x%x -> ConnectSpd %s\n", dsts, speed_name(speed_field(dsts)));
     if (level < 2u) return;
-    klog("[Q8B-USB] usb3 probe: orientation not read (no proven source for the CC mux after UEFI)\n");
     if (!g_gcc.valid() && !g_gcc.map(kGccBase, kGccBytes)) {
         klog("[Q8B-USB] usb3 probe: GCC could not be mapped, PHY state unknown\n");
         return;
@@ -139,6 +141,29 @@ void usb3_probe_run(uint32_t level, uint64_t core_base) noexcept {
     klog("[Q8B-USB] usb3 probe: read USB3 PCS_STATUS1 at 0x%llx+0x%x\n", kQmpPhyBase, kPhyPcsStatus1Off);
     const uint32_t st1 = g_phy.rd32(kPhyPcsStatus1Off);
     klog("[Q8B-USB] usb3 probe: PCS_STATUS1 0x%x -> PHY %s\n", st1, (st1 & kPhyPhyStatus) ? "not ready" : "ready");
+    if (!g_cc_dir.valid() && !g_cc_dir.map(kCcDirGpio, kGpioBytes)) return;
+    klog("[Q8B-USB] usb3 probe: PHY mode 0x%x TYPEC_CTRL 0x%x, CC_DIR line %u\n", g_phy.rd32(kPhyModeCtrl),
+         g_phy.rd32(kPhyTypecCtrl), g_cc_dir.rd32(kGpioIo) & 1u);
+}
+
+/* The DCFG speed to ask for (boot arg malum_usb3). SuperSpeed needs the PHY the firmware started: running clocks
+ * and PHYSTATUS clear. The kext does not start the PHY itself, so anything else stays at high speed. */
+uint32_t wanted_speed() noexcept {
+    using namespace usb3_probe;
+    uint32_t arg = 0u;
+    if (!kpi_PE_parse_boot_argn("malum_usb3", &arg, sizeof(arg))) return 0u;
+    const uint32_t speed = dcfg_speed(arg, core_rd(kGhwparams3));
+    if (speed == 0u) return 0u;
+    if (!g_gcc.valid() && !g_gcc.map(kGccBase, kGccBytes)) return 0u;
+    uint32_t clks[kGccPhyClkCount];
+    for (uint32_t i = 0; i < kGccPhyClkCount; ++i)
+        clks[i] = g_gcc.rd32(kGccPhyClks[i]);
+    if (!phy_touchable(g_gcc.rd32(kGccGdsc), clks) || (!g_phy.valid() && !g_phy.map(kQmpPhyBase, kQmpPhyBytes)) ||
+        (g_phy.rd32(kPhyPcsStatus1Off) & kPhyPhyStatus)) {
+        klog("[Q8B-USB] USB 3 PHY not running: staying at high speed\n");
+        return 0u;
+    }
+    return speed;
 }
 
 bool dma_area(dwc3::DmaArea &out) noexcept {
@@ -185,11 +210,12 @@ bool start_gadget() noexcept {
         g_core_base = reg[0];
         usb3_probe_run(g_probe, g_core_base); /* read-only; before init, so a failed init still reports */
     }
+    env.speed = wanted_speed();
     if (!dwc3::dev_init(env)) {
         klog("[Q8B-USB] DWC3 device-mode init failed (soft reset or endpoint 0 command)\n");
         return false;
     }
-    klog("[Q8B-USB] DWC3 in device mode, high speed\n");
+    klog("[Q8B-USB] DWC3 in device mode, up to %s speed\n", usb3_probe::speed_name(env.speed));
     uint32_t irq_mode = 0u;
     g_irq_mode = kpi_PE_parse_boot_argn("malum_usb_irq", &irq_mode, sizeof(irq_mode)) && irq_mode == 1u;
     if (g_irq_mode)

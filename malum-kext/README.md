@@ -163,6 +163,7 @@ These are the kext's defaults. Your packed image can already set some, like `mal
 | `malum_fan_pct` | curve | Q8B: hold the fan at this speed in percent (30..100). An unreadable sensor or the critical temperature still means 100. |
 | `malum_usb_irq` | `0` | Q8B, USB gadget: `1` polls the controller every 100 us while there is traffic, every millisecond otherwise. On the board 267/286 Mbit/s instead of 160 (USB 2, to and from a Mac). No interrupt is used. |
 | `malum_usb_stats` | `0` | Q8B, USB gadget: `1` logs one line per 10 s with traffic: transfers, sizes, and the wait between two of them. |
+| `malum_usb3` | `0` | Q8B, USB gadget: `1` offers SuperSpeed (5 Gbit/s), `2` SuperSpeed Plus (10 Gbit/s) to the host, when the firmware left the USB 3 PHY running. Without a network after two attempts the gadget goes back to high speed. |
 | `malum_usb3_probe` | `0` | Q8B, USB gadget, reads only: `1` logs the controller's USB 3 values, `2` also the power, the clocks and, if all of them run, the state of the USB 3 PHY. Logged at the start and again after a minute. |
 | `malum_nvme_serial` | `0` | Q8B: `1` sends the NVMe drive one command at a time. |
 | `malum_adsp_smp2p` | `0` | Q8B, with `malum_adsp_probe=1`: `1` opens the SMP2P link to the audio DSP; `malum_adsp_link=1` does it as well. |

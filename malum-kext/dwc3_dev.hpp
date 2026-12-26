@@ -30,9 +30,10 @@ struct Env {
     void (*lock)() noexcept;
     void (*unlock)() noexcept;
     void (*delay_us)(uint32_t us) noexcept;
+    uint32_t speed = 0u; /* DCFG speed asked for: 0 high speed, 4 SuperSpeed, 5 SuperSpeed Plus (PHY ready) */
 };
 
-/* Soft reset, device mode, VBUS valid forced through qscratch, high speed, event buffer, endpoint 0 and its
+/* Soft reset, device mode, VBUS valid forced through qscratch, Env::speed, event buffer, endpoint 0 and its
  * first setup TRB. The controller stays off the bus until UsbHw::connect(true) sets DCTL.RUN_STOP. False when
  * a bounded poll times out or a command fails; nothing is started then. */
 bool dev_init(const Env &env) noexcept;
@@ -47,6 +48,9 @@ usbdev_q8b::UsbHw dev_backend() noexcept;
  * after kQuietMs, after kQuickReplugs attempts only every kSlowQuietMs, so a sleeping or absent host is left alone.
  * True on each such attempt. */
 inline constexpr uint32_t kQuietMs = 10000u, kSlowQuietMs = 300000u, kQuickReplugs = 5u, kOffBusMs = 500u;
+/* With Env::speed set, kSsTries attempts without a network go back to high speed for good, so a cable or a host that
+ * cannot do SuperSpeed never costs the link. Once SuperSpeed has carried the network, both speeds take turns. */
+inline constexpr uint32_t kSsTries = 2u;
 bool dev_poll() noexcept;
 
 /* Boot arg malum_usb_irq=1: the poll thread's delay policy. While the activity marker is recent the
@@ -54,12 +58,19 @@ bool dev_poll() noexcept;
  * when idle. No interrupt is taken: the Apple device tree names no DWC3 node, so there is no interrupt to
  * take; polling stays the fallback and the silent-host watch. */
 inline constexpr uint32_t kActivityWindowUs = 2000u, kFastPollUs = 100u, kSlowPollUs = 1000u;
-inline uint32_t poll_delay_us(uint64_t activity_age_us) noexcept {
+/* At SuperSpeed a block passes in some 10 us and one transfer runs at a time, so a sleep between blocks is most of
+ * the time: within kSpinWindowUs of the last block the thread waits kSpinPollUs without giving up the processor. */
+inline constexpr uint32_t kSpinWindowUs = 200u, kSpinPollUs = 5u;
+inline uint32_t poll_delay_us(uint64_t activity_age_us, bool superspeed = false) noexcept {
+    if (superspeed && activity_age_us < kSpinWindowUs) return kSpinPollUs;
     return activity_age_us < kActivityWindowUs ? kFastPollUs : kSlowPollUs;
 }
 
 /* Queue calls the hardware accepted and event passes that ran, each +1 under the lock (the poll thread
  * reads it without the lock). dev_init leaves it running: it only ever grows. */
 uint64_t dev_activity() noexcept;
+
+/* The host is connected at SuperSpeed or SuperSpeed Plus. */
+bool dev_superspeed() noexcept;
 
 } // namespace malum::dwc3

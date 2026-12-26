@@ -24,7 +24,7 @@ namespace {
 
 constexpr uint32_t DCFG = 0xc700, DCTL = 0xc704, DEVTEN = 0xc708, DSTS = 0xc70c, DALEPENA = 0xc720;
 constexpr uint32_t GCTL = 0xc110, GEVNTADRLO = 0xc400, GEVNTADRHI = 0xc404, GEVNTSIZ = 0xc408,
-                   GEVNTCOUNT = 0xc40c;
+                   GEVNTCOUNT = 0xc40c, GUSB3PIPECTL = 0xc2c0;
 constexpr uint32_t kRunStop = 1u << 31, kCsftrst = 1u << 30, kCmdAct = 1u << 10;
 constexpr uint64_t kDmaPa = 0x80000000ull;
 
@@ -97,7 +97,11 @@ void qs_wr(uint32_t off, uint32_t v) noexcept {
     g_writes.push_back({false, off, v});
     g_qs[off] = v;
 }
-void nop_sync(void *, uint32_t) noexcept {}
+int g_setup_synced_at = -1; /* register writes before the setup buffer was first cleaned */
+void nop_sync(void *va, uint32_t len) noexcept {
+    const uint8_t *p = static_cast<uint8_t *>(va), *setup = g_dma + 4096 + 2048;
+    if (g_setup_synced_at < 0 && p <= setup && p + len >= setup + 8) g_setup_synced_at = static_cast<int>(g_writes.size());
+}
 void nop() noexcept {}
 /* Time waited after the last EndTransfer, per endpoint. */
 void nop_delay(uint32_t us) noexcept {
@@ -183,6 +187,7 @@ bool full_speed_uses_mps_64() {
     CHECK(dwc3::dev_backend().activate(0x81, 2, 512));
     const auto ep3 = cmds(3);
     CHECK(!ep3.empty() && ep3[0].first == 1u && ((ep3[0].second >> 3) & 0x7ffu) == 64u);
+    CHECK(((ep3[0].second >> 22) & 0xfu) == 0u && !dwc3::dev_superspeed());
     return true;
 }
 
@@ -335,6 +340,154 @@ bool half_configured_host_replugs() {
         replugs += dwc3::dev_poll();
     }
     CHECK(replugs == 1u);
+    return true;
+}
+
+/* Env::speed (boot arg malum_usb3): the speed field, and the SuperSpeed PHY kept awake, before the core goes on
+ * the bus; without it neither the field nor the PHY register is written. */
+bool superspeed_is_asked_for() {
+    constexpr uint32_t kSusphy = 1u << 17, kUxExitPx = 1u << 27;
+    g_core[GUSB3PIPECTL] = kSusphy | kUxExitPx | 0x2u;
+    dwc3::Env e = env();
+    CHECK(dwc3::dev_init(e));
+    CHECK((g_core[DCFG] & 7u) == 0u && find(true, GUSB3PIPECTL) < 0);
+    for (const uint32_t speed : {4u, 5u}) {
+        g_writes.clear();
+        e.speed = speed;
+        CHECK(dwc3::dev_init(e));
+        CHECK((g_core[DCFG] & 7u) == speed);
+        CHECK(g_core[GUSB3PIPECTL] == 0x2u);
+        dwc3::dev_backend().connect(true);
+        const int run = find(true, DCTL, kRunStop);
+        CHECK(run > find(true, DCFG) && run > find(true, GUSB3PIPECTL));
+    }
+    return true;
+}
+
+/* The count of packets an OUT endpoint offers the host (DCFG.NUMP) comes from the receive RAM: with 0 a SuperSpeed
+ * host never sends the status stage of a control read. */
+bool superspeed_offers_packets() {
+    dwc3::Env e = env();
+    CHECK(dwc3::dev_init(e));
+    CHECK(((g_core[DCFG] >> 17) & 0x1fu) == 0u && find(true, 0xc10c) < 0); /* high speed: untouched */
+    e.speed = 5u;
+    g_core[0xc140] = 64u << 8; /* GHWPARAMS0: 8 bytes per RAM word */
+    const std::pair<uint32_t, uint32_t> depth_nump[] = {{0x800u, 15u}, {0x400u, 7u}, {0x4000u, 16u}, {0u, 1u}, {4u, 1u}};
+    for (const auto &[depth, nump] : depth_nump) {
+        g_core[0xc15c] = depth << 16 | 0x7u; /* GHWPARAMS7: RAM2 depth */
+        g_core[0xc10c] = 1u << 26 | 1u;      /* GRXTHRCFG.PKTCNTSEL (DWC_usb31) set */
+        g_core[DCFG] = 0x1fu << 17;
+        CHECK(dwc3::dev_init(e));
+        CHECK(((g_core[DCFG] >> 17) & 0x1fu) == nump);
+        CHECK(g_core[0xc10c] == 1u);
+    }
+    return true;
+}
+
+/* The setup buffer leaves the cache before the controller may write it: a dirty line would later overwrite the
+ * first setup packet. */
+bool first_setup_survives_the_cache() {
+    CHECK(dwc3::dev_init(env()));
+    CHECK(g_setup_synced_at >= 0);
+    const int start = find(true, dep_cmd_reg(0), 6u);
+    CHECK(start >= 0 && g_setup_synced_at <= start);
+    return true;
+}
+
+/* A host connected at SuperSpeed: endpoint 0 takes 512 bytes, bulk endpoints 1024. */
+bool superspeed_packet_sizes() {
+    dwc3::Env e = env();
+    e.speed = 4u;
+    CHECK(dwc3::dev_init(e));
+    g_core[DSTS] = 4u;
+    inject(dev_event(2));
+    dwc3::dev_poll();
+    CHECK(!g_calls.empty() && g_calls.back() == "connect_done 3");
+    CHECK(((cmds(0).back().second >> 3) & 0x7ffu) == 512u && ((cmds(1).back().second >> 3) & 0x7ffu) == 512u);
+    CHECK(dwc3::dev_backend().activate(0x81, 2, 512));
+    CHECK(((cmds(3)[0].second >> 3) & 0x7ffu) == 1024u);
+    CHECK(((cmds(3)[0].second >> 22) & 0xfu) == 15u); /* the companion descriptor's bMaxBurst */
+    CHECK(dwc3::dev_backend().activate(0x82, 3, 16));
+    CHECK(((cmds(5)[0].second >> 22) & 0xfu) == 0u);
+    CHECK(((cmds(0).back().second >> 22) & 0xfu) == 0u);
+    CHECK(dwc3::dev_superspeed());
+    return true;
+}
+
+/* The DCFG speed field at each time the core goes back on the bus while no host answers. */
+std::vector<uint32_t> speeds_while_silent(uint32_t replugs) {
+    std::vector<uint32_t> out;
+    for (uint32_t i = 0; i < 400000u && out.size() < replugs; ++i) {
+        const bool was_off = !(g_core[DCTL] & kRunStop);
+        (void)dwc3::dev_poll();
+        if (was_off && (g_core[DCTL] & kRunStop)) out.push_back(g_core[DCFG] & 7u);
+    }
+    return out;
+}
+
+/* No network at SuperSpeed: after kSsTries attempts the gadget asks for high speed and stays there. */
+bool superspeed_falls_back() {
+    dwc3::Env e = env();
+    e.speed = 5u;
+    CHECK(dwc3::dev_init(e));
+    dwc3::dev_backend().connect(true);
+    CHECK((g_core[DCFG] & 7u) == 5u);
+    CHECK(dwc3::kSsTries == 2u);
+    CHECK((speeds_while_silent(5) == std::vector<uint32_t>{5u, 0u, 0u, 0u, 0u}));
+    return true;
+}
+
+/* DSTS counts no frames at SuperSpeed: there a link in U0 to U2 is the sign of life. */
+bool superspeed_link_state_is_alive() {
+    dwc3::Env e = env();
+    e.speed = 5u;
+    CHECK(dwc3::dev_init(e));
+    const auto hw = dwc3::dev_backend();
+    hw.connect(true);
+    g_core[DSTS] = 5u;
+    inject(dev_event(2));
+    (void)dwc3::dev_poll();
+    hw.set_address(1);
+    CHECK(hw.activate(0x82, 2, 1024));
+    for (const uint32_t link : {0u, 1u, 2u}) {
+        g_core[DSTS] = 5u | link << 18;
+        for (uint32_t i = 0; i < 2 * dwc3::kQuietMs; ++i)
+            CHECK(!dwc3::dev_poll());
+    }
+    for (const uint32_t link : {3u, 4u, 5u, 6u}) {
+        CHECK(dwc3::dev_init(e));
+        hw.connect(true);
+        g_core[DSTS] = 5u;
+        inject(dev_event(2));
+        (void)dwc3::dev_poll();
+        hw.set_address(1);
+        CHECK(hw.activate(0x82, 2, 1024));
+        g_core[DSTS] = 5u | link << 18;
+        uint32_t replugs = 0;
+        for (uint32_t i = 0; i < dwc3::kQuietMs + 100u; ++i)
+            replugs += dwc3::dev_poll();
+        CHECK(replugs == 1u);
+    }
+    return true;
+}
+
+/* SuperSpeed has carried the network before and the host went away: both speeds in turn, so that neither a sleeping
+ * Mac nor a worse cable leaves the board without a link. */
+bool proven_superspeed_is_tried_again() {
+    dwc3::Env e = env();
+    e.speed = 4u;
+    CHECK(dwc3::dev_init(e));
+    const auto hw = dwc3::dev_backend();
+    hw.connect(true);
+    g_core[DSTS] = 4u;
+    inject(dev_event(2));
+    (void)dwc3::dev_poll();
+    hw.set_address(5);
+    CHECK(hw.activate(0x81, 2, 1024));
+    for (uint32_t i = 0; i < 1000u; ++i)
+        CHECK(!dwc3::dev_poll());
+    g_core[DSTS] = 4u | 5u << 18; /* the host is gone: receiver detection */
+    CHECK((speeds_while_silent(4) == std::vector<uint32_t>{4u, 0u, 4u, 0u}));
     return true;
 }
 
@@ -540,6 +693,12 @@ bool poll_delay_policy() {
     CHECK(dwc3::poll_delay_us(dwc3::kActivityWindowUs - 1u) == dwc3::kFastPollUs);
     CHECK(dwc3::poll_delay_us(dwc3::kActivityWindowUs) == dwc3::kSlowPollUs);
     CHECK(dwc3::poll_delay_us(1000000u) == dwc3::kSlowPollUs);
+    /* SuperSpeed: a block takes some 10 us, so the thread stays on the processor between blocks, not longer */
+    CHECK(dwc3::kSpinWindowUs == 200u && dwc3::kSpinPollUs == 5u);
+    CHECK(dwc3::poll_delay_us(0u, true) == dwc3::kSpinPollUs);
+    CHECK(dwc3::poll_delay_us(dwc3::kSpinWindowUs - 1u, true) == dwc3::kSpinPollUs);
+    CHECK(dwc3::poll_delay_us(dwc3::kSpinWindowUs, true) == dwc3::kFastPollUs);
+    CHECK(dwc3::poll_delay_us(dwc3::kActivityWindowUs, true) == dwc3::kSlowPollUs);
     return true;
 }
 
@@ -560,6 +719,13 @@ const Case kCases[] = {
     {"silent_host_replugs", silent_host_replugs},
     {"live_host_is_left_alone", live_host_is_left_alone},
     {"half_configured_host_replugs", half_configured_host_replugs},
+    {"superspeed_is_asked_for", superspeed_is_asked_for},
+    {"superspeed_offers_packets", superspeed_offers_packets},
+    {"first_setup_survives_the_cache", first_setup_survives_the_cache},
+    {"superspeed_link_state_is_alive", superspeed_link_state_is_alive},
+    {"superspeed_packet_sizes", superspeed_packet_sizes},
+    {"superspeed_falls_back", superspeed_falls_back},
+    {"proven_superspeed_is_tried_again", proven_superspeed_is_tried_again},
     {"control_in_transfer", control_in_transfer},
     {"control_in_zlp", control_in_zlp},
     {"activate_ends_running_transfer", activate_ends_running_transfer},

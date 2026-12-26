@@ -153,6 +153,9 @@ class TestUsb3Probe(unittest.TestCase):
     def test_phy_gate(self):
         self.run_case("phy_gate")
 
+    def test_speed_choice(self):
+        self.run_case("speed_choice")
+
 
 class TestDwc3Dev(unittest.TestCase):
     """The device-mode driver's register sequences and event handling (plan Task 6)."""
@@ -200,6 +203,27 @@ class TestDwc3Dev(unittest.TestCase):
 
     def test_half_configured_host_replugs(self):
         self.run_case("half_configured_host_replugs")
+
+    def test_superspeed_is_asked_for(self):
+        self.run_case("superspeed_is_asked_for")
+
+    def test_superspeed_offers_packets(self):
+        self.run_case("superspeed_offers_packets")
+
+    def test_first_setup_survives_the_cache(self):
+        self.run_case("first_setup_survives_the_cache")
+
+    def test_superspeed_link_state_is_alive(self):
+        self.run_case("superspeed_link_state_is_alive")
+
+    def test_superspeed_packet_sizes(self):
+        self.run_case("superspeed_packet_sizes")
+
+    def test_superspeed_falls_back(self):
+        self.run_case("superspeed_falls_back")
+
+    def test_proven_superspeed_is_tried_again(self):
+        self.run_case("proven_superspeed_is_tried_again")
 
     def test_control_in_transfer(self):
         self.run_case("control_in_transfer")

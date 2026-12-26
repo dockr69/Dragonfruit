@@ -329,6 +329,10 @@ IOReturn gated_event(OSObject *, void *kind, void *a, void *b, void *c) noexcept
         break;
     case 2: /* connection done */
         g_speed = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(a));
+        ep(0x00u).mps = ep(0x80u).mps = g_speed >= abi::kSpeedSuper ? 512u : 64u;
+        klog("[Q8B-USB] host connected at %s speed\n", g_speed >= abi::kSpeedSuper  ? "super"
+                                                       : g_speed == abi::kSpeedHigh ? "high"
+                                                                                    : "full");
         vcall<void>(g_self, kpi::kSlotUsbDevHandleUSBConnectionDone);
         break;
     case 3: { /* setup packet */

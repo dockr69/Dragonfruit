@@ -85,6 +85,19 @@ bool phy_gate() {
     return true;
 }
 
+/* malum_usb3: 1 asks for Gen 1, 2 for Gen 2; never more than the core's PHY interface can do. */
+bool speed_choice() {
+    using usb3_probe::dcfg_speed;
+    CHECK(dcfg_speed(0u, 2u) == 0u);
+    CHECK(dcfg_speed(1u, 0u) == 0u && dcfg_speed(2u, 0u) == 0u && dcfg_speed(2u, 3u) == 0u);
+    CHECK(dcfg_speed(1u, 1u) == 4u && dcfg_speed(1u, 2u) == 4u);
+    CHECK(dcfg_speed(2u, 1u) == 4u && dcfg_speed(2u, 0x10420086u) == 5u); /* the board's GHWPARAMS3 */
+    CHECK(dcfg_speed(3u, 2u) == 0u);
+    /* TLMM GPIO 166 (pinctrl-sc8280xp.c: io_reg = 0x4 + 0x1000 * id, input in bit 0) */
+    CHECK(usb3_probe::kCcDirGpio == 0x0f1a6000ull && usb3_probe::kGpioIo == 4u);
+    return true;
+}
+
 struct Case {
     const char *name;
     bool (*fn)();
@@ -96,6 +109,7 @@ const Case kCases[] = {
     {"susphy_bit", susphy_bit},
     {"speed_field_names", speed_field_names},
     {"phy_gate", phy_gate},
+    {"speed_choice", speed_choice},
 };
 
 } // namespace

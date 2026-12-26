@@ -14,15 +14,19 @@ namespace {
 
 using usbdev_q8b::UsbHw;
 
-constexpr uint32_t GCTL = 0xc110u, GUSB2PHYCFG = 0xc200u, GEVNTADRLO = 0xc400u, GEVNTADRHI = 0xc404u, GEVNTSIZ = 0xc408u,
+constexpr uint32_t GCTL = 0xc110u, GUSB2PHYCFG = 0xc200u, GUSB3PIPECTL = 0xc2c0u, GRXTHRCFG = 0xc10cu, GHWPARAMS0 = 0xc140u,
+                   GHWPARAMS7 = 0xc15cu, GEVNTADRLO = 0xc400u, GEVNTADRHI = 0xc404u, GEVNTSIZ = 0xc408u,
                    GEVNTCOUNT = 0xc40cu, DCFG = 0xc700u, DCTL = 0xc704u, DEVTEN = 0xc708u, DSTS = 0xc70cu,
                    DALEPENA = 0xc720u;
 constexpr uint32_t kGctlPrtcapMask = 3u << 12, kGctlPrtcapDevice = 2u << 12;
 constexpr uint32_t kDctlRunStop = 1u << 31, kDctlCsftrst = 1u << 30;
 constexpr uint32_t kDcfgSpeedMask = 7u, kDcfgDevaddrMask = 0x7fu << 3;
+constexpr uint32_t kDcfgNumpShift = 17u, kDcfgNumpMask = 0x1fu << kDcfgNumpShift;
+constexpr uint32_t kGrxPktCntSel = 1u << 26; /* DWC_usb31 */
 constexpr uint32_t kDstsHalted = 1u << 22;
 constexpr uint32_t kDevtenDisconnect = 1u << 0, kDevtenReset = 1u << 1, kDevtenConnectDone = 1u << 2,
                    kDevtenLinkState = 1u << 3;
+constexpr uint32_t kPipeSusphy = 1u << 17, kPipeUxExitPx = 1u << 27;
 constexpr uint32_t kCmdAct = 1u << 10;
 /* Qualcomm qscratch (Linux dwc3-qcom.c): VBUS valid and session valid forced, SuperSpeed lane power present. */
 constexpr uint32_t QS_HS_PHY_CTRL = 0x10u, QS_SS_PHY_CTRL = 0x30u;
@@ -61,6 +65,8 @@ bool g_stopped = false; /* hw_halt ran: the gadget never goes back on the bus */
 EpState g_ep[32]{};
 uint32_t g_evt_pos = 0, g_dsts_speed = 0;
 uint32_t g_ticks = 0, g_frame = 0, g_quiet = 0, g_replugs = 0, g_off_bus = 0; /* host watch, in dev_poll calls */
+bool g_ss = false, g_ss_proven = false; /* ask for Env::speed now; SuperSpeed has carried the network */
+uint32_t g_ss_fails = 0;
 uint64_t g_activity = 0; /* +1 per accepted queue call and per event pass, under the lock */
 Ep0 g_ep0 = Ep0::Idle;
 Ep0Plan g_plan{};
@@ -186,9 +192,11 @@ bool hw_activate(uint8_t addr, uint8_t type, uint16_t mps) noexcept {
     if (num == 0u) return true;
     if (type == 2u) mps = g_dsts_speed == 1u ? 64u : g_dsts_speed >= 4u ? 1024u : 512u;
     if (type == 3u && g_dsts_speed == 1u && mps > 64u) mps = 64u;
+    /* packets per burst less one: IOUSBDeviceFamily announces 15 (bMaxBurst) for the bulk endpoints */
+    const uint8_t burst = type == 2u && g_dsts_speed >= 4u ? 15u : 0u;
     const bool in = (addr & 0x80u) != 0;
     if (g_ep[phys].busy) end_transfer_on(phys); /* M5: reconfigured while a transfer runs */
-    if (!dep_cmd(phys, depcfg(phys, type, mps, in ? num : 0u, 0u, false)) || !dep_cmd(phys, depxfercfg()))
+    if (!dep_cmd(phys, depcfg(phys, type, mps, in ? num : 0u, burst, false)) || !dep_cmd(phys, depxfercfg()))
         return false;
     wr(DALEPENA, rd(DALEPENA) | (1u << phys));
     g_ep[phys] = EpState{true, false, type, g_ep[phys].resource, mps, 0u, 0u, g_ep[phys].starts};
@@ -325,6 +333,14 @@ void device_event(const Event &e, Action *out, uint32_t &n) noexcept {
     }
 }
 
+/* Packets of 1 KiB the receive RAM holds beside a setup packet and the clock crossing (Linux
+ * dwc3_gadget_setup_nump), at least one: SuperSpeed acknowledges carry it, and 0 tells the host to send nothing. */
+uint32_t rx_packets() noexcept {
+    const uint32_t bytes = (rd(GHWPARAMS7) >> 16) * ((rd(GHWPARAMS0) >> 8) & 0xffu) / 8u;
+    const uint32_t n = bytes > 40u ? (bytes - 40u) / 1024u : 0u;
+    return n == 0u ? 1u : n < 16u ? n : 16u;
+}
+
 /* From soft reset to an armed endpoint 0, off the bus. The caller holds the lock. */
 bool core_start() noexcept {
     for (EpState &e : g_ep) {
@@ -339,10 +355,16 @@ bool core_start() noexcept {
     g_env.qscratch.wr(QS_SS_PHY_CTRL, g_env.qscratch.rd(QS_SS_PHY_CTRL) | kQsLane0PwrPresent);
     /* The PHY's clock stays on (SUSPHY, ENBLSLPM clear): the firmware leaves these differently from start to start. */
     wr(GUSB2PHYCFG, rd(GUSB2PHYCFG) & ~(1u << 6 | 1u << 8));
-    wr(DCFG, rd(DCFG) & ~(kDcfgSpeedMask | kDcfgDevaddrMask)); /* high speed (0), address 0 */
+    uint32_t dcfg = rd(DCFG) & ~(kDcfgSpeedMask | kDcfgDevaddrMask); /* high speed (0), address 0 */
+    if (g_ss) {
+        wr(GUSB3PIPECTL, rd(GUSB3PIPECTL) & ~(kPipeSusphy | kPipeUxExitPx)); /* the SuperSpeed PHY stays awake */
+        wr(GRXTHRCFG, rd(GRXTHRCFG) & ~kGrxPktCntSel);
+        dcfg = (dcfg & ~kDcfgNumpMask) | g_env.speed | rx_packets() << kDcfgNumpShift;
+    }
+    wr(DCFG, dcfg);
     for (uint32_t i = 0; i < kEventBytes; ++i)
         g_env.dma.va[i] = 0u;
-    g_env.sync(g_env.dma.va, kEventBytes);
+    g_env.sync(g_env.dma.va, kSetupOffset + 64u); /* the setup buffer too: a dirty line would overwrite the first packet */
     wr(GEVNTADRLO, static_cast<uint32_t>(g_env.dma.pa));
     wr(GEVNTADRHI, static_cast<uint32_t>(g_env.dma.pa >> 32));
     wr(GEVNTSIZ, kEventBytes); /* interrupt mask clear; the events are polled */
@@ -378,20 +400,27 @@ bool host_watch(Action *out, uint32_t &n, bool &back) noexcept {
         g_quiet = 0;
         return false;
     }
-    const uint32_t frame = (rd(DSTS) >> 3) & 0x3fffu;
+    const uint32_t dsts = rd(DSTS), frame = (dsts >> 3) & 0x3fffu;
     bool bulk = false; /* the network is open: the host set the interface with the data endpoints */
     for (const EpState &e : g_ep)
         bulk |= e.active && e.type == 2u;
-    const bool alive = bulk && frame != g_frame && (rd(DCFG) & kDcfgDevaddrMask);
+    /* DSTS counts frames below SuperSpeed only; there a link in U0 to U2 is the sign of life. */
+    const bool moving = g_dsts_speed >= 4u ? ((dsts >> 18) & 0xfu) < 3u : frame != g_frame;
+    const bool alive = bulk && moving && (rd(DCFG) & kDcfgDevaddrMask);
     g_frame = frame;
     if (alive) {
-        g_quiet = g_replugs = 0;
+        g_quiet = g_replugs = g_ss_fails = 0;
+        g_ss_proven |= g_dsts_speed >= 4u;
         return false;
     }
     g_quiet += kEvery;
     if (g_quiet < (g_replugs < kQuickReplugs ? kQuietMs : kSlowQuietMs)) return false;
     g_quiet = 0;
     ++g_replugs;
+    if (g_ss_proven)
+        g_ss = g_replugs % 2u != 0u;
+    else if (g_ss && ++g_ss_fails >= kSsTries)
+        g_ss = false;
     end_all(false);
     wr(DCFG, rd(DCFG) & ~kDcfgDevaddrMask);
     wr(DCTL, rd(DCTL) & ~(kDctlRunStop | kDctlCsftrst));
@@ -481,7 +510,9 @@ bool dev_init(const Env &env) noexcept {
     Locked l;
     g_ready = false;
     g_stopped = false;
-    g_ticks = g_frame = g_quiet = g_replugs = g_off_bus = 0u;
+    g_ticks = g_frame = g_quiet = g_replugs = g_off_bus = g_ss_fails = 0u;
+    g_ss = env.speed != 0u;
+    g_ss_proven = false;
     for (EpState &e : g_ep)
         e.starts = 0u;
     return core_start();
@@ -515,6 +546,10 @@ UsbHw dev_backend() noexcept {
 
 uint64_t dev_activity() noexcept {
     return __atomic_load_n(&g_activity, __ATOMIC_RELAXED);
+}
+
+bool dev_superspeed() noexcept {
+    return __atomic_load_n(&g_dsts_speed, __ATOMIC_RELAXED) >= 4u;
 }
 
 bool dev_poll() noexcept {
