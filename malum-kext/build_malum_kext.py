@@ -258,9 +258,11 @@ FAR_BSS_SOURCES: tuple[str, ...] = (
     "sdhci_bcm2712.cpp",
     "v3d71_hw.cpp",
 )
-# The same for the Q8B suite: the audio DSP link state (q8b_adsp_link, ~5.5 KiB) and the audio output's.
+# The same for the Q8B suite: the audio DSP link state (q8b_adsp_link, ~5.5 KiB), the audio output's
+# and Wi-Fi's.
 FAR_BSS_SOURCES_Q8B: tuple[str, ...] = ("q8b_adsp_probe.cpp", "q8b_audio_kext.cpp",
-                                          "mt7925_radio.cpp", "mt7925_sta.cpp", "mt7925_link.cpp", "q8b_wifi.cpp", "q8b_wifi_net.cpp")
+                                          "mt7925_radio.cpp", "mt7925_sta.cpp", "mt7925_link.cpp", "q8b_wifi.cpp", "q8b_wifi_net.cpp",
+                                          "wifi_native_registry.cpp")
 
 # name, address, size, kernelcache segment it must lie in, kext whose dead body it may cover (None: unowned)
 REGIONS: tuple[tuple[str, int, int, str, str | None], ...] = (
