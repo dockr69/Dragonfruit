@@ -1,6 +1,6 @@
 # Can macOS use a video decoder of ours on the Q8B?
 
-VideoToolbox accepts one, on the board too. Whether Safari then uses it for VP9 is open.
+VideoToolbox accepts one, and Safari on the board asks it for VP9. No decoder has been written yet.
 
 VideoToolbox has no public call for this, but it exports `VTRegisterVideoDecoder` and `VTRegisterVideoDecoderWithInfo`.
 WebKit registers its own software VP9 decoder with the first (`WebKitVP9Decoder.cpp`, WebKit `956f84cfdc69`). Pectin
@@ -38,11 +38,21 @@ Q8B, macOS 27.2.1, the same program in a process of its own. Before any call eve
 
 The plain call does not claim hardware, so it suits a first proof in software.
 
+## Safari on the board
+
+A copy of the Metal plug-in with a small library registered a decoder that logs and refuses, for one start.
+
+- Not claiming hardware: Safari's GPU process asked it for `vp09` and `avc1` on a local page, and for `vp09` on YouTube.
+  After the refusal the local videos played with the next decoder. The YouTube video did not start (the known audio limit).
+- Claiming hardware for VP9: asked as well, and the local videos still played. Safari kept reporting 4K60 VP9 as neither
+  smooth nor power efficient, so it probably looked for hardware before the plug-in was loaded.
+- Safari reports AV1 as unsupported.
+
 ## Open
 
-- Is the plug-in loaded before WebKit asks for VP9 hardware? WebKit keeps the answer.
+- How can the plug-in be there before WebKit asks for VP9 hardware? WebKit keeps the answer.
 - WebKit registers its software decoder only when it finds no VP9 hardware. If ours claims to be hardware and then fails,
   nothing may be left to play the video. It needs a switch, and must not claim hardware it does not have.
 - The SC8280XP video block itself: firmware start under our EL2 stub, interface, memory. Not examined here.
 
-Next: a decoder in the plug-in that only logs and refuses, to see whether Safari asks it.
+Next: a small software decoder behind the registration, to check the picture.
