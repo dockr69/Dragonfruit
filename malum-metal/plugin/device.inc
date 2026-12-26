@@ -1095,6 +1095,15 @@ static NSError *rv_error_in_domain(const char *domain, NSInteger code, const cha
 static NSError *rv_make_error(NSInteger code, const char *msg) {
     return rv_error_in_domain("MTLLibraryErrorDomain", code, msg);
 }
+/* MTLPipelineOptionFailOnBinaryArchiveMiss: a descriptor that brings archives gets its pipeline only from them. This
+ * device makes no archives (newBinaryArchiveWithDescriptor:), so none a descriptor brings can hold one of ours;
+ * without archives the option changes nothing, as on Apple's driver. WindowServer keeps getting the pipeline: what
+ * its compositor does on nil has not been tried. */
+static BOOL rv_archive_miss(id desc, NSUInteger opts, NSError **err) {
+    if (!(opts & (1u << 2)) || gDev.isWindowServer || ![rv_msg_o(desc, @selector(binaryArchives)) count]) return NO;
+    if (err) *err = rv_make_error(3, "the pipeline's functions are in none of the binary archives");
+    return YES;
+}
 /* Descriptor state of a render pipeline (everything but the functions) for mfrp. */
 static void rv_rp_desc_state(struct mfrp_pipeline_desc *d, id desc) {
     d->rasterization_enabled = [desc respondsToSelector:@selector(isRasterizationEnabled)]
@@ -1841,7 +1850,7 @@ static void malum_warn_stub_library(void) {
     return [self newDefaultLibrary];
 }
 - (id)newRenderPipelineStateWithDescriptor:(id)desc options:(NSUInteger)opts reflection:(id *)refl error:(NSError **)err {
-    id pso = [self newRenderPipelineStateWithDescriptor:desc error:err];
+    id pso = rv_archive_miss(desc, opts, err) ? nil : [self newRenderPipelineStateWithDescriptor:desc error:err];
     if (refl) *refl = pso ? reflect_render_pipeline(desc, opts) : nil;
     return pso;
 }
@@ -2232,7 +2241,7 @@ static const char *rv_desc_dylibs(id desc, SEL which, const char *what, char *wh
  * honoured elsewhere: label, maxTotalThreadsPerThreadgroup, linkedFunctions (rv_new_air_compute_pipeline).
  * Hints that change nothing here: threadGroupSizeIsMultipleOfThreadExecutionWidth,
  * requiredThreadsPerThreadgroup (Apple keeps maxTotalThreadsPerThreadgroup), buffers' mutability,
- * binaryArchives, shaderValidation, supportIndirectCommandBuffers (the pipeline answers NO: no
+ * binaryArchives (rv_archive_miss reads them), shaderValidation, supportIndirectCommandBuffers (the pipeline answers NO: no
  * indirect command buffers), supportAddingBinaryFunctions / maxCallStackDepth (no function pointers). */
 static const char *rv_cs_desc_refusal(id desc) {
     static char why[160];
@@ -2269,7 +2278,7 @@ static const char *rv_cs_desc_refusal(id desc) {
     return [self rvNewCSWithDescriptor:desc error:err];
 }
 - (id)newComputePipelineStateWithDescriptor:(id)desc options:(NSUInteger)opts reflection:(id *)refl error:(NSError **)err {
-    id pso = [self rvNewCSWithDescriptor:desc error:err];
+    id pso = rv_archive_miss(desc, opts, err) ? nil : [self rvNewCSWithDescriptor:desc error:err];
     if (refl) *refl = pso ? reflect_compute_pipeline(malum_cs_desc_fn(desc), opts) : nil;
     return pso;
 }

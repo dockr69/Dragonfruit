@@ -518,6 +518,68 @@ static void seeds(void) {
     seed(under, "a render pass into it");
 }
 
+/* MTLPipelineOptionFailOnBinaryArchiveMiss: a descriptor that brings archives which do not hold the pipeline gets an
+ * error and no pipeline; without archives the option changes nothing. The archive is an empty one of this Mac's GPU
+ * for both devices: the plug-in makes none. */
+static void outcome(const char *what, id pso, id reflection, NSError *e) {
+    const uint8_t got[3] = {pso != nil, reflection != nil, e != nil};
+    keep(got, sizeof got);
+    printf("     %s: %s: pipeline %d, reflection %d, error %d\n", dev.name.UTF8String, what, got[0], got[1], got[2]);
+}
+static void archive_miss(void) {
+    static id<MTLBinaryArchive> empty;
+    NSError *e = nil;
+    if (!empty)
+        empty = [MTLCreateSystemDefaultDevice() newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new]
+                                                                         error:&e];
+    if (!need(empty, @"archive", e)) return;
+    const MTLPipelineOption fail = MTLPipelineOptionFailOnBinaryArchiveMiss;
+    for (int step = 0; step < 3; ++step) {
+        NSArray *archives = step == 0 ? nil : step == 1 ? @[] : @[ empty ];
+        const char *which = step == 0 ? "no archives" : step == 1 ? "no archive in the array" : "an empty archive";
+        MTLRenderPipelineDescriptor *r = [MTLRenderPipelineDescriptor new];
+        r.vertexFunction = [lib newFunctionWithName:@"quad_vertex"];
+        r.fragmentFunction = [lib newFunctionWithName:@"quad_fragment"];
+        r.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        MTLVertexDescriptor *v = [MTLVertexDescriptor vertexDescriptor];
+        v.attributes[0].format = MTLVertexFormatFloat4;
+        v.attributes[1].format = MTLVertexFormatFloat2;
+        v.attributes[1].offset = 16;
+        v.layouts[0].stride = 24;
+        r.vertexDescriptor = v;
+        MTLComputePipelineDescriptor *k = [MTLComputePipelineDescriptor new];
+        k.computeFunction = [lib newFunctionWithName:@"saxpy"];
+        if (archives) r.binaryArchives = k.binaryArchives = archives;
+        NSError *re = nil, *ke = nil;
+        MTLRenderPipelineReflection *rr = nil;
+        MTLComputePipelineReflection *kr = nil;
+        id rp = [dev newRenderPipelineStateWithDescriptor:r options:fail reflection:&rr error:&re];
+        outcome([NSString stringWithFormat:@"render, %s", which].UTF8String, rp, rr, re);
+        id kp = [dev newComputePipelineStateWithDescriptor:k options:fail reflection:&kr error:&ke];
+        outcome([NSString stringWithFormat:@"compute, %s", which].UTF8String, kp, kr, ke);
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        __block id ap = nil, ar = nil;
+        __block NSError *ae = nil;
+        /* This Mac's driver crashes here in this program, in the copy of its own completion block, for an empty
+         * archive: its answer is then the one it gave right away. */
+        if (step == 2 && [dev.name hasPrefix:@"Apple"])
+            ap = rp, ar = rr, ae = re;
+        else {
+            [dev newRenderPipelineStateWithDescriptor:r
+                                              options:fail
+                                    completionHandler:^(id<MTLRenderPipelineState> p, MTLRenderPipelineReflection *x,
+                                                        NSError *err) {
+                                      ap = p, ar = x, ae = err;
+                                      dispatch_semaphore_signal(done);
+                                    }];
+            dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC));
+        }
+        outcome([NSString stringWithFormat:@"render later, %s", which].UTF8String, ap, ar, ae);
+        NSError *plain = nil;
+        id pp = [dev newRenderPipelineStateWithDescriptor:r options:0 reflection:nil error:&plain];
+        outcome([NSString stringWithFormat:@"render without the option, %s", which].UTF8String, pp, nil, plain);
+    }
+}
 /* A command buffer behind an event is encoded now and run later: what its encoders were given is free afterwards. */
 static void recorded(void) {
     id<MTLSharedEvent> ev = [dev newSharedEvent];
@@ -579,6 +641,7 @@ static const struct {
              {"surface", surface, 1},
              {"two_planes", two_planes, 2},
              {"seeds", seeds, 0},
+             {"archive_miss", archive_miss, 0},
              {"recorded", recorded, 0},
              {"without", without, 0}};
 

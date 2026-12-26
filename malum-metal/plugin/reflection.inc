@@ -3,8 +3,8 @@
 #include "air_reflect.h"
 
 enum {
-    REFLECT_OPTIONS = 1 | 2
-}; // MTLPipelineOptionBindingInfo and BufferTypeInfo. Metal does the same for both.
+    REFLECT_OPTIONS = 1 | 2 | 4
+}; // MTLPipelineOptionBindingInfo, BufferTypeInfo and FailOnBinaryArchiveMiss. Metal reflects for each.
 
 @interface NSObject (MalumReflection)
 - (id)initWithDataType:(NSUInteger)type;
