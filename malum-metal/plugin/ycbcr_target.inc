@@ -11,9 +11,19 @@ static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e);
 static BOOL rv_ycc_on(void) {
     return gIsWindowServer && !rv_off_word("ycbcr");
 }
+/* The surface's format, or NULL when it is no such target. The client that made the surface chose its planes:
+ * one the kernels would leave is refused here, before anything is bound. */
 static const struct malum_ycbcr_format *rv_ycc_format(MalumV3DTexture *t) {
     if (!t || t->_viewOf || !t->_iosurface || t->_ioPlane || !t->_alphaContents) return NULL;
-    return malum_ycbcr_format(IOSurfaceGetPixelFormat(t->_iosurface), t->_pixelFormat);
+    const struct malum_ycbcr_format *f = malum_ycbcr_format(IOSurfaceGetPixelFormat(t->_iosurface), t->_pixelFormat);
+    const uintptr_t base = (uintptr_t)IOSurfaceGetBaseAddress(t->_iosurface), luma = (uintptr_t)t->_contents,
+                    chroma = (uintptr_t)t->_alphaContents;
+    if (!f || IOSurfaceGetPlaneCount(t->_iosurface) != 2 || !base || luma < base || chroma < base) return NULL;
+    return malum_ycbcr_fits(f, t->_width, t->_height, luma - base, t->_pitch, chroma - base, t->_alphaPitch,
+                            IOSurfaceGetWidthOfPlane(t->_iosurface, 1), IOSurfaceGetHeightOfPlane(t->_iosurface, 1),
+                            IOSurfaceGetAllocSize(t->_iosurface))
+               ? f
+               : NULL;
 }
 /* A picture is 16 MB at 1080p, and a recording needs one per frame: keep the last for a few seconds. */
 static struct {
@@ -164,7 +174,21 @@ static BOOL rv_ycc_run(MalumV3DCommandBuffer *cb, int kernel, MalumV3DTexture *t
 /* The encoder's first colour attachment is such a target: it draws into a picture. */
 static BOOL rv_ycc_begin(MalumV3DRenderCommandEncoder *e, NSUInteger load, MTLClearColor clear) {
     MalumV3DTexture *t = e->_colorTex;
-    if (!rv_ycc_on() || !rv_ycc_format(t)) return NO;
+    if (!rv_ycc_on()) return NO;
+    if (!rv_ycc_format(t)) {
+        if (!t || !t->_iosurface || !malum_ycbcr_metal(t->_pixelFormat)) return NO;
+        /* A surface whose planes do not fit: nothing may draw or clear it, as for one too large */
+        static int refused;
+        if (refused < 8) {
+            ++refused;
+            rv_ws_air_log("Y'CbCr surface %u refused as a target: its planes do not fit %lux%lu",
+                          (unsigned)IOSurfaceGetID(t->_iosurface), (unsigned long)t->_width,
+                          (unsigned long)t->_height);
+        }
+        [e->_colorTex release];
+        e->_colorTex = nil;
+        return YES;
+    }
     e->_ycc = t;
     e->_colorTex = rv_ycc_picture(t->_device, t->_width, t->_height);
     e->_planes = YES;

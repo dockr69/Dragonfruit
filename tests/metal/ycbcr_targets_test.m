@@ -161,6 +161,45 @@ static IOSurfaceRef surface(const struct malum_ycbcr_format *f, unsigned w, unsi
         ]
     });
 }
+/* A surface laid out as a client of IOSurface may lay one out: 420v, 64 x 32, with a chroma plane the kernels would
+ * overrun. The pass must be refused: nothing runs and not a byte of the surface changes. */
+struct layout {
+    const char *what;
+    unsigned cw, ch, cpitch, coffset;
+};
+/* IOSurface itself refuses planes that overlap, reach past the allocation or have rows shorter than their width, but
+ * not a second plane too small for the first. */
+static const struct layout bad_layouts[] = {
+    {"a chroma plane half as high", W / 2, H / 4, 64, W * H},
+    {"a chroma plane half as wide", W / 4, H / 2, 64, W * H},
+    {"a chroma plane and its rows half as wide", W / 4, H / 2, 32, W * H},
+};
+static IOSurfaceRef laid_out(const struct layout *l) {
+    return IOSurfaceCreate((__bridge CFDictionaryRef) @{
+        (id)kIOSurfaceWidth : @(W),
+        (id)kIOSurfaceHeight : @(H),
+        (id)kIOSurfacePixelFormat : @((unsigned)'420v'),
+        (id)kIOSurfaceAllocSize : @16384,
+        (id)kIOSurfacePlaneInfo : @[
+            @{
+                (id)kIOSurfacePlaneWidth : @(W),
+                (id)kIOSurfacePlaneHeight : @(H),
+                (id)kIOSurfacePlaneBytesPerElement : @1,
+                (id)kIOSurfacePlaneBytesPerRow : @(W),
+                (id)kIOSurfacePlaneOffset : @0,
+                (id)kIOSurfacePlaneSize : @(W * H)
+            },
+            @{
+                (id)kIOSurfacePlaneWidth : @(l->cw),
+                (id)kIOSurfacePlaneHeight : @(l->ch),
+                (id)kIOSurfacePlaneBytesPerElement : @2,
+                (id)kIOSurfacePlaneBytesPerRow : @(l->cpitch),
+                (id)kIOSurfacePlaneOffset : @(l->coffset),
+                (id)kIOSurfacePlaneSize : @(l->cpitch * l->ch)
+            }
+        ]
+    });
+}
 static unsigned sample(IOSurfaceRef s, const struct malum_ycbcr_format *f, int p, unsigned x, unsigned y) {
     const uint8_t *b =
         (const uint8_t *)IOSurfaceGetBaseAddressOfPlane(s, p) + y * IOSurfaceGetBytesPerRowOfPlane(s, p);
@@ -375,6 +414,40 @@ int main(int argc, char **argv) {
                 }
                 CHECK(x && ran, "8192 x 64 in %s: a target %s, a pass %s", i ? "420v" : "BGRA",
                       x ? "is there" : "is missing", ran ? "ends" : "fails");
+                CFRelease(io);
+            }
+        /* a surface the kernels would overrun is no target; the pass draws and clears nothing */
+        for (unsigned i = 0; i < sizeof bad_layouts / sizeof *bad_layouts; i++)
+            @autoreleasepool {
+                IOSurfaceRef io = laid_out(&bad_layouts[i]);
+                NEED(io && IOSurfaceGetBytesPerRowOfPlane(io, 1) == bad_layouts[i].cpitch);
+                IOSurfaceLock(io, 0, NULL);
+                uint8_t *all = IOSurfaceGetBaseAddress(io);
+                const size_t n = IOSurfaceGetAllocSize(io);
+                memset(all, 0x5a, n);
+                IOSurfaceUnlock(io, 0, NULL);
+                id<MTLTexture> x = target(d, io, 500, W, H);
+                stores = loads = 0;
+                bool ran = false;
+                if (x) {
+                    MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
+                    r.colorAttachments[0].texture = x;
+                    r.colorAttachments[0].loadAction = MTLLoadActionClear;
+                    r.colorAttachments[0].clearColor = MTLClearColorMake(1, 0, 0, 1);
+                    r.colorAttachments[0].storeAction = MTLStoreActionStore;
+                    id<MTLCommandBuffer> c = [q commandBuffer];
+                    id<MTLRenderCommandEncoder> e = [c renderCommandEncoderWithDescriptor:r];
+                    [e endEncoding];
+                    [c commit];
+                    [c waitUntilCompleted];
+                    ran = c.status == MTLCommandBufferStatusCompleted;
+                }
+                size_t changed = 0;
+                for (size_t a = 0; a < n; a++)
+                    changed += all[a] != 0x5a;
+                CHECK(x && ran && !stores && !loads && !changed,
+                      "%s: %u stores, %u loads, %zu bytes changed, the pass %s", bad_layouts[i].what, stores,
+                      loads, changed, ran ? "ends" : "fails");
                 CFRelease(io);
             }
         printf("%s\n", fails ? "FAILED" : "PASSED");

@@ -29,6 +29,31 @@ static inline bool malum_ycbcr_metal(uint64_t metal) {
     return metal == 500 || metal == 502 || metal == 503 || (metal >= 505 && metal <= 507);
 }
 
+// Whether the kernels stay inside a surface's two planes for a target of width x height: the second plane holds a
+// sample for every cell, every row holds the whole 32-bit words the kernels read and write, and both planes lie in
+// the allocation without overlapping. Offsets are from the start of the surface, offsets and pitches in bytes. The
+// kernels index words with 32 bits, so a larger surface is refused.
+static inline bool malum_ycbcr_fits(const struct malum_ycbcr_format *f, uint64_t width, uint64_t height,
+                                    uint64_t luma, uint64_t luma_pitch, uint64_t chroma, uint64_t chroma_pitch,
+                                    uint64_t chroma_width, uint64_t chroma_height, uint64_t alloc) {
+    // with these bounds no sum or product below passes 2^64
+    if (!width || !height || alloc > UINT32_MAX || width > alloc || height > alloc || luma_pitch > alloc ||
+        chroma_pitch > alloc || luma > alloc || chroma > alloc)
+        return false;
+    const uint64_t sample = f->ten ? 2 : 1, groups = (width + 3) / 4;
+    const uint64_t luma_row = (width * sample + 3) & ~(uint64_t)3;
+    // one thread takes four pixels across: 4 / across samples of Cb and Cr each
+    const uint64_t chroma_row = groups * (4 / f->across) * 2 * sample;
+    const uint64_t rows = (height + f->down - 1) / f->down;
+    if (chroma_width < (width + f->across - 1) / f->across || chroma_height < rows)
+        return false;
+    if (((luma | luma_pitch | chroma | chroma_pitch) & 3) || luma_pitch < luma_row || chroma_pitch < chroma_row)
+        return false;
+    const uint64_t luma_end = luma + (height - 1) * luma_pitch + luma_row;
+    const uint64_t chroma_end = chroma + (rows - 1) * chroma_pitch + chroma_row;
+    return luma_end <= alloc && chroma_end <= alloc && (luma_end <= chroma || chroma_end <= luma);
+}
+
 // struct Planes of the kernels
 struct malum_ycbcr_planes {
     uint32_t size[4], rows[4];
