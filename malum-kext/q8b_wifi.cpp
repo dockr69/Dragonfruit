@@ -2,7 +2,9 @@
  * show. No network name, BSSID or full MAC address goes to the log. */
 #include "q8b_wifi.hpp"
 
+#include "bt_wlan_gate.hpp"
 #include "kheap.hpp"
+#include "mt7925_bt_usb.hpp"
 #include "mt7925_radio.hpp"
 #include "q8b_pcie.hpp"
 #include "q8b_wifi_hw.hpp"
@@ -95,7 +97,18 @@ void scan_all() noexcept {
     }
 }
 
+/* The MT7925 shares one chip between its PCIe WLAN and its USB Bluetooth, and a WLAN reset during the
+ * Bluetooth firmware download breaks Bluetooth (bt_wlan_gate.hpp). */
+void wait_for_bluetooth() noexcept {
+    namespace gate = malum::bt_wlan_gate;
+    const gate::Outcome o = gate::wait([] { return malum::bt_usb::gate_phase(); }, [] { return now_usec(); },
+                                       [] { kpi_IOSleep(50u); });
+    klog("[Q8B-WIFI] starting after %llu ms at the gate: %s\n",
+         static_cast<unsigned long long>(o.waited_us / 1000u), gate::why(o.bt));
+}
+
 void run(void *) noexcept {
+    wait_for_bluetooth();
     mt::Io io{};
     if (!(g_scan_table = kheap::array<wlan::ScanTable>(1))) return;
     if (!hw::open_card(io) || !hw::state_readable(io)) return;

@@ -1,10 +1,17 @@
 #pragma once
 /* MT7925 Bluetooth on the Q8B's xHCI: boot-arg malum_bt=1. The driver calls the three *_locked functions with the
  * controller's lock held. */
+#include "bt_wlan_gate.hpp"
 #include "mt7925_bt.hpp"
 #include "xhci_raw.hpp"
 
 namespace malum::bt_usb {
+
+/* The gate phase the WLAN bring-up waits on (bt_wlan_gate.hpp). The Bluetooth thread publishes it as it moves
+ * through bring-up; the WLAN thread reads it. Defaults to kOff: without malum_bt=1, or with the thread never
+ * started, the WLAN side does not wait. */
+void set_gate_phase(bt_wlan_gate::Bt b) noexcept;
+bt_wlan_gate::Bt gate_phase() noexcept;
 
 /* An enumerated device and its configuration descriptor; takes it if it is the Bluetooth controller. */
 void offer_locked(const xhci::raw::Device &dev, uint16_t vid, uint16_t pid, const uint8_t *cfg,

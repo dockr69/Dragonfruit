@@ -23,6 +23,12 @@ constexpr uint32_t kCodeSuccess = 1u, kCodeShort = 13u;
 /* connect() has told bluetoothd that this is no virtual machine; with no chip by then, that is taken back. */
 constexpr uint64_t kNoChipUs = 20000000u;
 
+/* The gate phase the WLAN bring-up waits on (bt_wlan_gate.hpp). thread() publishes it as it moves through
+ * bring-up; the WLAN side reads it. kOff by default: without malum_bt=1, or with the thread never started, the
+ * WLAN side does not wait. One byte, published with release/acquire atomics; the WLAN side polls for the latest
+ * phase, so the ordering is belt-and-braces rather than load-bearing. */
+volatile uint8_t g_gate_phase = static_cast<uint8_t>(bt_wlan_gate::Bt::kOff);
+
 struct State {
     IOLock *send_lock; /* the port's send() against re-initialising the driver */
     bt::Host host;     /* the port's side; empty without one */
@@ -205,13 +211,16 @@ void thread(void *) {
         g_bt->driver.init(usb, g_bt->host);
         kpi_IOLockUnlock(g_bt->send_lock);
         awaited = false;
+        set_gate_phase(bt_wlan_gate::Bt::kBringingUp); /* the WLAN side holds off through the download */
         klog("[Q8B-BT] bring-up starts at %u ms uptime\n", uptime_ms());
         const uint64_t start = now_usec();
         const mt7925bt::Fault f = g_bt->driver.bring_up(firmware);
         const auto ms = static_cast<uint32_t>((now_usec() - start) / 1000u);
         if (f == mt7925bt::Fault::kOk) {
+            set_gate_phase(bt_wlan_gate::Bt::kUp);
             klog("[Q8B-BT] controller is up after %u ms, at %u ms uptime\n", ms, uptime_ms());
         } else {
+            set_gate_phase(bt_wlan_gate::Bt::kFailed);
             klog("[Q8B-BT] bring-up failed after %u ms: %s\n", ms, mt7925bt::fault_name(f));
             report_down();
         }
@@ -245,6 +254,14 @@ uint8_t interval_exponent(uint8_t speed, uint8_t interval) {
 
 } // namespace
 
+void set_gate_phase(bt_wlan_gate::Bt b) noexcept {
+    __atomic_store_n(&g_gate_phase, static_cast<uint8_t>(b), __ATOMIC_RELEASE);
+}
+
+bt_wlan_gate::Bt gate_phase() noexcept {
+    return static_cast<bt_wlan_gate::Bt>(__atomic_load_n(&g_gate_phase, __ATOMIC_ACQUIRE));
+}
+
 void prepare() noexcept {
     int on = 0;
     if (!kpi_PE_parse_boot_argn("malum_bt", &on, sizeof(on)) || on != 1) return;
@@ -258,7 +275,10 @@ void start() noexcept {
         g_bt->host = *host;
     else
         klog("[Q8B-BT] no serial port: bring-up only\n");
+    /* Before the thread exists: it may run through the whole bring-up before this one runs on. */
+    set_gate_phase(bt_wlan_gate::Bt::kNoDevice);
     if (!kpi_IOCreateThread(thread, nullptr)) {
+        set_gate_phase(bt_wlan_gate::Bt::kOff);
         klog("[Q8B-BT] cannot start the driver's thread\n");
         report_down();
     }
