@@ -88,6 +88,7 @@ bool submit_io_cmd_locked(NvmeDriver &d, const NvmeSqe &cmd, uint64_t) {
     d.buffer_held = false;
     if (!d.online) return false;
     if (cmd.opc == kIoDsm) return true;
+    CHECK((cmd.prp1 & 3u) == 0u); /* NVMe: a PRP entry is dword aligned; what a drive does otherwise is open */
     if (g_behaves != Drive::works) {
         if (g_behaves == Drive::held) {
             d.buffer_held = true;
@@ -147,6 +148,63 @@ void refused(const char *name, fake::Type type, IODirection dir, Drive drive, in
     g_behaves = Drive::works;
 }
 
+/* Buffers that start anywhere: the data arrives, and the memory next to a read's buffer stays as it was. */
+void unaligned() {
+    for (const bool maintained : {true, false})
+        for (const uint64_t at : {0u, 1u, 2u, 3u, 4u, 60u, 64u, 512u, 4095u})
+            for (const uint64_t bytes : {512u, 4096u, 65536u, 1048576u})
+                for (const IODirection dir : {kIODirectionIn, kIODirectionOut}) {
+                    char name[96];
+                    std::snprintf(name, sizeof(name), "%llu bytes at +%llu, %s, maintained %d",
+                                  static_cast<unsigned long long>(bytes), static_cast<unsigned long long>(at),
+                                  dir == kIODirectionIn ? "read" : "write", maintained);
+                    g_case = name;
+                    g_drive.cache_maintenance = maintained;
+                    const uint64_t pa = fake::kPhysBase + 65536u + at;
+                    std::memset(fake::at(pa) - 64, 0xA5, bytes + 128u);
+                    std::memset(g_disk, 0, sizeof(g_disk));
+                    uint8_t *from = dir == kIODirectionIn ? g_disk + 8u * 512u : fake::at(pa);
+                    const uint8_t *to = dir == kIODirectionIn ? fake::at(pa) : g_disk + 8u * 512u;
+                    for (uint64_t i = 0; i < bytes; ++i) from[i] = fake::pattern(i, 0x5Au);
+                    fake::Descriptor md = fake::general(dir, bytes, pa, bytes);
+                    IOStorageCompletion done{};
+                    done.action = completed;
+                    g_own_buffer = false;
+                    g_moved = 0u;
+                    CHECK(blk_doAsyncReadWrite(nullptr, md.md(), 8u, bytes / 512u, nullptr, &done) == kIOReturnSuccess);
+                    CHECK(g_moved == bytes && std::memcmp(from, to, bytes) == 0);
+                    for (int i = 1; i <= 64; ++i)
+                        CHECK(fake::at(pa)[-i] == 0xA5 && fake::at(pa)[bytes + i - 1] == 0xA5);
+                    /* A read's lines are dropped after it, so no line may be shared with other data. */
+                    const uint64_t need = maintained && dir == kIODirectionIn ? 64u : 4u;
+                    CHECK(g_own_buffer == (at % need != 0u));
+                    CHECK(fake::g_buffers == 0);
+                }
+    g_drive.cache_maintenance = true;
+}
+
+/* A request larger than one command, whose memory starts anew, unaligned, where the second command begins. */
+void unaligned_second_command() {
+    g_case = "second command unaligned";
+    const uint64_t first = g_drive.info.max_transfer_bytes, bytes = first + 4096u;
+    for (const IODirection dir : {kIODirectionIn, kIODirectionOut}) {
+        fake::Descriptor md = fake::make(fake::Type::General, dir, bytes);
+        md.runs = {{fake::kPhysBase, first}, {fake::kPhysBase + (1u << 20) + 2u, 4096u}};
+        std::vector<uint8_t> data(bytes), got(bytes);
+        for (uint64_t i = 0; i < bytes; ++i) data[i] = fake::pattern(i, 0x5Au);
+        std::memset(g_disk, 0, sizeof(g_disk));
+        if (dir == kIODirectionIn) std::memcpy(g_disk + 8u * 512u, data.data(), bytes);
+        else fake::copy(&md, 0u, data.data(), bytes, true);
+        IOStorageCompletion done{};
+        done.action = completed;
+        g_moved = 0u;
+        CHECK(blk_doAsyncReadWrite(nullptr, md.md(), 8u, bytes / 512u, nullptr, &done) == kIOReturnSuccess);
+        if (dir == kIODirectionIn) fake::copy(&md, 0u, got.data(), bytes, false);
+        else std::memcpy(got.data(), g_disk + 8u * 512u, bytes);
+        CHECK(g_moved == bytes && got == data && fake::g_buffers == 0);
+    }
+}
+
 /* A request that passed the online check and then waited for the lock, while the command before it failed and
  * the drive was not stopped: that command still owns the PRP list and the scratch page. */
 void waited() {
@@ -185,6 +243,8 @@ int main() {
             direct = !g_own_buffer;
             return g_moved;
         });
+    unaligned();
+    unaligned_second_command();
     using fake::Type;
     refused("write fails", Type::General, kIODirectionOut, Drive::fails, 1, 0);
     refused("read fails", Type::General, kIODirectionIn, Drive::fails, 1, 0);

@@ -286,6 +286,20 @@ IOReturn bounced_rw(NvmeDriver &d, IOMemoryDescriptor *buffer, uint64_t block, u
     return st;
 }
 
+/* Whether the drive can be pointed at the request's memory. A PRP entry is dword aligned; and where the caches are
+ * maintained by hand, a read must not share a cache line with other data. This looks at where each command starts;
+ * the segments after that start on a page, or build_rw refuses them. */
+bool drive_reaches(const NvmeDriver &d, IOMemoryDescriptor *buffer, uint64_t bytes, bool is_write) noexcept {
+    if (!request_memory::has_segments(buffer)) return false;
+    const uint64_t align = d.cache_maintenance && !is_write ? 64u : 4u;
+    const uint64_t command = d.info.max_transfer_bytes / d.info.sector_bytes * d.info.sector_bytes;
+    for (uint64_t at = 0ULL; at < bytes; at += command) {
+        uint64_t length = 0ULL;
+        if ((request_memory::segment(buffer, at, &length) & (align - 1u)) != 0ULL) return false;
+    }
+    return true;
+}
+
 IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block, uint64_t nblks,
                               IOStorageAttributes *, IOStorageCompletion *completion) noexcept {
     if (!g_nvme || !g_nvme->online || !buffer) return kIOReturnBadArgument;
@@ -295,8 +309,9 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
 
     if (d.activity) d.activity();
     uint64_t moved = 0ULL;
-    IOReturn st = request_memory::has_segments(buffer) ? direct_rw(d, buffer, block, nblks, is_write, moved)
-                                                       : kIOReturnNoMemory;
+    IOReturn st = drive_reaches(d, buffer, nblks * d.info.sector_bytes, is_write)
+                      ? direct_rw(d, buffer, block, nblks, is_write, moved)
+                      : kIOReturnNoMemory;
     if (st == kIOReturnNoMemory && nblks != 0u) st = bounced_rw(d, buffer, block, nblks, is_write, moved);
     if (st == kIOReturnNoMemory && moved == 0ULL) return st;
     if (st == kBufferHeld) {
