@@ -14,6 +14,7 @@
 #include "nvme_core.hpp"
 #include "q8b_fan_kext.hpp"
 #include "q8b_audio_kext.hpp"
+#include "q8b_wifi_native.hpp"
 #include "q8b_wifi_net.hpp"
 #include "usbdev_q8b.hpp"
 #include "quiesce_policy.hpp"
@@ -62,6 +63,7 @@ void quiesce_all(const char *why) noexcept {
     q8b_fan_kext::release(); /* the PMIC keeps the duty across a restart */
     eth_q8b::quiesce();
     q8b_wifi_net::quiesce(); /* nothing without the driver */
+    q8b_wifi_native::quiesce();
     q8b_audio::quiesce();
     usbdev_q8b::quiesce();
     xhci::quiesce();

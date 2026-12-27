@@ -1,6 +1,6 @@
-"""Host tests for the Q8B native Wi-Fi worker (step 1: register the interface, answer radio and
-status only). The worker is compiled against stubbed KPIs and a fake IO80211 registration path; the
-real ScanEvents and WCL beacon writer are linked in unchanged."""
+"""Host tests for the Q8B native Wi-Fi worker (register the interface, answer radio and status, scan).
+The worker is compiled against stubbed KPIs, a fake IO80211 registration path and the fake MT7925 with
+beacons on its air; the card driver, ScanEvents and the WCL beacon writer are linked in unchanged."""
 
 import shutil
 import subprocess
@@ -12,9 +12,11 @@ from pathlib import Path
 TESTS = Path(__file__).resolve().parent
 KEXT = TESTS.parent / "malum-kext"
 
-# The worker plus the shared, chip-independent pieces it links against.
-WORKER_SOURCES = ("q8b_wifi_native.cpp", "wifi_native_scan_events.cpp", "wifi_native_wcl_scan.cpp",
-                  "wifi_native_wcl_join.cpp")
+# The worker, the card driver under it and the shared, chip-independent pieces it links against.
+WORKER_SOURCES = ("q8b_wifi_native.cpp", "q8b_wifi_native_scan.cpp", "wifi_native_scan_events.cpp",
+                  "wifi_native_wcl_scan.cpp", "wifi_native_wcl_join.cpp", "mt7925_core.cpp", "mt7925_dma.cpp",
+                  "mt7925_mcu.cpp", "mt7925_radio.cpp", "mt7925_sta.cpp", "mt7925_link.cpp", "mt7925_rx.cpp",
+                  "wlan_frames.cpp")
 # Added to the Q8B build for the registration path; already part of the Pi 5 build (unchanged there).
 SHARED_SOURCES = ("wifi_native_registry.cpp", "wifi_native_wcl_scan.cpp", "wifi_native_wcl_join.cpp",
                   "wifi_native_wcl_kernel.cpp", "wifi_native_scan_events.cpp", "wifi_sdio_dat1.cpp",
@@ -39,7 +41,7 @@ class TestQ8BWifiNativeWorker(unittest.TestCase):
         cls.exe = Path(tmp.name) / "q8b_wifi_native_driver"
         subprocess.run(
             [cxx, "-std=c++20", "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-             "-Wall", "-Wextra", "-Werror", "-I", KEXT, "-I", tmp.name,
+             "-Wall", "-Wextra", "-Werror", "-DMALUM_Q8B", "-I", KEXT, "-I", tmp.name,
              TESTS / "q8b_wifi_native_driver.cpp",
              *(KEXT / name for name in WORKER_SOURCES), "-o", cls.exe],
             check=True,
@@ -47,7 +49,8 @@ class TestQ8BWifiNativeWorker(unittest.TestCase):
 
     def test_cases(self):
         for case in ("order", "off", "scan", "join", "keys", "tx", "address", "bootarg1", "bootarg0", "absent",
-                     "notboard", "errlock", "errthread", "errreg"):
+                     "notboard", "errlock", "errthread", "errreg", "channels", "scan_results", "scan_filter",
+                     "scan_broken", "elements", "scan_abort", "scan_off", "scan_dropped", "quiesce", "nocard"):
             with self.subTest(case):
                 r = subprocess.run([self.exe, case], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -81,6 +84,16 @@ class TestQ8BWifiNativeBuild(unittest.TestCase):
     def test_entry_hook(self):
         source = (KEXT / "malum_q8b_entry.cpp").read_text()
         self.assertIn("q8b_wifi_native::start_if_requested()", source)
+
+    def test_registry_counts_the_scans_it_cancels(self):
+        source = (KEXT / "wifi_native_registry.cpp").read_text()
+        for name in ("power_requested", "queue_scan_abort"):
+            body = source.split(f"IOReturn {name}(")[1].split("\n}\n")[0]
+            self.assertIn("#ifdef MALUM_Q8B", body, name)
+            self.assertIn("++station.scans_dropped", body, name)
+
+    def test_shutdown_stops_the_card(self):
+        self.assertIn("q8b_wifi_native::quiesce()", (KEXT / "shutdown_q8b.cpp").read_text())
 
     def test_only_answers_to_value_two(self):
         worker = (KEXT / "q8b_wifi_native.cpp").read_text()

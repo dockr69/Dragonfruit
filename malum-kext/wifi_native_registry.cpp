@@ -339,6 +339,9 @@ IOReturn power_requested(void *, void *, const uint8_t *power) noexcept {
     if (!enable) {
         station.leave_pending = true;
         station.join_pending = false;
+#ifdef MALUM_Q8B
+        if (station.scan_pending) ++station.scans_dropped;
+#endif
         station.scan_pending = false;
     }
     wake_worker(station);
@@ -587,6 +590,9 @@ IOReturn queue_scan(void *, void *data) noexcept {
 IOReturn queue_scan_abort(void *, void *) noexcept {
     auto &station = *registry.endpoint;
     kpi_IOLockLock(station.lock);
+#ifdef MALUM_Q8B
+    if (station.scan_pending) ++station.scans_dropped;
+#endif
     station.scan_pending = false;
     station.scan_abort_pending = station.scan_running;
     wake_worker(station);

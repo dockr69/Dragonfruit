@@ -43,6 +43,9 @@ struct StationEndpoint {
     bool scan_pending;
     bool scan_running;
     bool scan_abort_pending;
+#ifdef MALUM_Q8B
+    unsigned scans_dropped; // Queued scans cancelled before the worker saw them; each still owes its "done".
+#endif
     bool join_pending;
     bool leave_pending;
     bool leave_involuntary;

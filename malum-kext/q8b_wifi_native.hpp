@@ -1,14 +1,13 @@
 #pragma once
-/* Q8B Wi-Fi in the macOS menu (IO80211), step 1 of docs/research/2026-12-24-q8b-wifi-native-plan.md:
- * register the Wi-Fi interface and answer "radio on/off" and status. A scan is answered empty and a join
- * as failed; the MT7925 is not touched here. Enabled with boot-arg malum_q8b_wifi=2 (1 keeps the
- * malum-wifid helper unchanged, 0 or absent is off). The IO80211 registration path of
- * wifi_native_registry.cpp is reused; this namespace owns the StationEndpoint and a small worker. */
+/* Q8B WLAN in macOS (docs/research/2026-12-24-q8b-wifi-native-plan.md): the IO80211 interface of
+ * wifi_native_registry.cpp with the Q8B's MT7925 behind it. Boot-arg malum_q8b_wifi=2 starts it (own thread);
+ * 1 starts the existing helper driver (q8b_wifi.cpp) instead, 0 or unset neither. */
 
 namespace malum::q8b_wifi_native {
 
-/* Registers the interface and starts the worker, only with malum_q8b_wifi=2 on an SC8280XP.
- * Silent for any other value. Never blocks the caller and never fails the boot. */
+/* Returns at once. */
 void start_if_requested() noexcept;
+/* Halt or restart: the worker leaves the network and stops the card's DMA. Nothing without the driver. */
+void quiesce() noexcept;
 
 } // namespace malum::q8b_wifi_native

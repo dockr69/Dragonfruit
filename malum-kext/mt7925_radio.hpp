@@ -68,7 +68,20 @@ struct ScanTarget {
     bool found;
     wlan::Bss best;
 };
-/* A passive scan of one band: nothing is transmitted. Ends with the card's "scan done" or a timeout. */
-Err scan(Dev &dev, uint8_t band, wlan::ScanTable &table, ScanStats &stats, ScanTarget *target = nullptr) noexcept;
+/* What a caller may watch and control while a scan runs. Every member may be null. */
+struct ScanHooks {
+    void *ctx;
+    /* A beacon or probe response; `ies` are its elements, valid only during the call. */
+    void (*beacon)(void *ctx, const wlan::Bss &bss, const uint8_t *ies, uint32_t size);
+    /* A received buffer that is neither: data, management or a "frames are done" notice. */
+    void (*other)(void *ctx, const uint8_t *buf, uint32_t len);
+    /* True ends the scan early: the card is told to cancel it and scan() returns kOk. */
+    bool (*stop)(void *ctx);
+    const uint8_t *channels; /* only these channel numbers of the band; null: all of them */
+    uint32_t channel_count;
+};
+/* A passive scan of one band: nothing is transmitted. Ends with the card's "scan done", a stop or a timeout. */
+Err scan(Dev &dev, uint8_t band, wlan::ScanTable &table, ScanStats &stats, ScanTarget *target = nullptr,
+         const ScanHooks *hooks = nullptr) noexcept;
 
 } // namespace malum::mt7925

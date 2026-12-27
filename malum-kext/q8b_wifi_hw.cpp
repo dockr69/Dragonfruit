@@ -22,6 +22,7 @@ MmioRegion g_gcc, g_root, g_config, g_bar, g_pool;
 constexpr uint32_t kIntxDisable = 1u << 10;
 constexpr size_t kFirmwareMax = 4u << 20;
 uint32_t g_root_command, g_card_command;
+bool g_master;
 
 uint32_t io_rd(void *, uint32_t off) noexcept {
     return g_bar.rd32(off);
@@ -205,8 +206,13 @@ void master_on() noexcept {
     step("let the root port and the card master the bus");
     g_root.wr32(pcie::kCommand, g_root_command | pcie::kBusMaster);
     g_config.wr32(pcie::kCommand, g_card_command | pcie::kBusMaster | kIntxDisable);
+    g_master = true;
     klog("[Q8B-WIFI] command: root port 0x%04x -> 0x%04x, card 0x%04x -> 0x%04x\n", g_root_command,
          g_root.rd32(pcie::kCommand) & 0xffffu, g_card_command, g_config.rd32(pcie::kCommand) & 0xffffu);
+}
+
+bool mastering() noexcept {
+    return g_master;
 }
 
 void master_off(const mt::Io &io) noexcept {
@@ -216,8 +222,48 @@ void master_off(const mt::Io &io) noexcept {
     g_config.wr32(pcie::kCommand, (g_card_command | kIntxDisable) & ~pcie::kBusMaster);
     const uint32_t after = g_config.rd32(pcie::kCommand); /* the read also pushes what the card had posted */
     g_root.wr32(pcie::kCommand, g_root_command);
+    g_master = false;
     klog("[Q8B-WIFI] card command 0x%04x: bus mastering %s; root port back to 0x%04x\n", after & 0xffffu,
          after & pcie::kBusMaster ? "STILL ON" : "off", g_root.rd32(pcie::kCommand) & 0xffffu);
+}
+
+/* Ownership, reset, rings, firmware and capabilities: probe levels 2 to 8 in one go. */
+bool bring_up(mt::Dev &dev, mt::Io &io, mt::Capability &cap, const uint8_t *address) noexcept {
+    step("ownership handshake, chip ID");
+    mt::Chip chip{};
+    if (!stage("firmware own", mt::firmware_own(io)) || !stage("driver own", mt::driver_own(io)) ||
+        !stage("chip", mt::read_chip(io, chip)))
+        return false;
+    io.note = nullptr;
+    step("WFSYS reset");
+    if (!stage("WFSYS reset", mt::wfsys_reset(io)) || !stage("firmware own", mt::firmware_own(io)) ||
+        !stage("driver own", mt::driver_own(io)))
+        return false;
+    dev.io = io;
+    Firmware fw;
+    if (!pool_ready(dev.pool) || !work_ready(dev) || !firmware(fw)) return false;
+    master_on();
+    step("start WFDMA, download the ROM patch and the RAM code");
+    if (!stage("WFDMA", mt::dma_start(dev)) ||
+        !stage("patch", mt::load_patch(dev, fw.patch, fw.patch_size)) ||
+        !stage("firmware", mt::load_ram(dev, fw.ram, fw.ram_size)))
+        return false;
+    step("capabilities, radio setup, interface");
+    if (!stage("capabilities", mt::read_capability(dev, cap))) return false;
+    if (!cap.has_mac) {
+        klog("[Q8B-WIFI] the firmware reports no MAC address: stopped\n");
+        return false;
+    }
+    klog("[Q8B-WIFI] MAC vendor %02x:%02x:%02x, %u streams, 5 GHz %u, 6 GHz %u, HE %u, EHT %u\n", cap.mac[0],
+         cap.mac[1], cap.mac[2], cap.nss, cap.has_5ghz, cap.has_6ghz, cap.he, cap.eht);
+    if (!stage("radio setup", mt::radio_setup(dev)) ||
+        !stage("interface", mt::add_interface(dev, address ? address : cap.mac)) ||
+        !stage("receive filter", mt::rx_filter(dev)))
+        return false;
+    uint32_t rules = 0;
+    const mt::Err clc = mt::load_clc(dev, fw.ram, fw.ram_size, rules);
+    klog("[Q8B-WIFI] regulatory tables for the world domain: %u rules sent: %s\n", rules, mt::err_name(clc));
+    return true;
 }
 
 } // namespace malum::q8b_wifi_hw

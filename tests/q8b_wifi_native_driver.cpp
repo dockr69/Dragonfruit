@@ -10,9 +10,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
+#include <deque>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 #include "vma2_kpi.hpp"
 
@@ -31,13 +35,16 @@ extern "C" const malum::OSMetaClass kpi_gMetaClass_OSData{};
 extern "C" const malum::IORegistryPlane *const kpi_gIODTPlane = nullptr;
 
 #include "q8b_wifi_native.hpp"
+#include "q8b_wifi_native_state.hpp"
 #include "usb_mac.hpp"
 #include "wifi_io80211_26b131.hpp"
 #include "wifi_native_skywalk.hpp"
 #include "wifi_native_registry.hpp"
+#include "q8b_wifi_native_card.hpp"
 
 namespace host {
 
+#undef CHECK
 #define CHECK(condition)                                                                                     \
     do {                                                                                                     \
         if (!(condition)) {                                                                                  \
@@ -70,10 +77,13 @@ std::atomic<int> g_start_calls{0};
 struct ScanEventRecord {
     void *context;
     uint32_t type;
-    uint8_t payload[8];
+    std::vector<uint8_t> payload;
     size_t count;
 };
-ScanEventRecord g_events[16];
+ScanEventRecord g_events[64];
+std::thread::id g_worker;
+std::deque<std::function<void()>> g_jobs; /* run by the worker thread when it sleeps */
+std::mutex g_jobs_mutex;
 std::atomic<int> g_event_count{0};
 std::mutex g_events_mutex;
 const void *g_dropped[8]{};
@@ -148,14 +158,47 @@ extern "C" int kpi_PE_parse_boot_argn(const char *name, void *out, int max_len) 
 extern "C" void *kpi_IOCreateThread(malum::IOThreadFunc fn, void *arg) {
     if (host::g_thread_create_fail) return nullptr;
     host::g_threads_created++;
-    std::thread(fn, arg).detach();
+    std::thread thread(fn, arg);
+    host::g_worker = thread.get_id();
+    thread.detach();
     return reinterpret_cast<void *>(0x7e3);
 }
 
 extern "C" void kpi_IOExitThread(void) {}
 
 extern "C" void kpi_IOSleep(unsigned int milliseconds) {
+    if (std::this_thread::get_id() == host::g_worker) {
+        std::function<void()> job;
+        {
+            std::lock_guard<std::mutex> guard(host::g_jobs_mutex);
+            if (!host::g_jobs.empty()) {
+                job = std::move(host::g_jobs.front());
+                host::g_jobs.pop_front();
+            }
+        }
+        if (job) job();
+    }
     usleep(milliseconds * 1000u);
+}
+
+extern "C" void kpi_IODelay(unsigned) {}
+
+std::atomic<uint64_t> g_clock_skip_us{0};
+
+extern "C" void kpi_clock_get_uptime(uint64_t *out) {
+    *out = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                     std::chrono::steady_clock::now().time_since_epoch())
+                                     .count()) +
+           g_clock_skip_us * 1000u;
+}
+
+extern "C" void kpi_absolutetime_to_nanoseconds(uint64_t abstime, uint64_t *out) {
+    *out = abstime;
+}
+
+extern "C" void kpi_read_random(void *buffer, uint32_t bytes) {
+    for (uint32_t i = 0; i < bytes; ++i)
+        static_cast<uint8_t *>(buffer)[i] = static_cast<uint8_t>(0x5c + 7 * i);
 }
 
 extern "C" malum::OSDictionary *kpi_IOService_serviceMatching(const char *, malum::OSDictionary *) {
@@ -221,12 +264,12 @@ bool start_mac80211_service(StationEndpoint &station) noexcept {
 void post_stock_scan_event(void *context, uint32_t type, ByteView payload) noexcept {
     std::lock_guard<std::mutex> guard(host::g_events_mutex);
     const int n = host::g_event_count.load();
-    if (n < 16) {
+    if (n < 64) {
         ScanEventRecord &record = host::g_events[n];
         record.context = context;
         record.type = type;
-        record.count = payload.count < sizeof(record.payload) ? payload.count : sizeof(record.payload);
-        std::memcpy(record.payload, payload.bytes, record.count);
+        record.payload.assign(payload.bytes, payload.bytes + payload.count);
+        record.count = payload.count;
         host::g_event_count.store(n + 1);
     }
 }
@@ -357,6 +400,225 @@ StationEndpoint *started() {
     return g_station_seen;
 }
 
+/* ---- scanning, with beacons on the fake card's air ---- */
+
+using malum::wifi_native::native::kWclBeacon;
+using malum::wifi_native::native::kWclBeaconHeaderBytes;
+using malum::wifi_native::native::kWclBeaconIeMax;
+
+const Bytes kPsk = element(48, rsn_body({2}));
+
+void on_air(uint8_t who, const std::string &ssid, uint8_t channel, int dbm, const Bytes &extra = kPsk) {
+    card::g_air.push_back({beacon(who, ssid, channel, true, extra), channel, dbm});
+}
+
+/* A scan request as macOS words it: the wanted channels (empty: all) and one name (empty: any). */
+void queue_scan(StationEndpoint &station, const std::vector<std::pair<unsigned, unsigned>> &channels = {},
+                const std::string &ssid = "") {
+    kpi_IOLockLock(station.lock);
+    std::memset(station.scan_request, 0, sizeof(station.scan_request));
+    uint8_t *r = station.scan_request;
+    r[0x40] = 1; /* active */
+    std::memset(r + 0x14, 0xff, 6);
+    r[0x54] = static_cast<uint8_t>(channels.size());
+    for (size_t i = 0; i < channels.size(); ++i) {
+        r[0x58 + 12 * i + 4] = static_cast<uint8_t>(channels[i].first);
+        r[0x58 + 12 * i + 8] = static_cast<uint8_t>(channels[i].second); /* 0x08: 2.4 GHz, 0x10: 5 GHz */
+    }
+    if (!ssid.empty()) {
+        r[0x1318] = 1;
+        r[0x131c + 4] = static_cast<uint8_t>(ssid.size());
+        std::memcpy(r + 0x131c + 8, ssid.data(), ssid.size());
+    }
+    station.scan_pending = true;
+    kpi_IOLockUnlock(station.lock);
+}
+
+uint32_t le(const std::vector<uint8_t> &v, size_t at, unsigned n = 4) {
+    uint32_t x = 0;
+    for (unsigned i = 0; i < n; ++i)
+        x |= uint32_t(v[at + i]) << (8 * i);
+    return x;
+}
+
+/* Waits for the scan's end and returns the status of "scan done", which must be the last and only one. */
+uint32_t scan_end(int first = 0) {
+    CHECK(wait_for([&] {
+        std::lock_guard<std::mutex> guard(g_events_mutex);
+        return g_event_count.load() > first && g_events[g_event_count.load() - 1].type == kWclScanDone;
+    }));
+    usleep(50000);
+    int done = 0;
+    for (int i = first; i < g_event_count.load(); ++i)
+        done += g_events[i].type == kWclScanDone;
+    CHECK(done == 1);
+    return le(g_events[g_event_count.load() - 1].payload, 0);
+}
+
+bool running(StationEndpoint &station) {
+    kpi_IOLockLock(station.lock);
+    const bool on = station.scan_running;
+    kpi_IOLockUnlock(station.lock);
+    return on;
+}
+
+void case_channels() {
+    StationEndpoint *station = started();
+    CHECK(std::strcmp(station->channels.country, "00") == 0);
+    CHECK(station->channels.count == 13 + 25);
+    CHECK(station->channels.entries[0].chanspec == 0x1001);
+    CHECK(station->channels.entries[0].flags == (0x08 | 0x02 | 0x80));
+    CHECK(station->channels.entries[11].flags == (0x08 | 0x02)); /* 12: no transmit */
+    CHECK(station->channels.entries[13].chanspec == 0xd024);
+    CHECK(station->channels.entries[13 + 4].flags == (0x10 | 0x02 | 0x100)); /* 52: radar */
+}
+
+void case_scan_results() {
+    on_air(1, "first", 6, -40);
+    on_air(2, "second", 36, -72);
+    StationEndpoint *station = started();
+    queue_scan(*station);
+    CHECK(scan_end() == 0);
+    CHECK(g_event_count.load() == 3);
+    const auto &a = g_events[0].payload;
+    CHECK(g_events[0].type == kWclBeacon && g_events[0].context == static_cast<void *>(&station->wcl));
+    CHECK(le(a, 0) == a.size() - kWclBeaconHeaderBytes);
+    CHECK(le(a, 4, 2) == 0x1006 && a[0x27] == 6);
+    CHECK(a[0x26] == 5 && std::memcmp(&a[6], "first", 5) == 0);
+    CHECK(a[0x29] == 0x02 && a[0x29 + 5] == 1);
+    CHECK(static_cast<int32_t>(le(a, 0x30)) == -40);
+    CHECK(le(a, 0x38, 2) == 100 && le(a, 0x3a, 2) == 0x11);
+    CHECK(a[kWclBeaconHeaderBytes] == 0 && a[kWclBeaconHeaderBytes + 1] == 5); /* the SSID element */
+    CHECK(le(g_events[1].payload, 4, 2) == 0xd024);
+    CHECK(card::g_scans.load() == 2); /* one per band */
+}
+
+void case_scan_filter() {
+    on_air(1, "first", 6, -40);
+    on_air(2, "second", 36, -72);
+    on_air(3, "third", 36, -60);
+    StationEndpoint *station = started();
+    queue_scan(*station, {{36, 0x10}});
+    CHECK(scan_end() == 0);
+    CHECK(g_event_count.load() == 3 && card::g_scans.load() == 1);
+    int first = g_event_count.load();
+    queue_scan(*station, {}, "third");
+    CHECK(scan_end(first) == 0);
+    CHECK(g_event_count.load() == first + 2 && g_events[first].payload[0x29 + 5] == 3);
+    /* a channel we do not have */
+    first = g_event_count.load();
+    queue_scan(*station, {{36, 0x08}});
+    CHECK(scan_end(first) == static_cast<uint32_t>(malum::kIOReturnBadArgument));
+}
+
+/* Beacons nobody should trust: what reaches macOS is whole elements within its limit, or nothing. */
+void case_scan_broken() {
+    Bytes cut = kPsk;
+    cut.insert(cut.end(), {221, 200, 1, 2, 3}); /* promises more than the frame has */
+    on_air(1, "cut", 1, -40, cut);
+    Bytes big = kPsk;
+    for (int i = 0; i < 6; ++i) { /* as much as one card buffer of 2 KiB holds */
+        const Bytes e = element(221, Bytes(250, static_cast<uint8_t>(i)));
+        big.insert(big.end(), e.begin(), e.end());
+    }
+    big.insert(big.end(), 60, 221); /* and a rest that is no element */
+    on_air(2, "big", 1, -40, big);
+    Bytes stub(beacon(3, "stub", 1, false));
+    stub.resize(30);
+    card::g_air.push_back({stub, 1, -40});
+    Bytes group = beacon(4, "group", 1, false);
+    group[16] |= 1; /* a group address as BSSID */
+    card::g_air.push_back({group, 1, -40});
+    on_air(5, std::string(33, 'x'), 1, -40);
+    StationEndpoint *station = started();
+    queue_scan(*station, {{1, 0x08}});
+    CHECK(scan_end() == 0);
+    int seen = 0;
+    for (int i = 0; i + 1 < g_event_count.load(); ++i) {
+        const auto &b = g_events[i].payload;
+        const uint32_t ies = le(b, 0);
+        CHECK(ies <= kWclBeaconIeMax && ies == b.size() - kWclBeaconHeaderBytes);
+        CHECK(malum::wifi_native::valid_ies({b.data() + kWclBeaconHeaderBytes, ies}));
+        const uint8_t who = b[0x29 + 5];
+        CHECK(who == 1 || who == 2 || who == 5);
+        if (who == 5) CHECK(b[0x26] == 0); /* too long a name is no name */
+        if (who == 2) CHECK(ies > 1500);
+        ++seen;
+    }
+    CHECK(seen == 3);
+}
+
+/* The record's own limit, which the card's 2 KiB buffers cannot reach. */
+void case_elements() {
+    Bytes ies;
+    for (int i = 0; i < 10; ++i) {
+        const Bytes e = element(221, Bytes(250, 1));
+        ies.insert(ies.end(), e.begin(), e.end());
+    }
+    CHECK(malum::q8b_wifi_native::whole_elements(ies.data(), ies.size()).count == 8 * 252);
+    for (uint32_t n = 0; n <= 600; ++n) {
+        const Bytes part(ies.begin(), ies.begin() + n); /* its own allocation, for the sanitizer */
+        const auto kept = malum::q8b_wifi_native::whole_elements(part.data(), n);
+        CHECK(kept.count == n / 252 * 252);
+    }
+}
+
+void case_scan_abort() {
+    card::g_hold_scan = true;
+    StationEndpoint *station = started();
+    queue_scan(*station);
+    CHECK(wait_for([] { return card::g_scans.load() == 1; }));
+    CHECK(running(*station) && g_event_count.load() == 0);
+    kpi_IOLockLock(station->lock);
+    station->scan_abort_pending = true;
+    kpi_IOLockUnlock(station->lock);
+    CHECK(scan_end() == static_cast<uint32_t>(malum::kIOReturnAborted));
+    CHECK(card::g_cancels.load() == 1 && card::g_scans.load() == 1 && !running(*station));
+}
+
+void case_scan_off() {
+    card::g_hold_scan = true;
+    StationEndpoint *station = started();
+    queue_scan(*station);
+    CHECK(wait_for([] { return card::g_scans.load() == 1; }));
+    kpi_IOLockLock(station->lock);
+    station->radio_up = false;
+    station->power_pending = true;
+    station->leave_pending = true;
+    kpi_IOLockUnlock(station->lock);
+    CHECK(scan_end() == static_cast<uint32_t>(malum::kIOReturnOffline));
+    CHECK(card::g_cancels.load() == 1);
+}
+
+/* Cancelled by macOS or by the power switch before the worker took it: it still ends. */
+void case_scan_dropped() {
+    StationEndpoint *station = started();
+    kpi_IOLockLock(station->lock);
+    station->scans_dropped = 1;
+    kpi_IOLockUnlock(station->lock);
+    CHECK(scan_end() == static_cast<uint32_t>(malum::kIOReturnAborted));
+    CHECK(card::g_scans.load() == 0);
+}
+
+void case_quiesce() {
+    card::g_hold_scan = true;
+    StationEndpoint *station = started();
+    queue_scan(*station);
+    CHECK(wait_for([] { return card::g_scans.load() == 1; }));
+    malum::q8b_wifi_native::quiesce();
+    CHECK(card::g_master_offs.load() == 1 && !card::g_master && card::g_cancels.load() == 1);
+    CHECK(scan_end() == static_cast<uint32_t>(malum::kIOReturnOffline));
+}
+
+void case_nocard() {
+    g_boot_arg = 2;
+    card::g_bring_up_fails = true;
+    malum::q8b_wifi_native::start_if_requested();
+    CHECK(wait_for([] { return g_lock_freed.load() == 1; }));
+    CHECK(wait_for([] { return card::g_master_offs.load() == 1; }));
+    CHECK(g_start_calls.load() == 0 && g_event_count.load() == 0);
+}
+
 /* A join is refused with the events macOS waits for, and the key it came with does not stay in memory. */
 void case_join() {
     StationEndpoint *station = started();
@@ -373,7 +635,7 @@ void case_join() {
         CHECK(g_events[i].type == types[i]);
         CHECK(g_events[i].payload[0] == 1); /* status: failed */
     }
-    CHECK(std::memcmp(g_events[2].payload + 4, bssid, 4) == 0);
+    CHECK(std::memcmp(g_events[2].payload.data() + 4, bssid, 4) == 0);
     kpi_IOLockLock(station->lock);
     CHECK(!station->join_pending && !station->associated && !station->connected);
     CHECK(station->cached_pmk_len == 0);
@@ -512,6 +774,26 @@ int main(int argc, char **argv) {
         host::case_off();
     } else if (!std::strcmp(name, "scan")) {
         host::case_scan();
+    } else if (!std::strcmp(name, "channels")) {
+        host::case_channels();
+    } else if (!std::strcmp(name, "scan_results")) {
+        host::case_scan_results();
+    } else if (!std::strcmp(name, "scan_filter")) {
+        host::case_scan_filter();
+    } else if (!std::strcmp(name, "scan_broken")) {
+        host::case_scan_broken();
+    } else if (!std::strcmp(name, "elements")) {
+        host::case_elements();
+    } else if (!std::strcmp(name, "scan_abort")) {
+        host::case_scan_abort();
+    } else if (!std::strcmp(name, "scan_off")) {
+        host::case_scan_off();
+    } else if (!std::strcmp(name, "scan_dropped")) {
+        host::case_scan_dropped();
+    } else if (!std::strcmp(name, "quiesce")) {
+        host::case_quiesce();
+    } else if (!std::strcmp(name, "nocard")) {
+        host::case_nocard();
     } else if (!std::strcmp(name, "join")) {
         host::case_join();
     } else if (!std::strcmp(name, "keys")) {

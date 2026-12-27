@@ -20,6 +20,7 @@ constexpr uint32_t kHwTypeOffset = 0xa71;
 constexpr uint8_t kEnvIndoor = 1;
 
 constexpr uint32_t kScanTimeoutUs = 15000000u, kScanStepUs = 1000u;
+constexpr uint32_t kCancelTimeoutUs = 500000u;
 constexpr uint32_t kDwellMs = 120; /* longer than the usual beacon interval, 102.4 ms */
 
 void put16(uint8_t *p, uint32_t v) noexcept {
@@ -122,12 +123,16 @@ Err send_clc(Dev &dev, const uint8_t *record, uint32_t record_len, uint32_t &sen
 
 /* What a scan makes of one received buffer. */
 void take_frame(const uint8_t *buf, uint32_t len, uint8_t band, wlan::ScanTable &table, ScanStats &stats,
-                ScanTarget *target) noexcept {
+                ScanTarget *target, const ScanHooks *hooks) noexcept {
     RxFrame rx;
+    const auto pass_on = [&] {
+        if (hooks && hooks->other) hooks->other(hooks->ctx, buf, len);
+    };
     if (!parse_rx(buf, len, rx) || rx.header_translated || rx.fcs_error) {
         for (uint32_t i = 0; !stats.unreadable && i < 4 && 4 * i + 4 <= len; ++i)
             stats.first[i] = get32(buf + 4 * i);
         ++stats.unreadable;
+        pass_on();
         return;
     }
     ++stats.frames;
@@ -136,6 +141,7 @@ void take_frame(const uint8_t *buf, uint32_t len, uint8_t band, wlan::ScanTable 
     wlan::Bss bss;
     if (!wlan::parse_beacon(rx.data, rx.len, bss)) {
         ++stats.other;
+        pass_on();
         return;
     }
     ++stats.beacons;
@@ -143,6 +149,10 @@ void take_frame(const uint8_t *buf, uint32_t len, uint8_t band, wlan::ScanTable 
     if (rx.band != band || !bss.channel) bss.channel = rx.channel;
     bss.signal = rx.has_signal ? rx.signal : -127;
     wlan::scan_add(table, bss);
+    /* parse_beacon has checked that the fixed fields are there */
+    if (hooks && hooks->beacon)
+        hooks->beacon(hooks->ctx, bss, rx.data + wlan::kMacHeader + wlan::kBeaconFixed,
+                      rx.len - wlan::kMacHeader - wlan::kBeaconFixed);
     if (!target || bss.ssid_len != target->ssid_len || !wlan::joinable(bss) || bss.band == wlan::kBand6g) return;
     for (uint32_t i = 0; i < bss.ssid_len; ++i)
         if (bss.ssid[i] != target->ssid[i]) return;
@@ -150,16 +160,43 @@ void take_frame(const uint8_t *buf, uint32_t len, uint8_t band, wlan::ScanTable 
     target->found = true;
 }
 
-bool drain_data(Dev &dev, uint8_t band, wlan::ScanTable &table, ScanStats &stats, ScanTarget *target) noexcept {
+bool drain_data(Dev &dev, uint8_t band, wlan::ScanTable &table, ScanStats &stats, ScanTarget *target,
+                const ScanHooks *hooks) noexcept {
     bool any = false;
     uint32_t len = 0;
     /* at most one ring's worth per turn: a busy channel must not keep the deadline from counting */
     for (uint32_t i = 0; i < kRxEntries && ring_receive(dev, dev.rx_data, dev.work->frame, sizeof(dev.work->frame), len, 0) == Err::kOk;
          ++i) {
         any = true;
-        take_frame(dev.work->frame, len < sizeof(dev.work->frame) ? len : sizeof(dev.work->frame), band, table, stats, target);
+        take_frame(dev.work->frame, len < sizeof(dev.work->frame) ? len : sizeof(dev.work->frame), band,
+                   table, stats, target, hooks);
     }
     return any;
+}
+
+/* Tells the card to end the running scan, and takes what it still sends until it says so, so that the next scan
+ * does not take that "done" for its own (Linux mt7925_mcu_cancel_hw_scan). */
+void cancel_scan(Dev &dev) noexcept {
+    uint8_t req[12] = {};
+    req[0] = dev.scan_seq;
+    req[1] = kBssIndex;
+    put16(req + 4, 2); /* UNI_SCAN_CANCEL */
+    put16(req + 6, sizeof(req) - 4);
+    req[8] = dev.scan_seq;
+    uint32_t len = 0;
+    if (uni(dev, kUniScan, req, sizeof(req), dev.work->answer, sizeof(dev.work->answer), len) != Err::kOk)
+        return;
+    if (len > kEventEid && dev.work->answer[kEventEid] == kEventScanDone) return;
+    for (uint32_t waited = 0; waited < kCancelTimeoutUs; waited += kScanStepUs) {
+        uint8_t *const buf = dev.work->frame;
+        while (ring_receive(dev, dev.rx_data, buf, sizeof(dev.work->frame), len, 0) == Err::kOk) {
+        }
+        if (ring_receive(dev, dev.rx_mcu, buf, sizeof(dev.work->frame), len, 0) == Err::kOk) {
+            if (len >= kEventHeader && buf[kEventEid] == kEventScanDone) return;
+            continue;
+        }
+        dev.io.sleep_us(dev.io.ctx, kScanStepUs);
+    }
 }
 
 } // namespace
@@ -322,9 +359,20 @@ Err set_domain(Dev &dev, uint32_t bands) noexcept {
     return uni(dev, kUniSetDomain, cmd, len);
 }
 
-Err scan(Dev &dev, uint8_t band, wlan::ScanTable &table, ScanStats &stats, ScanTarget *target) noexcept {
+Err scan(Dev &dev, uint8_t band, wlan::ScanTable &table, ScanStats &stats, ScanTarget *target,
+         const ScanHooks *hooks) noexcept {
     Channel ch[kMaxBandChannels];
-    const uint32_t n = band_channels(band, ch);
+    uint32_t n = band_channels(band, ch);
+    if (hooks && hooks->channels) {
+        uint32_t kept = 0;
+        for (uint32_t i = 0; i < n; ++i) {
+            bool wanted = false;
+            for (uint32_t k = 0; !wanted && k < hooks->channel_count; ++k)
+                wanted = hooks->channels[k] == ch[i].number;
+            if (wanted) ch[kept++] = ch[i];
+        }
+        n = kept;
+    }
     if (!n) return Err::kTooLong;
     dev.scan_seq = (dev.scan_seq + 1) & 0x7f;
     uint8_t *const cmd = dev.work->cmd;
@@ -357,7 +405,11 @@ Err scan(Dev &dev, uint8_t band, wlan::ScanTable &table, ScanStats &stats, ScanT
     if (e != Err::kOk) return e;
 
     for (uint32_t waited = 0; waited < kScanTimeoutUs;) {
-        const bool frames = drain_data(dev, band, table, stats, target);
+        if (hooks && hooks->stop && hooks->stop(hooks->ctx)) {
+            cancel_scan(dev);
+            return Err::kOk;
+        }
+        const bool frames = drain_data(dev, band, table, stats, target, hooks);
         uint32_t len = 0;
         bool event = false;
         /* the firmware passes management frames on between its own events */
@@ -368,10 +420,12 @@ Err scan(Dev &dev, uint8_t band, wlan::ScanTable &table, ScanStats &stats, ScanT
             RxFrame rx;
             if (parse_rx(buf, len, rx)) {
                 ++stats.by_mcu;
-                take_frame(buf, len, band, table, stats, target);
+                take_frame(buf, len, band, table, stats, target, hooks);
             } else if (len >= kEventHeader && buf[kEventEid] == kEventScanDone) {
-                (void)drain_data(dev, band, table, stats, target);
+                (void)drain_data(dev, band, table, stats, target, hooks);
                 return Err::kOk;
+            } else if (hooks && hooks->other) {
+                hooks->other(hooks->ctx, buf, len);
             }
         }
         if (!frames && !event) dev.io.sleep_us(dev.io.ctx, kScanStepUs);
