@@ -4,6 +4,7 @@
  * (tools/malum-wifid.cpp): the password and the parsing of EAPOL stay out of the kernel. Not yet seen on this
  * board. Host-tested against a fake card and access point (tests/mt7925_link_driver.cpp). */
 #include "mt7925_ba.hpp"
+#include "mt7925_diag.hpp"
 #include "mt7925_sta.hpp"
 
 namespace malum::mt7925 {
@@ -62,6 +63,7 @@ struct Link {
      * a sequence number, and how full one pass found the data ring (the reader of `burst` resets it) */
     uint32_t addba_taken, addba_declined, addba_failed, numbered, unnumbered;
     uint32_t burst, ring_full;
+    RxDiag *diag; /* counts for the caller's report; null: none */
     /* 802.11n: offered only if the caller gives a reorder buffer */
     Reorder *reorder;
     bool ht; /* negotiated with this access point */

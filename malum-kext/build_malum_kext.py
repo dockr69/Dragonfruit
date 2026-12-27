@@ -150,7 +150,7 @@ SOURCES_Q8B = ["kext_runtime.cpp", "osmetaclass_lock.cpp", "nvme_core.cpp", "nvm
                "mt7925_bt_fw.cpp", "mt7925_bt.cpp", "mt7925_bt_usb.cpp", "boot_device_q8b.cpp", "shutdown_q8b.cpp",
                "bt_port_q8b.cpp",
                "mt7925_core.cpp", "mt7925_dma.cpp", "mt7925_mcu.cpp", "q8b_wifi_probe.cpp",
-               "wlan_frames.cpp", "mt7925_rx.cpp", "mt7925_radio.cpp", "mt7925_sta.cpp", "mt7925_link.cpp", "mt7925_ba.cpp", "mt7925_control.cpp",
+               "wlan_frames.cpp", "mt7925_rx.cpp", "mt7925_radio.cpp", "mt7925_sta.cpp", "mt7925_link.cpp", "mt7925_ba.cpp", "mt7925_diag.cpp", "mt7925_control.cpp",
                "q8b_wifi_hw.cpp", "q8b_wifi_net.cpp", "q8b_wifi.cpp",
                "q8b_wifi_native.cpp", "q8b_wifi_native_scan.cpp", "q8b_wifi_native_join.cpp", "wifi_native_wpa2.cpp", "wifi_native_sae.cpp", "wifi_native_registry.cpp", "wifi_native_wcl_scan.cpp",
                "wifi_native_wcl_join.cpp", "wifi_native_wcl_kernel.cpp", "wifi_native_scan_events.cpp",
@@ -261,7 +261,7 @@ FAR_BSS_SOURCES: tuple[str, ...] = (
 # The same for the Q8B suite: the audio DSP link state (q8b_adsp_link, ~5.5 KiB), the audio output's
 # and Wi-Fi's.
 FAR_BSS_SOURCES_Q8B: tuple[str, ...] = ("q8b_adsp_probe.cpp", "q8b_audio_kext.cpp",
-                                          "mt7925_radio.cpp", "mt7925_sta.cpp", "mt7925_link.cpp", "mt7925_ba.cpp", "q8b_wifi.cpp", "q8b_wifi_net.cpp",
+                                          "mt7925_radio.cpp", "mt7925_sta.cpp", "mt7925_link.cpp", "mt7925_ba.cpp", "mt7925_diag.cpp", "q8b_wifi.cpp", "q8b_wifi_net.cpp",
                                           "wifi_native_registry.cpp", "q8b_wifi_native.cpp", "q8b_wifi_native_scan.cpp", "q8b_wifi_native_join.cpp")
 
 # name, address, size, kernelcache segment it must lie in, kext whose dead body it may cover (None: unowned)

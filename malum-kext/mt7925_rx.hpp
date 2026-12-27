@@ -21,6 +21,8 @@ struct RxFrame {
     bool has_sn;   /* a QoS data frame: the two below are its own */
     uint16_t sn;
     uint8_t tid;
+    uint16_t fc; /* the 802.11 frame control of a translated frame; 0 if the card did not report it */
+    bool retry;  /* a QoS data frame marked as sent again */
 };
 
 /* False for anything that is not a received frame, or that does not fit its own length. */

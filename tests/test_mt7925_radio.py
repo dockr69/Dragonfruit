@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PARSERS = ["malum-kext/wlan_frames.cpp", "malum-kext/mt7925_rx.cpp"]
 CARD = ["malum-kext/mt7925_core.cpp", "malum-kext/mt7925_dma.cpp", "malum-kext/mt7925_mcu.cpp",
         "malum-kext/mt7925_radio.cpp", *PARSERS]
-LINK = [*CARD, "malum-kext/mt7925_sta.cpp", "malum-kext/mt7925_link.cpp", "malum-kext/mt7925_ba.cpp", "malum-kext/mt7925_control.cpp"]
+LINK = [*CARD, "malum-kext/mt7925_sta.cpp", "malum-kext/mt7925_link.cpp", "malum-kext/mt7925_ba.cpp", "malum-kext/mt7925_diag.cpp", "malum-kext/mt7925_control.cpp"]
 FLAGS = ["-std=c++20", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
          "-fno-sanitize-recover=all"]
 
@@ -96,6 +96,15 @@ class Drivers(unittest.TestCase):
 
     def test_receive_counters(self):
         self.run_scenario(self.link, "counters")
+
+    def test_receive_diagnosis(self):
+        self.run_scenario(self.link, "diag")
+
+    def test_block_ack_request_during_the_join(self):
+        self.run_scenario(self.link, "early_addba")
+
+    def test_ht_station_sends_qos_data(self):
+        self.run_scenario(self.link, "qos_data")
 
     def test_amsdu_is_dropped(self):
         self.run_scenario(self.link, "amsdu")

@@ -95,10 +95,10 @@ struct World {
     }
     /* A QoS data frame of TID 0 as the card translates it: group 4 carries the sequence and QoS control. */
     void qos(const Bytes &e, uint16_t sn, uint64_t pn, uint8_t qos_control = 0, uint8_t payload_format = 0,
-             bool encrypted = true) {
+             bool encrypted = true, bool retry = false) {
         Bytes v = rx_buffer(e, 36, -50, 0x5 | 1u << 3, 2, kWlanPeer, encrypted ? 4 : 0, true, pn);
         v[16] = payload_format; /* the fifth descriptor word */
-        v[32] = 0x88, v[33] = 0x02;
+        v[32] = 0x88, v[33] = retry ? 0x0a : 0x02;
         v[40] = static_cast<uint8_t>(sn << 4), v[41] = static_cast<uint8_t>(sn >> 4);
         v[42] = qos_control;
         CHECK(f.receive(kRxqData, v));
@@ -244,6 +244,67 @@ int main(int argc, char **argv) {
             w.qos(eth(0x0800, kOwn, 5), static_cast<uint16_t>(4 + i), 10u + i);
         poll(l, 1);
         CHECK(l.burst == kRxEntries - 1 && l.ring_full == 1);
+    } else if (s == "diag") {
+        join_net(l);
+        up(l, true);
+        static RxDiag d{};
+        l.diag = &d;
+        const auto air = [&](const Bytes &frame) { CHECK(w.f.receive(kRxqData, rx_buffer(frame, 36, -50))); };
+        air(mgmt(0xd0, {3, 0, 1, 2, 0x10, 0, 0, 0x10, 0})); /* ADDBA request */
+        air(mgmt(0xd0, {5, 5, 0})), air(mgmt(0xd0, {5, 5, 0}));
+        Bytes htc = mgmt(0xd0, {0, 0, 0, 0, 7, 1, 0});
+        htc[1] |= 0x80;
+        air(htc);
+        Bytes hidden = mgmt(0xd0, {1, 2, 3});
+        hidden[1] |= 0x40;
+        air(hidden);
+        air(mgmt(0x84, {0, 0, 0, 0})); /* a block-ack request */
+        air(mgmt(0x80, Bytes(12, 0), kOwn));
+        poll(l, 1);
+        CHECK(d.mgmt[13] == 5 && d.mgmt[8] == 1 && d.bar == 1 && d.hidden == 1 && d.htc == 1);
+        const auto actions = [&](uint8_t category, uint8_t code) {
+            for (const auto &a : d.action)
+                if (a.count && a.category == category && a.code == code) return a.count;
+            return 0u;
+        };
+        CHECK(actions(3, 0) == 1 && actions(5, 5) == 2 && actions(7, 1) == 1 && !d.action_more);
+        CHECK(d.types[1][0] == 7 && d.types[0][0] == 0);
+
+        Bytes broken = rx_buffer(mgmt(0xd0, {3, 0, 1}), 36, -50);
+        broken[15] |= 1; /* FCS error */
+        CHECK(w.f.receive(kRxqData, broken));
+        CHECK(w.f.receive(kRxqData, /* another station's */
+                          rx_buffer(eth(0x0800), 36, -50, 0x5, 2, 5, 4, true, 50)));
+        poll(l, 1);
+        CHECK(d.bad_fcs == 1 && !d.bad_icv && d.bad_fc == 0xd0 && d.station == 1 && l.bad == 1);
+
+        w.qos(eth(0x0800, kOwn, 1), 1, 1);
+        poll(l, 1);
+        w.qos(eth(0x0800, kOwn, 1), 1, 1, 0, 0, true, true); /* sent again: our ACK was lost */
+        w.qos(eth(0x0800, kOwn, 1), 2, 1);                   /* not marked as a repetition */
+        uint8_t all[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+        w.from_ap(eth(0x0800, all), true, 100, 3); /* a group key that is not there */
+        poll(l, 1);
+        CHECK(l.replayed == 2 && d.duplicates == 1 && d.bad_key == 1 && d.bad_sec == 4);
+    } else if (s == "early_addba") {
+        /* an access point may ask right behind its association answer, before the join has settled */
+        join_net(l);
+        up(l, true);
+        const Bytes ask = rx_buffer(mgmt(0xd0, {3, 0, 1, 2, 0x10, 0, 0, 0x10, 0}), 36, -50);
+        l.ht = false, l.state = LinkState::kJoining;
+        receive(l, ask.data(), ask.size());
+        CHECK(l.addba.pending);
+        l.addba.pending = false, l.state = LinkState::kUp;
+        receive(l, ask.data(), ask.size()); /* a legacy station keeps no such request */
+        CHECK(!l.addba.pending);
+    } else if (s == "qos_data") {
+        join_net(l);
+        up(l, false);
+        const Bytes ip = eth(0x0800);
+        CHECK(send(l, ip.data(), ip.size()) == Err::kOk && w.txwi.back()[8] == 0x20); /* legacy: as before */
+        l.ht = true;
+        CHECK(send(l, ip.data(), ip.size()) == Err::kOk && w.txwi.back()[8] == 0x28); /* QoS data */
+        l.ht = false;
     } else if (s == "number_before_address") {
         join_net(l);
         up(l, false);

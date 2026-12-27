@@ -114,6 +114,9 @@ void case_ht() {
     CHECK(logged("ht drops: replayed=1 old=0 unprotected=0 bad=0 no_pn=0 amsdu=0"));
     CHECK(logged("ht loop: rounds="));
     CHECK(!logged("longest_gap_ms=0 ")); /* the clock's jump is in it */
+    CHECK(logged("ht types: event ring") && logged("ht mgmt: assoc=1 probe="));
+    CHECK(logged("ht action: 3/0=2 "));
+    CHECK(logged("ht bad: fcs=0 icv=0 mic=0 cipher=0 key=0"));
     g_clock_skip_us += 10000000;
     usleep(50000);
     CHECK(logged("ht rx:") == 1); /* no traffic, no lines */

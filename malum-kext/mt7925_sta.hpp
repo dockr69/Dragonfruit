@@ -36,8 +36,9 @@ struct Tx {
 };
 /* An 802.11 management frame at the basic rate `rate`. */
 Err send_mgmt(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint8_t rate) noexcept;
-/* An Ethernet frame to the access point; `protect` once the pairwise key is in. kNoBuffer: try again later. */
-Err send_data(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, bool protect) noexcept;
+/* An Ethernet frame to the access point; `protect` once the pairwise key is in, `qos` as an 802.11n station.
+ * kNoBuffer: try again later. */
+Err send_data(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, bool protect, bool qos = false) noexcept;
 /* A "frames are done" notice from the card (packet type 6); false if the buffer is something else. */
 bool tx_done(Tx &tx, const uint8_t *buf, uint32_t len) noexcept;
 /* One tick of time: buffers the card has kept for `limit` ticks are taken back. */

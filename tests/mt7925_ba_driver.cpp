@@ -110,6 +110,17 @@ void frames() {
         const std::vector<uint8_t> part(a.begin(), a.begin() + n);
         CHECK(wlan::parse_mgmt(part.data(), n, own, ap).kind == wlan::Mgmt::kNone);
     }
+    /* management frames may carry an HT control field (the order bit): the body starts four bytes later */
+    std::vector<uint8_t> h = f;
+    h[1] |= 0x80;
+    h.insert(h.end(), {0x11, 0x22, 0x33, 0x44});
+    h.insert(h.end(), body.begin(), body.end());
+    const wlan::MgmtInfo y = wlan::parse_mgmt(h.data(), h.size(), own, ap);
+    CHECK(y.kind == wlan::Mgmt::kAddba && y.dialog == 7 && y.ssn == 0x123);
+    for (size_t n = 0; n < h.size(); ++n) {
+        const std::vector<uint8_t> part(h.begin(), h.begin() + n);
+        CHECK(wlan::parse_mgmt(part.data(), n, own, ap).kind == wlan::Mgmt::kNone);
+    }
     std::vector<uint8_t> d = f;
     d.insert(d.end(), {3, 2, 0x00, 0x50, 39, 0}); /* DELBA, TID 5 */
     const wlan::MgmtInfo x = wlan::parse_mgmt(d.data(), d.size(), own, ap);

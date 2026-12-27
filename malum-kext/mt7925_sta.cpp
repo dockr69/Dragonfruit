@@ -255,12 +255,12 @@ Err send_mgmt(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint8_t rate
     return queue(dev, tx, frame, len, w);
 }
 
-Err send_data(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, bool protect) noexcept {
+Err send_data(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, bool protect, bool qos) noexcept {
     if (len < wlan::kEthHeader || len > wlan::kEthMax) return Err::kTooLong;
     uint32_t w[8];
     txwi_common(w, len, kQueueBestEffort, kWlanPeer);
     if ((uint32_t(frame[12]) << 8 | frame[13]) >= 0x600u) w[1] |= 1u << 20; /* Ethernet II */
-    w[2] = 2u << 4;                                                        /* data */
+    w[2] = 2u << 4 | (qos ? 8u : 0u); /* data, or QoS data of TID 0 (mt7925_mac_write_txwi_8023) */
     if (protect) w[3] |= 1u << 1;
     return queue(dev, tx, frame, len, w);
 }

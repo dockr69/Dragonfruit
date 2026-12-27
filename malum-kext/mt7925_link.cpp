@@ -57,6 +57,7 @@ bool fresh(Link &l, const RxFrame &rx, bool group, bool eapol) noexcept {
     }
     if (rx.sec_mode != kCipherCcmpMcu || rx.key_id > 3 || (group ? !l.group_in[rx.key_id] : !l.pairwise_in)) {
         ++l.bad;
+        if (l.diag) ++l.diag->bad_key, l.diag->bad_sec = rx.sec_mode;
         return false;
     }
     if (!rx.has_pn) {
@@ -65,11 +66,14 @@ bool fresh(Link &l, const RxFrame &rx, bool group, bool eapol) noexcept {
     }
     uint64_t &last = group ? l.group_pn[rx.key_id] : l.pairwise_pn[rx.has_sn ? rx.tid & 7u : 0];
     const uint64_t pn = pn_of(rx.pn);
+    uint16_t *const sn = l.diag && rx.has_sn && !group ? &l.diag->last_sn[rx.tid & 15u] : nullptr;
     if (pn <= last) {
         ++l.replayed;
+        if (sn && rx.retry && *sn == rx.sn + 1u) ++l.diag->duplicates;
         return false;
     }
     last = pn;
+    if (sn) *sn = static_cast<uint16_t>(rx.sn + 1u);
     return true;
 }
 
@@ -122,13 +126,18 @@ void answer_addba(Link &l) noexcept {
 void take(Link &l, const uint8_t *buf, uint32_t len, wlan::MgmtInfo *mgmt) noexcept {
     if (tx_done(l.tx, buf, len)) return;
     RxFrame rx;
-    if (!parse_rx(buf, len, rx) || l.state == LinkState::kDown) return;
+    if (!parse_rx(buf, len, rx)) {
+        if (l.diag) ++l.diag->unparsed;
+        return;
+    }
+    if (l.state == LinkState::kDown) return;
     /* A mismatch only says that the card did not decrypt it: with keys in, it says so of every beacon. */
     const bool management = !rx.header_translated && !(rx.data[0] & 0x0cu);
     if (rx.fcs_error || rx.icv_error || rx.mic_error || (rx.cipher_mismatch && !management)) {
         for (uint32_t i = 0; !l.bad && i < 16; ++i)
             l.first_bad[i / 4] = l.first_bad[i / 4] >> 8 | uint32_t(buf[i]) << 24;
         ++l.bad;
+        if (l.diag) diag_error(*l.diag, rx);
         return;
     }
     if (rx.amsdu) {
@@ -139,8 +148,11 @@ void take(Link &l, const uint8_t *buf, uint32_t len, wlan::MgmtInfo *mgmt) noexc
     }
     if (rx.header_translated) {
         /* assumption: a translated unicast frame carries the access point's station index */
-        if (rx.len < wlan::kEthHeader || rx.len > wlan::kEthMax || (!(rx.data[0] & 1u) && rx.wlan_idx != kWlanPeer))
+        const bool sized = rx.len >= wlan::kEthHeader && rx.len <= wlan::kEthMax;
+        if (!sized || (!(rx.data[0] & 1u) && rx.wlan_idx != kWlanPeer)) {
+            if (l.diag) ++(sized ? l.diag->station : l.diag->length);
             return;
+        }
         l.quiet_ms = 0;
         if (!(rx.data[0] & 1u)) ++(rx.has_sn ? l.numbered : l.unnumbered);
         if (may_reorder(l, rx))
@@ -161,7 +173,9 @@ void take(Link &l, const uint8_t *buf, uint32_t len, wlan::MgmtInfo *mgmt) noexc
         return;
     }
     if (m.kind == wlan::Mgmt::kAddba || m.kind == wlan::Mgmt::kDelba) {
-        if (!l.ht) return;
+        /* the access point may ask right behind its association answer, before the join knows it is 802.11n */
+        const bool joining = m.kind == wlan::Mgmt::kAddba && l.reorder && l.state == LinkState::kJoining;
+        if (!l.ht && !joining) return;
         if (m.kind == wlan::Mgmt::kAddba)
             l.addba = {true, m.dialog, m.tid, m.ssn, m.size}; /* commands wait until the ring is drained */
         else if (m.tid == 0)
@@ -174,6 +188,8 @@ void take(Link &l, const uint8_t *buf, uint32_t len, wlan::MgmtInfo *mgmt) noexc
     }
     if (const uint32_t n = wlan::to_ethernet(rx.data, rx.len, l.bss.bssid, l.dev->work->eth, kEthBytes))
         deliver(l, rx, l.dev->work->eth, n);
+    else if (l.diag && (rx.data[0] & 0x4cu) == 0x08u) /* data with a body */
+        ++l.diag->convert;
 }
 
 bool drain(Link &l, wlan::MgmtInfo *mgmt, bool *roc_granted) noexcept {
@@ -185,6 +201,9 @@ bool drain(Link &l, wlan::MgmtInfo *mgmt, bool *roc_granted) noexcept {
             uint32_t len = 0;
             if (ring_receive(*l.dev, *ring, buf, kRxBufBytes, len, 0) != Err::kOk) break;
             any = true;
+            if (l.diag)
+                diag_buffer(*l.diag, ring == &l.dev->rx_data, buf, len < kRxBufBytes ? len : kRxBufBytes,
+                            l.bss.bssid);
             if (ring == &l.dev->rx_data) {
                 if (i + 1 > l.burst) l.burst = i + 1;
                 if (i + 1 == kRxEntries - 1) ++l.ring_full; /* the card had no buffer left */
@@ -356,7 +375,7 @@ Err send(Link &l, const uint8_t *frame, uint32_t len) noexcept {
     if (len < wlan::kEthHeader) return Err::kTooLong;
     const bool eapol = (uint32_t(frame[12]) << 8 | frame[13]) == wlan::kEtherEapol;
     if (l.state != LinkState::kUp && !(eapol && l.state == LinkState::kAssociated)) return Err::kNotReady;
-    return send_data(*l.dev, l.tx, frame, len, l.pairwise_in);
+    return send_data(*l.dev, l.tx, frame, len, l.pairwise_in, l.ht);
 }
 
 Err install_key(Link &l, bool pairwise, uint8_t index, const uint8_t key[16], const uint8_t rsc[6]) noexcept {

@@ -532,6 +532,27 @@ void deliver_received(Native &n) noexcept {
 
 namespace {
 
+/* What arrived, by kind, and why frames went no further: to tell what the access point sends (RxDiag). */
+void report_kinds(const mt::RxDiag &d) noexcept {
+    const auto &e = d.types[0], &r = d.types[1];
+    klog("[Q8B-WIFI-NATIVE] ht types: event ring frame=%u tx=%u event=%u other=%u, data ring frame=%u tx=%u "
+         "event=%u other=%u\n",
+         e[mt::kDiagFrame], e[mt::kDiagTxNotice], e[mt::kDiagEvent], e[mt::kDiagOtherType], r[mt::kDiagFrame],
+         r[mt::kDiagTxNotice], r[mt::kDiagEvent], r[mt::kDiagOtherType]);
+    klog("[Q8B-WIFI-NATIVE] ht mgmt: assoc=%u probe=%u beacon=%u auth=%u deauth=%u disassoc=%u action=%u, "
+         "protected=%u htc=%u bar=%u control=%u\n",
+         d.mgmt[1], d.mgmt[5], d.mgmt[8], d.mgmt[11], d.mgmt[12], d.mgmt[10], d.mgmt[13], d.hidden, d.htc,
+         d.bar, d.control);
+    const auto *a = d.action;
+    klog("[Q8B-WIFI-NATIVE] ht action: %u/%u=%u %u/%u=%u %u/%u=%u %u/%u=%u more=%u\n", a[0].category,
+         a[0].code, a[0].count, a[1].category, a[1].code, a[1].count, a[2].category, a[2].code, a[2].count,
+         a[3].category, a[3].code, a[3].count, d.action_more);
+    klog("[Q8B-WIFI-NATIVE] ht bad: fcs=%u icv=%u mic=%u cipher=%u key=%u last_fc=0x%04x last_sec=%u, "
+         "unparsed=%u length=%u station=%u convert=%u, repeated=%u\n",
+         d.bad_fcs, d.bad_icv, d.bad_mic, d.bad_cipher, d.bad_key, d.bad_fc, d.bad_sec, d.unparsed, d.length,
+         d.station, d.convert, d.duplicates);
+}
+
 /* With malum_q8b_wifi_ht=1, every 10 s with traffic: what reception did with 802.11n. Counts since the driver
  * started, except the loop's, which are those of the period. */
 void report_reception(Native &n) noexcept {
@@ -549,6 +570,7 @@ void report_reception(Native &n) noexcept {
         klog("[Q8B-WIFI-NATIVE] ht loop: rounds=%u longest_gap_ms=%u most_per_round=%u ring_full=%u "
              "scans=%u\n",
              n.rounds, n.longest_gap_ms, l.burst, l.ring_full, n.scans);
+        if (l.diag) report_kinds(*l.diag);
     }
     restart_stats(n);
 }

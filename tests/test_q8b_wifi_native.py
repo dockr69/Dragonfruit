@@ -17,6 +17,7 @@ WORKER_SOURCES = ("q8b_wifi_native.cpp", "q8b_wifi_native_scan.cpp", "q8b_wifi_n
                   "wifi_native_wpa2.cpp", "wifi_native_sae.cpp", "wifi_native_scan_events.cpp",
                   "wifi_native_wcl_scan.cpp", "wifi_native_wcl_join.cpp", "mt7925_core.cpp", "mt7925_dma.cpp",
                   "mt7925_mcu.cpp", "mt7925_radio.cpp", "mt7925_sta.cpp", "mt7925_link.cpp", "mt7925_rx.cpp", "mt7925_ba.cpp",
+                  "mt7925_diag.cpp",
                   "wlan_frames.cpp")
 # Added to the Q8B build for the registration path; already part of the Pi 5 build (unchanged there).
 SHARED_SOURCES = ("wifi_native_registry.cpp", "wifi_native_wcl_scan.cpp", "wifi_native_wcl_join.cpp",

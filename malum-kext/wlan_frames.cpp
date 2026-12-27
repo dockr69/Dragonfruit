@@ -257,8 +257,11 @@ MgmtInfo parse_mgmt(const uint8_t *frame, uint32_t len, const uint8_t own[6], co
     static constexpr uint8_t kAll[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
     const bool to_us = same(frame + 4, own), to_all = same(frame + 4, kAll);
     if (!same(frame + 10, bssid) || !(to_us || to_all)) return m;
-    const uint8_t *body = frame + kMacHeader;
-    const uint32_t n = len - kMacHeader;
+    /* the order bit of a management frame: an HT control field sits between the header and the body */
+    const uint32_t head = kMacHeader + (!(frame[0] & 0x0c) && (frame[1] & 0x80) ? 4u : 0u);
+    if (len < head + 2) return m;
+    const uint8_t *body = frame + head;
+    const uint32_t n = len - head;
     if (frame[0] == 0xd0 && to_us && n >= 3 && body[0] == kCategoryBlockAck) {
         if (body[1] == 0 && n >= 9) {
             const uint32_t params = le16(body + 3);
