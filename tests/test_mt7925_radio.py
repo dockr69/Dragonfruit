@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PARSERS = ["malum-kext/wlan_frames.cpp", "malum-kext/mt7925_rx.cpp"]
 CARD = ["malum-kext/mt7925_core.cpp", "malum-kext/mt7925_dma.cpp", "malum-kext/mt7925_mcu.cpp",
         "malum-kext/mt7925_radio.cpp", *PARSERS]
-LINK = [*CARD, "malum-kext/mt7925_sta.cpp", "malum-kext/mt7925_link.cpp", "malum-kext/mt7925_control.cpp"]
+LINK = [*CARD, "malum-kext/mt7925_sta.cpp", "malum-kext/mt7925_link.cpp", "malum-kext/mt7925_ba.cpp", "malum-kext/mt7925_control.cpp"]
 FLAGS = ["-std=c++20", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
          "-fno-sanitize-recover=all"]
 
@@ -30,6 +30,8 @@ class Drivers(unittest.TestCase):
         build(cls.parsers, "tests/wlan_driver.cpp", PARSERS)
         cls.link = str(Path(cls.tmp.name) / "link")
         build(cls.link, "tests/mt7925_link_driver.cpp", LINK)
+        cls.ba = str(Path(cls.tmp.name) / "ba")
+        build(cls.ba, "tests/mt7925_ba_driver.cpp", ["malum-kext/mt7925_ba.cpp", "malum-kext/wlan_frames.cpp"])
 
     @classmethod
     def tearDownClass(cls):
@@ -39,6 +41,10 @@ class Drivers(unittest.TestCase):
         r = subprocess.run([exe, name], capture_output=True, text=True, timeout=300)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(r.stdout.endswith("OK\n"), r.stdout)
+
+    def test_receive_reorder_and_block_ack_frames(self):
+        r = subprocess.run([self.ba], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_beacons_and_security_types(self):
         self.run_scenario(self.parsers, "beacons")

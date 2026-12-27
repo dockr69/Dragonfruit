@@ -1,0 +1,129 @@
+#pragma once
+/* The 802.11n cases of tests/q8b_wifi_native_driver.cpp (malum_q8b_wifi_ht=1), included after the connection
+ * cases, whose helpers they use. */
+
+/* HT capabilities: 20 and 40 MHz, 1 and 2 streams, A-MPDU parameters 0x17; and the WMM information element. */
+Bytes ht_elements() {
+    Bytes caps = {0xef, 0x11, 0x17, 0xff, 0xff};
+    caps.resize(26, 0);
+    Bytes v = kPsk, e = element(45, caps);
+    v.insert(v.end(), e.begin(), e.end());
+    e = element(221, {0x00, 0x50, 0xf2, 2, 1, 1, 0x80, 0});
+    v.insert(v.end(), e.begin(), e.end());
+    return v;
+}
+
+const uint8_t *element_of(const Bytes &assoc, uint8_t id, const Bytes &start = {}) {
+    for (size_t at = 24 + 4; at + 2 <= assoc.size(); at += 2u + assoc[at + 1])
+        if (assoc[at] == id && at + 2 + start.size() <= assoc.size() &&
+            std::equal(start.begin(), start.end(), assoc.begin() + at + 2))
+            return &assoc[at];
+    return nullptr;
+}
+
+/* The payload of the element `tag` of a station record; null without one. */
+const uint8_t *tlv_of(const Bytes &record, unsigned tag, size_t head = 8) {
+    for (size_t at = head; at + 4 <= record.size();) {
+        const unsigned t = record[at] | record[at + 1] << 8, n = record[at + 2] | record[at + 3] << 8;
+        if (n < 4) break;
+        if (t == tag) return &record[at + 4];
+        at += n;
+    }
+    return nullptr;
+}
+
+StationEndpoint *join_on_the_air(bool ht_arg, bool ht_ap) {
+    g_ht_arg = ht_arg ? 1 : -1;
+    g_ap.ht = ht_ap;
+    card::g_air.push_back({beacon(1, "test", 36, true, ht_ap ? ht_elements() : kPsk), 36, -48});
+    StationEndpoint *station = started();
+    connected(*station);
+    return station;
+}
+
+std::vector<unsigned> numbers() {
+    std::lock_guard<std::mutex> guard(g_packets_mutex);
+    std::vector<unsigned> v;
+    for (const auto &f : g_delivered)
+        v.push_back(f[14]);
+    return v;
+}
+
+void case_ht() {
+    StationEndpoint *station = join_on_the_air(true, true);
+    CHECK(station->cached_rate_mbps == 144);
+    on_worker([] {
+        const Bytes &assoc = g_ap.assocs.back();
+        const uint8_t *ht = element_of(assoc, 45), *wmm = element_of(assoc, 221, {0x00, 0x50, 0xf2, 2});
+        CHECK(ht && ht[1] == 26 && wmm && wmm[1] == 7);
+        CHECK(!(ht[2] & 0x02) && ht[5] == 0xff && ht[6] == 0xff && !ht[7]); /* 20 MHz, two streams */
+        const Bytes &sta = card::g_stations.back(); /* the last before the keys is the associated one */
+        const Bytes *joined = nullptr;
+        for (const Bytes &r : card::g_stations)
+            if (tlv_of(r, 9)) joined = &r;
+        CHECK(joined && !sta.empty());
+        CHECK(tlv_of(*joined, 0)[5] == 1);                                     /* a QoS station */
+        CHECK(tlv_of(*joined, 9)[0] == 0xef && tlv_of(*joined, 9)[1] == 0x11); /* its capabilities */
+        CHECK(tlv_of(*joined, 0x15)[2] == (8 | 16) && tlv_of(*joined, 0x15)[3] == 0x17);
+        CHECK(tlv_of(*joined, 1)[2] == 0xff && tlv_of(*joined, 1)[3] == 0xff);
+        const Bytes &bss = card::g_bsses.back();
+        CHECK(tlv_of(bss, 15, 4)[0] == 1); /* QoS */
+        g_ap.addba(0, 100);
+    });
+    CHECK(wait_for([] {
+        std::atomic<size_t> n{0};
+        on_worker([&] { n = g_ap.actions.size(); });
+        return n == 1;
+    }));
+    on_worker([] {
+        const Bytes &a = g_ap.actions[0];
+        CHECK(a.size() == 33 && a[24] == 3 && a[25] == 1 && a[26] == 9 && !a[27] && !a[28]);
+        CHECK((a[29] | a[30] << 8) == (2 | 16 << 6)); /* immediate, TID 0, 16 buffers, no A-MSDU */
+        const uint8_t *ba = tlv_of(card::g_stations.back(), 6);
+        CHECK(ba && ba[0] == 0 && ba[1] == 2 && ba[2] == 0 && ba[3] == 1); /* recipient of TID 0, on */
+        CHECK((ba[4] | ba[5] << 8) == 100 && (ba[6] | ba[7] << 8) == 16);
+        g_ap.addba(5, 0); /* another TID stays unaggregated */
+        g_ap.qos(100, 0x0800, Bytes(30, 1));
+        g_ap.qos(102, 0x0800, Bytes(30, 3));
+        g_ap.qos(103, 0x0800, Bytes(30, 4));
+    });
+    CHECK(wait_for([] { return delivered() == 1; }));
+    usleep(20000);
+    CHECK(delivered() == 1); /* 101 is missing */
+    on_worker([] {
+        CHECK(g_ap.actions.size() == 2 && (g_ap.actions[1][27] | g_ap.actions[1][28] << 8) == 37);
+        g_ap.qos(101, 0x0800, Bytes(30, 2)); /* sent again, with an older packet number than 102 and 103 */
+    });
+    CHECK(wait_for([] { return delivered() == 4; }));
+    CHECK(numbers() == std::vector<unsigned>({1, 2, 3, 4}));
+    on_worker([] {
+        g_ap.qos(101, 0x0800, Bytes(30, 9)); /* a repetition */
+        g_ap.qos(105, 0x0800, Bytes(30, 6)); /* 104 never comes */
+    });
+    usleep(20000);
+    CHECK(delivered() == 4);
+    CHECK(wait_for([] { return delivered() == 5; })); /* the hole is given up in time */
+    CHECK(numbers().back() == 6);
+}
+
+/* Without malum_q8b_wifi_ht the station is the legacy one, whatever the access point offers. */
+void case_ht_off() {
+    StationEndpoint *station = join_on_the_air(false, true);
+    CHECK(station->cached_rate_mbps == 54);
+    on_worker([] {
+        CHECK(!element_of(g_ap.assocs.back(), 45) && !element_of(g_ap.assocs.back(), 221));
+        for (const Bytes &r : card::g_stations)
+            CHECK(!tlv_of(r, 9));
+        g_ap.addba(0, 0);
+        g_ap.qos(2, 0x0800, Bytes(30, 1));
+    });
+    CHECK(wait_for([] { return delivered() == 1; })); /* nothing is held back */
+    on_worker([] { CHECK(g_ap.actions.empty()); });
+}
+
+/* An access point without 802.11n gets the legacy association. */
+void case_ht_old_ap() {
+    StationEndpoint *station = join_on_the_air(true, false);
+    CHECK(station->cached_rate_mbps == 54);
+    on_worker([] { CHECK(!element_of(g_ap.assocs.back(), 45)); });
+}

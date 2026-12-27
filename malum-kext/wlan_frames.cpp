@@ -5,6 +5,7 @@ namespace malum::wlan {
 
 namespace {
 
+constexpr uint8_t kIeHtCapability = 45, kCategoryBlockAck = 3;
 constexpr uint8_t kIeSsid = 0, kIeDsParams = 3, kIeRsn = 48, kIeHtOperation = 61, kIeVendor = 221,
                   kIeExtension = 255, kExtHeOperation = 36;
 constexpr uint16_t kCapPrivacy = 1u << 4;
@@ -131,6 +132,9 @@ bool parse_beacon(const uint8_t *frame, uint32_t len, Bss &bss) noexcept {
         if (id == kIeRsn && !bss.rsn.present && !parse_rsn(body, bytes, bss.rsn)) bad_rsn = true;
         if (id == kIeVendor && bytes >= 4 && body[0] == 0x00 && body[1] == 0x50 && body[2] == 0xf2 && body[3] == 1)
             wpa1 = true;
+        if (id == kIeVendor && bytes >= 5 && body[0] == 0x00 && body[1] == 0x50 && body[2] == 0xf2 &&
+            body[3] == 2 && (body[4] == 0 || body[4] == 1)) /* WMM information or parameters */
+            bss.wmm = true;
         /* HE operation: id, parameters(3), color(1), MCS(2), then VHT info(3), co-hosted(1), 6 GHz info, by flags */
         if (id == kIeExtension && bytes >= 7 && body[0] == kExtHeOperation && !bss.channel) {
             const uint32_t params = uint32_t(body[1]) | uint32_t(body[2]) << 8 | uint32_t(body[3]) << 16;
@@ -138,6 +142,12 @@ bool parse_beacon(const uint8_t *frame, uint32_t len, Bss &bss) noexcept {
             if ((params & (1u << 17)) && bytes > skip) bss.channel = body[skip];
         }
         at += 2 + bytes;
+    }
+    if ((e = find_element(ies, size, kIeHtCapability, n)) && n >= 26) {
+        bss.ht = true;
+        bss.ht_capability = static_cast<uint16_t>(le16(e));
+        bss.ht_ampdu = e[2];
+        bss.ht_mcs[0] = e[3], bss.ht_mcs[1] = e[4];
     }
     bss.security = bad_rsn && !bss.rsn.present ? Security::kOther : classify(bss, wpa1);
     if (bad_rsn) bss.rsn = {};
@@ -189,8 +199,8 @@ uint32_t build_auth(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6]) 
     return at + 6;
 }
 
-uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &b) noexcept {
-    /* no HT, VHT or HE elements: a legacy station, so no aggregation and no block-ack sessions to keep */
+uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &b, bool ht) noexcept {
+    /* without `ht` a legacy station: no aggregation and no block-ack sessions to keep. No VHT or HE yet. */
     static constexpr uint8_t k2g[] = {0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24};
     static constexpr uint8_t k2gMore[] = {0x30, 0x48, 0x60, 0x6c};
     static constexpr uint8_t k5g[] = {0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c};
@@ -209,7 +219,30 @@ uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &b) noexcept 
         at += sizeof(k2gMore);
     }
     build_rsn(out + at);
-    return at + kRsnElement;
+    at += kRsnElement;
+    if (!ht) return at;
+    /* HT capabilities: 20 MHz, short guard interval, no power saving of streams, A-MSDU up to 3839 bytes;
+     * A-MPDU up to 32 KiB with 2 us between frames; MCS 0 to 15. */
+    out[at++] = kIeHtCapability, out[at++] = 26;
+    for (int i = 0; i < 26; ++i)
+        out[at + i] = 0;
+    put16(out + at, 0x002c);
+    out[at + 2] = 0x12;
+    out[at + 3] = out[at + 4] = 0xff;
+    at += 26;
+    static constexpr uint8_t kWmmInfo[] = {221, 7, 0x00, 0x50, 0xf2, 2, 0, 1, 0};
+    copy(out + at, kWmmInfo, sizeof(kWmmInfo));
+    return at + sizeof(kWmmInfo);
+}
+
+uint32_t build_addba_response(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6], uint8_t dialog,
+                              uint8_t tid, uint16_t status, uint16_t buffers) noexcept {
+    uint32_t at = header(out, 0xd0, own, bssid);
+    out[at++] = kCategoryBlockAck, out[at++] = 1, out[at++] = dialog;
+    put16(out + at, status);
+    put16(out + at + 2, 2u | (tid & 0xfu) << 2 | (buffers & 0x3ffu) << 6); /* immediate block ack */
+    put16(out + at + 4, 0);                                                /* no timeout */
+    return at + 6;
 }
 
 uint32_t build_deauth(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6], uint16_t reason) noexcept {
@@ -226,7 +259,19 @@ MgmtInfo parse_mgmt(const uint8_t *frame, uint32_t len, const uint8_t own[6], co
     if (!same(frame + 10, bssid) || !(to_us || to_all)) return m;
     const uint8_t *body = frame + kMacHeader;
     const uint32_t n = len - kMacHeader;
-    if (frame[0] == 0xb0 && to_us && n >= 6) {
+    if (frame[0] == 0xd0 && to_us && n >= 3 && body[0] == kCategoryBlockAck) {
+        if (body[1] == 0 && n >= 9) {
+            const uint32_t params = le16(body + 3);
+            m.kind = Mgmt::kAddba;
+            m.dialog = body[2];
+            m.tid = static_cast<uint8_t>((params >> 2) & 0xfu);
+            m.size = static_cast<uint16_t>(params >> 6);
+            m.ssn = static_cast<uint16_t>(le16(body + 7) >> 4);
+        } else if (body[1] == 2 && n >= 6) {
+            m.kind = Mgmt::kDelba;
+            m.tid = static_cast<uint8_t>(le16(body + 2) >> 12);
+        }
+    } else if (frame[0] == 0xb0 && to_us && n >= 6) {
         m.kind = Mgmt::kAuth;
         m.algorithm = static_cast<uint16_t>(le16(body));
         m.sequence = static_cast<uint16_t>(le16(body + 2));
@@ -235,6 +280,8 @@ MgmtInfo parse_mgmt(const uint8_t *frame, uint32_t len, const uint8_t own[6], co
         m.kind = Mgmt::kAssoc;
         m.status = static_cast<uint16_t>(le16(body + 2));
         m.aid = static_cast<uint16_t>(le16(body + 4) & 0x3fffu);
+        uint32_t bytes = 0;
+        m.ht = find_element(body + 6, n - 6, kIeHtCapability, bytes) && bytes >= 26;
     } else if (frame[0] == 0xc0 || frame[0] == 0xa0) {
         m.kind = frame[0] == 0xc0 ? Mgmt::kDeauth : Mgmt::kDisassoc;
         m.reason = static_cast<uint16_t>(le16(body));

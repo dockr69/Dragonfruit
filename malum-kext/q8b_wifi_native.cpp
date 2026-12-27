@@ -128,6 +128,9 @@ void worker(void *context) noexcept {
         n.link.dev = &n.dev;
         n.link.bands = 1u << wlan::kBand2g | (n.cap.has_5ghz ? 1u << wlan::kBand5g : 0u);
         wire_link(n);
+        int ht = 0; /* malum_q8b_wifi_ht=1: 802.11n with block acks from the access point */
+        if (kpi_PE_parse_boot_argn("malum_q8b_wifi_ht", &ht, sizeof(ht)) && ht == 1)
+            n.link.reorder = kheap::array<mt7925::Reorder>(1); /* no memory: legacy */
         fill_channels(station->channels, n.cap.has_5ghz);
         /* The station is still owned exclusively here: set the radio "on" before registering, so the menu
          * never sees a window in which the interface exists but reports the radio off. */

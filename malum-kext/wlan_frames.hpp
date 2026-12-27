@@ -41,6 +41,10 @@ struct Bss {
     Rsn rsn;
     uint8_t rsn_element[kRsnMax]; /* as sent: the handshake compares it (a longer one is not kept) */
     uint8_t rsn_len;
+    /* 802.11n, from the HT capabilities and WMM elements */
+    bool ht, wmm;
+    uint16_t ht_capability;
+    uint8_t ht_ampdu, ht_mcs[2]; /* A-MPDU parameters; the streams 1 and 2 it receives */
 };
 /* A beacon or probe response, from the frame control field on. */
 bool parse_beacon(const uint8_t *frame, uint32_t len, Bss &bss) noexcept;
@@ -55,13 +59,19 @@ bool joinable(const Bss &bss) noexcept;
 /* Management frames of the join, from the frame control on; `out` needs kMgmtMax bytes; returns the length. */
 inline constexpr uint32_t kMgmtMax = 160;
 uint32_t build_auth(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6]) noexcept;
-uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &bss) noexcept;
+uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &bss, bool ht = false) noexcept;
+/* The answer to a block-ack request: `status` 0 accepts `buffers` frames of `tid`, without A-MSDU. */
+uint32_t build_addba_response(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6], uint8_t dialog,
+                              uint8_t tid, uint16_t status, uint16_t buffers) noexcept;
 uint32_t build_deauth(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6], uint16_t reason) noexcept;
 
-enum class Mgmt : uint8_t { kNone, kAuth, kAssoc, kDeauth, kDisassoc };
+enum class Mgmt : uint8_t { kNone, kAuth, kAssoc, kDeauth, kDisassoc, kAddba, kDelba };
 struct MgmtInfo {
     Mgmt kind;
     uint16_t status, aid, reason, algorithm, sequence;
+    bool ht;             /* an association answer with HT capabilities */
+    uint8_t dialog, tid; /* block ack */
+    uint16_t ssn, size;
 };
 /* What a frame from our access point to us (or to all) says; kNone for everything else. */
 MgmtInfo parse_mgmt(const uint8_t *frame, uint32_t len, const uint8_t own[6], const uint8_t bssid[6]) noexcept;

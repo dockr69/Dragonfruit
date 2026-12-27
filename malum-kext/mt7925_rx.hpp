@@ -17,6 +17,9 @@ struct RxFrame {
     bool icv_error, mic_error, cipher_mismatch, fcs_error;
     bool has_pn;
     uint8_t pn[6]; /* packet number, most significant first */
+    bool has_sn;   /* a QoS data frame: the two below are its own */
+    uint16_t sn;
+    uint8_t tid;
 };
 
 /* False for anything that is not a received frame, or that does not fit its own length. */

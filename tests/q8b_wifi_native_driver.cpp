@@ -56,6 +56,7 @@ namespace host {
 
 /* Stub-controlled state, set by each scenario before start_if_requested(). */
 int g_boot_arg = -1;       /* value of malum_q8b_wifi; -1: the argument is absent */
+int g_ht_arg = -1;         /* value of malum_q8b_wifi_ht */
 bool g_on_board = true;    /* the DeviceTree names an SC8280XP */
 const char *g_serial = ""; /* the NVMe "Serial Number" */
 bool g_lock_alloc_fail = false;
@@ -152,10 +153,11 @@ extern "C" void kpi_IOLockFree(malum::IOLock *lock) {
 }
 
 extern "C" int kpi_PE_parse_boot_argn(const char *name, void *out, int max_len) {
-    if (std::strcmp(name, "malum_q8b_wifi") != 0 || host::g_boot_arg < 0 ||
-        max_len < static_cast<int>(sizeof(int)))
-        return 0;
-    std::memcpy(out, &host::g_boot_arg, sizeof(host::g_boot_arg));
+    const int *value = !std::strcmp(name, "malum_q8b_wifi")      ? &host::g_boot_arg
+                       : !std::strcmp(name, "malum_q8b_wifi_ht") ? &host::g_ht_arg
+                                                                 : nullptr;
+    if (!value || *value < 0 || max_len < static_cast<int>(sizeof(int))) return 0;
+    std::memcpy(out, value, sizeof(*value));
     return 1;
 }
 
@@ -685,6 +687,7 @@ void case_join() {
 }
 
 #include "q8b_wifi_native_join_cases.hpp"
+#include "q8b_wifi_native_ht_cases.hpp"
 
 /* airportd takes a driver it saw appear for unavailable until the event says otherwise, and it listens long after
  * the registration: macOS's power-on and its first scan are answered with the event again. */
@@ -869,6 +872,12 @@ int main(int argc, char **argv) {
         host::case_abort_join();
     } else if (!std::strcmp(name, "announce")) {
         host::case_announce();
+    } else if (!std::strcmp(name, "ht")) {
+        host::case_ht();
+    } else if (!std::strcmp(name, "ht_off")) {
+        host::case_ht_off();
+    } else if (!std::strcmp(name, "ht_old_ap")) {
+        host::case_ht_old_ap();
     } else if (!std::strcmp(name, "join")) {
         host::case_join();
     } else if (!std::strcmp(name, "keys")) {

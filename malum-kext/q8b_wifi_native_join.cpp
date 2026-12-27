@@ -26,7 +26,8 @@ using malum::wifi_native::ScanBss;
 
 constexpr uint64_t kHandshakeUs = 8000000u, kReportUs = 5000000u;
 constexpr uint16_t kReasonUnspecified = 1, kReasonHandshakeTimeout = 15; /* IEEE 802.11 reason codes */
-constexpr uint32_t kRateMbps = 54; /* a legacy station (wlan_frames.cpp build_assoc) */
+/* the most the association allows: legacy, or two streams of 802.11n in 20 MHz */
+constexpr uint32_t kLegacyMbps = 54, kHtMbps = 144;
 constexpr unsigned kTxPerPass = 32;
 
 /* ---- what macOS is told ---- */
@@ -243,7 +244,7 @@ void remember_access_point(Native &n, const uint8_t (&rsn)[wlan::kRsnElement]) n
     station.active_rsn_len = sizeof(rsn);
     station.cached_rssi = rssi;
     station.cached_noise = 0;
-    station.cached_rate_mbps = kRateMbps;
+    station.cached_rate_mbps = n.link.ht ? kHtMbps : kLegacyMbps;
     station.associated = true;
     kpi_IOLockUnlock(station.lock);
 }
@@ -534,7 +535,7 @@ void service_report(Native &n) noexcept {
     const int16_t rssi = n.station.cached_rssi;
     kpi_IOLockUnlock(n.station.lock);
     uint8_t message[kLinkQualityBytes];
-    write_link_quality(message, change, rssi, 0, kRateMbps);
+    write_link_quality(message, change, rssi, 0, n.link.ht ? kHtMbps : kLegacyMbps);
     post(n, kMessageLinkQuality, message, sizeof(message));
 }
 

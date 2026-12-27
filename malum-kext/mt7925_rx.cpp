@@ -31,8 +31,8 @@ bool parse_rx(const uint8_t *buf, uint32_t size, RxFrame &out) noexcept {
         return from;
     };
     const uint32_t groups = d1 >> 16; /* bit n: group n+1 */
-    uint32_t g1 = 0, g3 = 0;
-    if (groups & (1u << 3)) take(kGroup);
+    uint32_t g1 = 0, g3 = 0, g4 = 0;
+    if (groups & (1u << 3)) g4 = take(kGroup);
     if (groups & (1u << 0)) g1 = take(kGroup);
     if (groups & (1u << 1)) take(kGroup);
     if (groups & (1u << 2)) {
@@ -42,6 +42,14 @@ bool parse_rx(const uint8_t *buf, uint32_t size, RxFrame &out) noexcept {
     at += 2u * ((d2 >> 13) & 7u); /* padding in front of the frame */
     if (at >= len) return false;
 
+    if (g4) { /* the 802.11 header's frame control, then in the third word sequence and QoS control */
+        const uint32_t fc = le32(buf + g4) & 0xffffu, v = le32(buf + g4 + 8);
+        if ((fc & 0x008cu) == 0x0088u) {
+            out.has_sn = true;
+            out.sn = static_cast<uint16_t>((v & 0xffffu) >> 4);
+            out.tid = static_cast<uint8_t>((v >> 16) & 0xfu);
+        }
+    }
     out.data = buf + at;
     out.len = len - at;
     out.header_translated = d2 & (1u << 7);

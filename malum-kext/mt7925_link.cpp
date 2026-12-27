@@ -5,7 +5,7 @@ namespace malum::mt7925 {
 
 namespace {
 
-constexpr uint16_t kReasonLeaving = 3;
+constexpr uint16_t kReasonLeaving = 3, kStatusDeclined = 37;
 
 static_assert(kEthBytes == wlan::kEthMax);
 
@@ -37,6 +37,9 @@ void forget(Link &l) noexcept {
 }
 
 void down(Link &l, LinkFail why) noexcept {
+    l.ht = false;
+    l.addba.pending = false;
+    if (l.reorder) reorder_stop(*l.reorder, nullptr, nullptr);
     if (l.state == LinkState::kDown) return;
     l.state = LinkState::kDown;
     l.fail = why;
@@ -60,7 +63,7 @@ bool fresh(Link &l, const RxFrame &rx, bool group, bool eapol) noexcept {
         ++l.no_pn;
         return !kRequirePn;
     }
-    uint64_t &last = group ? l.group_pn[rx.key_id] : l.pairwise_pn;
+    uint64_t &last = group ? l.group_pn[rx.key_id] : l.pairwise_pn[rx.has_sn ? rx.tid & 7u : 0];
     const uint64_t pn = pn_of(rx.pn);
     if (pn <= last) {
         ++l.replayed;
@@ -82,6 +85,27 @@ void deliver(Link &l, const RxFrame &rx, const uint8_t *eth, uint32_t len) noexc
     }
 }
 
+void reordered(void *context, const RxFrame &rx) noexcept {
+    deliver(*static_cast<Link *>(context), rx, rx.data, rx.len);
+}
+
+/* The access point wants to aggregate: TID 0 is accepted, others are declined and arrive one by one. */
+void answer_addba(Link &l) noexcept {
+    l.addba.pending = false;
+    const bool take_it = l.addba.tid == 0;
+    const uint16_t window =
+        static_cast<uint16_t>(l.addba.size && l.addba.size < kBaWindow ? l.addba.size : kBaWindow);
+    if (take_it) {
+        reorder_stop(*l.reorder, reordered, &l);
+        if (sta_rx_ba(*l.dev, 0, l.addba.ssn, window) != Err::kOk) return; /* unanswered: asked again */
+        reorder_start(*l.reorder, l.addba.ssn);
+    }
+    uint8_t frame[wlan::kMgmtMax];
+    const uint32_t n = wlan::build_addba_response(frame, l.own, l.bss.bssid, l.addba.dialog, l.addba.tid,
+                                                  take_it ? 0 : kStatusDeclined, take_it ? window : 0);
+    (void)send_mgmt(*l.dev, l.tx, frame, n, l.bss.band == wlan::kBand2g ? kRateCck1 : kRateOfdm6);
+}
+
 /* One received 802.11 or translated frame. `mgmt` receives what the join waits for. */
 void take(Link &l, const uint8_t *buf, uint32_t len, wlan::MgmtInfo *mgmt) noexcept {
     if (tx_done(l.tx, buf, len)) return;
@@ -100,7 +124,10 @@ void take(Link &l, const uint8_t *buf, uint32_t len, wlan::MgmtInfo *mgmt) noexc
         if (rx.len < wlan::kEthHeader || rx.len > wlan::kEthMax || (!(rx.data[0] & 1u) && rx.wlan_idx != kWlanPeer))
             return;
         l.quiet_ms = 0;
-        deliver(l, rx, rx.data, rx.len);
+        if (l.ht && l.reorder->active && !(rx.data[0] & 1u) && rx.has_sn && rx.tid == 0)
+            reorder_push(*l.reorder, rx.sn, rx, reordered, &l);
+        else
+            deliver(l, rx, rx.data, rx.len);
         return;
     }
     if (rx.len >= wlan::kMacHeader && same(rx.data + 10, l.bss.bssid, 6)) {
@@ -112,6 +139,14 @@ void take(Link &l, const uint8_t *buf, uint32_t len, wlan::MgmtInfo *mgmt) noexc
     if (m.kind == wlan::Mgmt::kDeauth || m.kind == wlan::Mgmt::kDisassoc) {
         l.reason = m.reason;
         down(l, LinkFail::kDeauthenticated);
+        return;
+    }
+    if (m.kind == wlan::Mgmt::kAddba || m.kind == wlan::Mgmt::kDelba) {
+        if (!l.ht) return;
+        if (m.kind == wlan::Mgmt::kAddba)
+            l.addba = {true, m.dialog, m.tid, m.ssn, m.size}; /* commands wait until the ring is drained */
+        else if (m.tid == 0)
+            reorder_stop(*l.reorder, reordered, &l);
         return;
     }
     if (m.kind != wlan::Mgmt::kNone) {
@@ -183,11 +218,14 @@ LinkFail associate(Link &l) noexcept {
     if (!exchange(l, frame, n, wlan::Mgmt::kAuth, got)) return LinkFail::kNoAuth;
     l.status = got.status;
     if (got.status || got.algorithm != 0 || got.sequence != 2) return LinkFail::kAuthRefused;
-    n = wlan::build_assoc(frame, l.own, l.bss);
+    const bool offer = l.reorder && l.bss.ht && l.bss.wmm;
+    n = wlan::build_assoc(frame, l.own, l.bss, offer);
     if (!exchange(l, frame, n, wlan::Mgmt::kAssoc, got)) return LinkFail::kNoAssoc;
     l.status = got.status;
     if (got.status || !got.aid || got.aid > 2007) return LinkFail::kAssocRefused;
-    if (sta_update(dev, l.bss, true, got.aid) != Err::kOk || bss_update(dev, l.bss, l.own, true) != Err::kOk)
+    l.ht = offer && got.ht;
+    if (sta_update(dev, l.bss, true, got.aid, l.ht) != Err::kOk ||
+        bss_update(dev, l.bss, l.own, true, l.ht) != Err::kOk)
         return LinkFail::kCard;
     return LinkFail::kNone;
 }
@@ -242,7 +280,8 @@ void join_bss(Link &l, const wlan::Bss &bss) noexcept {
     l.bss = bss;
     l.state = LinkState::kJoining;
     l.quiet_ms = 0;
-    l.pairwise_pn = 0;
+    for (uint64_t &pn : l.pairwise_pn)
+        pn = 0;
     const LinkFail why = associate(l);
     (void)roc_abort(*l.dev);
     if (why != LinkFail::kNone) {
@@ -259,6 +298,10 @@ void receive(Link &l, const uint8_t *buf, uint32_t len) noexcept {
 
 bool poll(Link &l, uint32_t elapsed_ms) noexcept {
     const bool any = drain(l, nullptr, nullptr);
+    if (l.ht && l.state != LinkState::kDown) {
+        if (l.addba.pending) answer_addba(l);
+        reorder_age(*l.reorder, elapsed_ms, reordered, &l);
+    }
     for (uint32_t i = 0; i < elapsed_ms && i < kTxLimitMs; ++i)
         tx_age(l.tx, kTxLimitMs);
     if (l.state == LinkState::kAssociated || l.state == LinkState::kUp) {
@@ -286,7 +329,8 @@ Err install_key(Link &l, bool pairwise, uint8_t index, const uint8_t key[16], co
     copy(have, key, 16);
     in = true;
     if (pairwise)
-        l.pairwise_pn = 0;
+        for (uint64_t &pn : l.pairwise_pn)
+            pn = 0;
     else
         l.group_pn[index] = 0;
     if (!pairwise && rsc) /* the access point's next group number; least significant byte first on the air */

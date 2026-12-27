@@ -14,9 +14,12 @@ inline constexpr uint8_t kCipherCcmpMcu = 4;
 Err set_fixed_rates(const Io &io) noexcept; /* the two basic rates management frames go out with */
 
 /* The BSS record: the network's address, channel and security; `connected` once associated. */
-Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connected) noexcept;
+Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connected,
+               bool ht = false) noexcept;
 /* The record for the access point: before authentication, and again once associated. */
-Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid) noexcept;
+Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bool ht = false) noexcept;
+/* The card acknowledges the access point's aggregates of `tid`, up to `window` frames from `ssn`. */
+Err sta_rx_ba(Dev &dev, uint8_t tid, uint16_t ssn, uint16_t window) noexcept;
 Err sta_remove(Dev &dev) noexcept;
 /* A CCMP key: the pairwise one for the access point, or the group key `index` 1..3. */
 Err set_key(Dev &dev, const uint8_t bssid[6], bool pairwise, uint8_t index, const uint8_t key[16],

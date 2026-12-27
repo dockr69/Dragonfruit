@@ -29,6 +29,7 @@ std::atomic<bool> g_hold_scan{false}; /* the card never says a scan is done */
 std::atomic<int> g_scans{0}, g_cancels{0}, g_master_offs{0};
 std::atomic<bool> g_master{false};
 std::vector<Bytes> g_interfaces; /* every DEV_INFO the card got */
+std::vector<Bytes> g_stations, g_bsses; /* every STA_REC and BSS_INFO */
 
 /* Real waiting, so that a scan the card never ends is still running when the test acts on it. */
 void wait_us(void *, uint32_t us) {
@@ -51,6 +52,8 @@ struct AccessPoint {
     uint8_t gtk_index = 1, channel = 36;
     uint16_t auth_status = 0;
     bool silent_auth = false, silent_m2 = false;
+    bool ht = false; /* answers the association with an HT element */
+    std::vector<Bytes> actions, assocs;
     std::atomic<int> auths{0}, m2{0}, m4{0}, g2{0}, deauths{0};
     uint64_t replay = 0, pn = 0;
     std::vector<Bytes> data; /* what reached it besides EAPOL */
@@ -85,6 +88,24 @@ struct AccessPoint {
         Bytes v = rx_buffer(f, channel, -50, 0x5, 2, kWlanPeer, m4 ? 4 : 0, true, ++pn);
         if (m4 && group) v[6] |= static_cast<uint8_t>(gtk_index << 5);
         send(v);
+    }
+
+    /* a QoS data frame as the card hands it over: translated, with the frame control and sequence group */
+    void qos(uint16_t sn, uint16_t type, const Bytes &body) {
+        Bytes f(station, station + 6);
+        f.insert(f.end(), kBssid, kBssid + 6);
+        f.push_back(static_cast<uint8_t>(type >> 8));
+        f.push_back(static_cast<uint8_t>(type));
+        f.insert(f.end(), body.begin(), body.end());
+        Bytes v = rx_buffer(f, channel, -50, 0x5 | 1u << 3, 2, kWlanPeer, 4, true, 1000 + sn);
+        v[32] = 0x88, v[33] = 0x02; /* group 4 is first: frame control, ..., sequence and QoS control */
+        v[40] = static_cast<uint8_t>(sn << 4), v[41] = static_cast<uint8_t>(sn >> 4);
+        send(v);
+    }
+    void addba(uint8_t tid, uint16_t ssn) {
+        const uint16_t params = static_cast<uint16_t>(1 | 2 | tid << 2 | 64 << 6);
+        management(0xd0, {3, 0, 9, static_cast<uint8_t>(params), static_cast<uint8_t>(params >> 8), 0, 0,
+                          static_cast<uint8_t>(ssn << 4), static_cast<uint8_t>(ssn >> 4)});
     }
 
     void key_message(uint16_t info, const Bytes &key_data, bool mic, bool nonce) {
@@ -154,9 +175,19 @@ struct AccessPoint {
             }
             if (f[0] == 0x00) {
                 m4 = 0;
-                management(0x10, {0x11, 0, 0, 0, 3, 0xc0});
+                assocs.push_back(f);
+                Bytes answer = {0x11, 0, 0, 0, 3, 0xc0};
+                if (ht) {
+                    Bytes e = element(45, Bytes(26, 0));
+                    answer.insert(answer.end(), e.begin(), e.end());
+                }
+                management(0x10, answer);
                 message1();
             }
+            return;
+        }
+        if (f.size() >= 24 && f[0] == 0xd0 && f[1] == 0) {
+            actions.push_back(f);
             return;
         }
         CHECK(f.size() >= 14);
@@ -205,6 +236,8 @@ void command(const Bytes &m) {
     const Bytes p(m.begin() + kUniHeader, m.end());
     g_fake.event(m[39], {static_cast<uint8_t>(cid), 0, 0, 0, 0, 0, 0, 0});
     if (cid == kUniDevInfo) g_interfaces.push_back(p);
+    if (cid == kUniStaRec) g_stations.push_back(p);
+    if (cid == kUniBssInfo) g_bsses.push_back(p);
     if (cid == kUniRoc && p[4] == 0) { /* the channel is granted */
         Bytes e(kEventHeader + 28, 0);
         e[kEventEid] = kEventRoc;

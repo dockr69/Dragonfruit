@@ -3,6 +3,7 @@
  * take its keys, and notice the loss of the access point. The 4-way handshake itself runs in a root helper
  * (tools/malum-wifid.cpp): the password and the parsing of EAPOL stay out of the kernel. Not yet seen on this
  * board. Host-tested against a fake card and access point (tests/mt7925_link_driver.cpp). */
+#include "mt7925_ba.hpp"
 #include "mt7925_sta.hpp"
 
 namespace malum::mt7925 {
@@ -49,13 +50,21 @@ struct Link {
     /* receive protection */
     bool pairwise_in, group_in[4];
     uint8_t pairwise_key[16], group_key[4][16];
-    uint64_t pairwise_pn, group_pn[4];
+    uint64_t pairwise_pn[8], group_pn[4]; /* pairwise: per TID, the access point counts them apart */
     /* what was dropped */
     uint32_t replayed, no_pn, bad, unprotected;
     uint32_t first_bad[4]; /* the first bad frame's descriptor: flags, no address */
     uint32_t delivered, beacon_loss; /* beacon_loss: the firmware said so */
     uint32_t heard;                  /* beacons of the joined access point */
     int8_t signal;                   /* of its latest management frame, dBm; 0: none yet */
+    /* 802.11n: offered only if the caller gives a reorder buffer */
+    Reorder *reorder;
+    bool ht; /* negotiated with this access point */
+    struct {
+        bool pending;
+        uint8_t dialog, tid;
+        uint16_t ssn, size;
+    } addba; /* answered by the next poll() */
 };
 
 /* Scans and joins; returns with the link associated (state kAssociated) or down with `fail` set. */

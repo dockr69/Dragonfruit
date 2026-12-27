@@ -109,7 +109,7 @@ Err set_fixed_rates(const Io &io) noexcept {
     return Err::kOk;
 }
 
-Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connected) noexcept {
+Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connected, bool ht) noexcept {
     const bool g = bss.band == wlan::kBand2g;
     Record r = bss_record(dev);
     if (uint8_t *p = r.add(0, 28)) { /* basic: must be first */
@@ -120,7 +120,8 @@ Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connec
         put16(p + 16, kWlanSelf);
         put16(p + 18, bss.interval ? bss.interval : 100);
         p[20] = 1;                   /* DTIM period */
-        p[21] = g ? 2 | 4 : 1;       /* B and G, or A */
+        /* B and G, or A, and their 802.11n forms */
+        p[21] = static_cast<uint8_t>(g ? 2 | 4 | (ht ? 8 : 0) : 1 | (ht ? 16 : 0));
         put16(p + 22, kWlanPeer);
         put16(p + 24, g ? 1 : 3);    /* basic PHY: ERP or OFDM */
     }
@@ -130,7 +131,7 @@ Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connec
         p[8] = g;
         p[9] = p[10] = g ? kRateCck1 : kRateOfdm6;
     }
-    (void)r.add(15, 4); /* no QoS */
+    if (uint8_t *p = r.add(15, 4)) p[0] = ht; /* QoS */
     if (uint8_t *p = r.add(26, 16)) {
         p[0] = 0xff, p[1] = 32; /* not a multi-link device */
         copy(p + 2, own, 6);
@@ -145,21 +146,28 @@ Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connec
     return r.send(dev, kUniBssInfo);
 }
 
-Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid) noexcept {
+Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bool ht) noexcept {
     const bool g = bss.band == wlan::kBand2g;
     Record r = sta_record(dev, kWlanPeer, 0);
     if (uint8_t *p = r.add(0, 16)) {
         put32(p, kInfraStation);
         p[4] = 2; /* port secure, as Linux says it for every enabled station */
+        p[5] = ht; /* QoS */
         put16(p + 6, aid);
         copy(p + 8, bss.bssid, 6);
         put16(p + 14, associated ? 1u : 3u); /* version, and new before association */
     }
     if (uint8_t *p = r.add(0x15, 8)) {
         put16(p, g ? 0xfu : (1u << 6 | 1u << 8 | 1u << 10));
-        p[2] = g ? 1 | 2 : 8; /* HR-DSSS and ERP, or OFDM */
+        p[2] = static_cast<uint8_t>((g ? 1 | 2 : 8) | (ht ? 16 : 0)); /* HR-DSSS and ERP, or OFDM; HT */
+        if (ht) p[3] = bss.ht_ampdu & 0x1fu, p[6] = bss.ht_ampdu & 3u;
     }
-    if (uint8_t *p = r.add(1, 12)) put16(p, g ? 0x3fcfu : 0x3fc0u); /* legacy rates */
+    if (uint8_t *p = r.add(1, 12)) {
+        put16(p, g ? 0x3fcfu : 0x3fc0u); /* legacy rates */
+        if (ht) p[2] = bss.ht_mcs[0], p[3] = bss.ht_mcs[1];
+    }
+    if (ht)
+        if (uint8_t *p = r.add(9, 4)) put16(p, bss.ht_capability);
     if (uint8_t *p = r.add(7, 12)) p[0] = associated ? 2 : 0;
     if (associated)
         if (uint8_t *p = r.add(0x20, 24)) { /* one link */
@@ -170,6 +178,18 @@ Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid) no
             put16(p + 16, kWlanPeer);
         }
     if (uint8_t *p = r.add(0x2b, 4)) p[1] = 1; /* to the DS; the card translates headers */
+    return r.send(dev, kUniStaRec);
+}
+
+Err sta_rx_ba(Dev &dev, uint8_t tid, uint16_t ssn, uint16_t window) noexcept {
+    Record r = sta_record(dev, kWlanPeer, 0);
+    if (uint8_t *p = r.add(6, 12)) {
+        p[0] = tid;
+        p[1] = 2; /* recipient */
+        p[3] = static_cast<uint8_t>(1u << tid);
+        put16(p + 4, ssn);
+        put16(p + 6, window);
+    }
     return r.send(dev, kUniStaRec);
 }
 
