@@ -1,4 +1,4 @@
-"""The Q8B video block probe (malum-kext/q8b_video_*)."""
+"""The Q8B video block probe and the HFI Gen1 start-up messages (malum-kext/q8b_video_*)."""
 import shutil
 import subprocess
 import tempfile
@@ -26,12 +26,15 @@ class TestQ8BVideo(unittest.TestCase):
     def test_power_sequence(self) -> None:
         self.run_driver("q8b_video_driver", 6)
 
+    def test_hfi_messages(self) -> None:
+        self.run_driver("q8b_video_hfi_driver", 5)
+
     def test_freestanding(self) -> None:
-        """The kext build is freestanding: the header must compile without the hosted library."""
+        """The kext build is freestanding: both headers must compile without the hosted library."""
         cxx = shutil.which("clang++")
         if not cxx:
             self.skipTest("no clang++")
-        for header in ("q8b_video_state.hpp",):
+        for header in ("q8b_video_state.hpp", "q8b_video_hfi.hpp"):
             subprocess.run([cxx, "-std=c++20", "-ffreestanding", "-fno-exceptions", "-fno-rtti", "-Wall", "-Wextra",
                             "-Werror", "-fsyntax-only", "-I", KEXT, "-x", "c++", "-"],
                            input=f'#include "{header}"\n', text=True, check=True)
