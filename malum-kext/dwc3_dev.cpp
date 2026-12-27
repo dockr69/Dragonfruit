@@ -19,11 +19,11 @@ namespace {
 
 using usbdev_q8b::UsbHw;
 
-constexpr uint32_t GCTL = 0xc110u, GUSB2PHYCFG = 0xc200u, GUSB3PIPECTL = 0xc2c0u, GRXTHRCFG = 0xc10cu, GHWPARAMS0 = 0xc140u, GHWPARAMS1 = 0xc144u, GHWPARAMS3 = 0xc14cu,
-                   GHWPARAMS6 = 0xc158u, GTXFIFOSIZ0 = 0xc300u,
-                   GHWPARAMS7 = 0xc15cu, GEVNTADRLO = 0xc400u, GEVNTADRHI = 0xc404u, GEVNTSIZ = 0xc408u,
-                   GEVNTCOUNT = 0xc40cu, DCFG = 0xc700u, DCTL = 0xc704u, DEVTEN = 0xc708u, DSTS = 0xc70cu,
-                   DALEPENA = 0xc720u;
+constexpr uint32_t GCTL = 0xc110u, GUSB2PHYCFG = 0xc200u, GUSB3PIPECTL = 0xc2c0u, GRXTHRCFG = 0xc10cu,
+                   GHWPARAMS0 = 0xc140u, GHWPARAMS1 = 0xc144u, GHWPARAMS3 = 0xc14cu, GHWPARAMS6 = 0xc158u,
+                   GTXFIFOSIZ0 = 0xc300u, GHWPARAMS7 = 0xc15cu, GEVNTADRLO = 0xc400u, GEVNTADRHI = 0xc404u,
+                   GEVNTSIZ = 0xc408u, GEVNTCOUNT = 0xc40cu, DCFG = 0xc700u, DCTL = 0xc704u, DEVTEN = 0xc708u,
+                   DSTS = 0xc70cu, DALEPENA = 0xc720u;
 constexpr uint32_t kTxFifoDepthMask = 0x7fffu; /* DWC_usb31: bit 15 is TXFRAMNUM, kept */
 constexpr uint32_t kGctlPrtcapMask = 3u << 12, kGctlPrtcapDevice = 2u << 12;
 constexpr uint32_t kDctlRunStop = 1u << 31, kDctlCsftrst = 1u << 30;
@@ -300,7 +300,8 @@ FifoRam fifo_ram() noexcept {
 }
 
 void set_fifo(uint32_t n, uint32_t start, uint32_t depth) noexcept {
-    const uint32_t old = rd(GTXFIFOSIZ0 + 4u * n), want = start << 16 | (old & 0xffffu & ~kTxFifoDepthMask) | depth;
+    const uint32_t old = rd(GTXFIFOSIZ0 + 4u * n),
+                   want = start << 16 | (old & 0xffffu & ~kTxFifoDepthMask) | depth;
     if (old != want) wr(GTXFIFOSIZ0 + 4u * n, want);
 }
 
@@ -308,7 +309,8 @@ void set_fifo(uint32_t n, uint32_t start, uint32_t depth) noexcept {
 void lay_out_fifos() noexcept {
     const FifoRam ram = fifo_ram();
     FifoPlan plan;
-    if (!plan_tx_fifos(ram.base, ram.words, ram.width, ram.count, plan)) return; /* the log shows what is left */
+    if (!plan_tx_fifos(ram.base, ram.words, ram.width, ram.count, plan))
+        return; /* the log shows what is left */
     for (uint32_t phys = 3u; phys < 32u; phys += 2u)
         if (g_ep[phys].busy) return;
     for (uint32_t n = 1u; n < ram.count; ++n)

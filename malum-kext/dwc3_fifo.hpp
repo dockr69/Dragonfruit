@@ -28,7 +28,8 @@ struct FifoPlan {
 
 /* base: the first word behind FIFO 0; ram: the words of the RAM. False, out untouched: more FIFOs than known, or no
  * room for at least two packets of bulk IN beside a small FIFO for every other endpoint. */
-inline bool plan_tx_fifos(uint32_t base, uint32_t ram, uint32_t width, uint32_t count, FifoPlan &out) noexcept {
+inline bool plan_tx_fifos(uint32_t base, uint32_t ram, uint32_t width, uint32_t count,
+                          FifoPlan &out) noexcept {
     if (width == 0u || count < 2u || count > kTxFifos) return false;
     const uint32_t small = tx_fifo_words(kSmallTxBytes, 1u, width), one = tx_fifo_words(1024u, 1u, width);
     const uint32_t floors = base + (count - 1u) * small;

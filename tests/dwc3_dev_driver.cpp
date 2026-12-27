@@ -766,7 +766,8 @@ bool single_request_trace_unchanged() {
 constexpr uint32_t GHWPARAMS0 = 0xc140, GHWPARAMS1 = 0xc144, GHWPARAMS3 = 0xc14c, GHWPARAMS6 = 0xc158,
                    GHWPARAMS7 = 0xc15c, GTXFIFOSIZ = 0xc300;
 /* The depths the Q8B's firmware leaves: 16 FIFOs that fill all 3462 words of 8 bytes. */
-constexpr uint32_t kFactory[16] = {67, 781, 131, 781, 131, 261, 131, 131, 131, 131, 131, 131, 131, 131, 131, 131};
+constexpr uint32_t kFactory[16] = {67,  781, 131, 781, 131, 261, 131, 131,
+                                   131, 131, 131, 131, 131, 131, 131, 131};
 
 void board_fifos(uint32_t ram = 3462u, uint32_t base = 0u) {
     g_core[GHWPARAMS0] = 64u << 8;
@@ -779,8 +780,12 @@ void board_fifos(uint32_t ram = 3462u, uint32_t base = 0u) {
         at += kFactory[n];
     }
 }
-uint32_t fifo_depth(uint32_t n) { return g_core[GTXFIFOSIZ + 4u * n] & 0x7fffu; }
-uint32_t fifo_start(uint32_t n) { return g_core[GTXFIFOSIZ + 4u * n] >> 16; }
+uint32_t fifo_depth(uint32_t n) {
+    return g_core[GTXFIFOSIZ + 4u * n] & 0x7fffu;
+}
+uint32_t fifo_start(uint32_t n) {
+    return g_core[GTXFIFOSIZ + 4u * n] >> 16;
+}
 /* Every FIFO inside the RAM, none over another. */
 bool fifos_valid(uint32_t ram = 3462u) {
     for (uint32_t n = 0; n < 16u; ++n) {

@@ -132,7 +132,7 @@ void run_if_requested() noexcept {
     const State first = probe(m, kAdsp).state;
     if ((smp2p_on == 1 || link_on == 1) && (first == State::kNoEntry || first == State::kNotReady)) open_smp2p();
     Dsp last[2] = {{State::kNoTable, 0xffffffffu, false}, {State::kNoTable, 0xffffffffu, false}};
-    int early = 0;  // nothing starts the CDSP: waiting for it costs the whole 10 s
+    int early = 0; // nothing starts the CDSP: waiting for it costs the whole 10 s
     (void)kpi_PE_parse_boot_argn("malum_adsp_early", &early, sizeof(early));
     for (uint32_t i = 0; i <= kPolls; ++i) {
         for (uint32_t k = 0; k < 2; ++k) {

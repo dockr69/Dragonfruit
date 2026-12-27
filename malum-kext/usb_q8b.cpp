@@ -60,8 +60,8 @@ void usb3_probe_run(uint32_t level, uint64_t core_base) noexcept;
  * in the kernel's message buffer. */
 uint8_t g_fifo_opens = 0u;
 void log_bulk_fifo(const dwc3::BulkInFifo &f) noexcept {
-    klog("[Q8B-USB] bulk IN FIFO %u: %u words, %u of 16 packets of 1 KiB (RAM %u words)\n", f.num, f.depth, f.packets,
-         f.ram);
+    klog("[Q8B-USB] bulk IN FIFO %u: %u words, %u of 16 packets of 1 KiB (RAM %u words)\n", f.num, f.depth,
+         f.packets, f.ram);
 }
 void log_stats_extra() noexcept {
     const dwc3::RingCounts c = dwc3::dev_take_in_ring_counts();

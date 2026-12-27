@@ -79,8 +79,8 @@ inline uint32_t apple_ntb_datagrams(const uint8_t *p, uint32_t len) noexcept {
                static_cast<uint32_t>(p[at + 3u]) << 24;
     };
     uint32_t at = le32(12u), n = 0u;
-    while (at >= 16u && at <= len && len - at >= kEntry && p[at] == 'n' && p[at + 1u] == 'c' && p[at + 2u] == 'x' &&
-           (p[at + 3u] == 't' || p[at + 3u] == 'r')) {
+    while (at >= 16u && at <= len && len - at >= kEntry && p[at] == 'n' && p[at + 1u] == 'c' &&
+           p[at + 2u] == 'x' && (p[at + 3u] == 't' || p[at + 3u] == 'r')) {
         ++n;
         const uint32_t next = le32(at + 4u);
         if (next < kEntry || next > len - at) break;

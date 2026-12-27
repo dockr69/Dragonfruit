@@ -235,8 +235,9 @@ void reads_the_crash_reason() {
 
 /* malum_adsp_probe's wait: for both DSPs, or with adsp_only for the ADSP alone (nothing starts the CDSP). */
 static void the_wait_ends() {
-    const State states[] = {State::kNoTable, State::kNoPartition, State::kCorrupt,  State::kNoItem, State::kBadItem,
-                            State::kNoEntry, State::kNotReady,    State::kReady,    State::kFatal};
+    const State states[] = {State::kNoTable,  State::kNoPartition, State::kCorrupt,
+                            State::kNoItem,   State::kBadItem,     State::kNoEntry,
+                            State::kNotReady, State::kReady,       State::kFatal};
     for (const State a : states)
         for (const State c : states) {
             const bool a_done = a == State::kReady || a == State::kFatal;
@@ -257,7 +258,8 @@ int main(int argc, char **argv) {
     else if (s == "describes_the_smp2p_item") describes_the_smp2p_item();
     else if (s == "an_item_without_entries_is_not_off") an_item_without_entries_is_not_off();
     else if (s == "reads_the_crash_reason") reads_the_crash_reason();
-    else if (s == "the_wait_ends") the_wait_ends();
+    else if (s == "the_wait_ends")
+        the_wait_ends();
     else return 2;
     if (g_fail) return 1;
     std::printf("%s PASS\n", s.c_str());
