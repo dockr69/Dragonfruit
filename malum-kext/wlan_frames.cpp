@@ -7,7 +7,8 @@ namespace {
 
 constexpr uint8_t kIeHtCapability = 45, kIeRsnxe = 244, kCategoryBlockAck = 3, kCategorySaQuery = 8;
 constexpr uint8_t kIeSsid = 0, kIeDsParams = 3, kIeRsn = 48, kIeHtOperation = 61, kIeVendor = 221,
-                  kIeVhtCapability = 191, kIeVhtOperation = 192, kIeExtension = 255, kExtHeCapability = 35, kExtHeOperation = 36;
+                  kIeVhtCapability = 191, kIeVhtOperation = 192, kIeExtension = 255, kExtHeCapability = 35,
+                  kExtHeOperation = 36;
 /* HE PHY capabilities, first byte: 40 and 80 MHz, and 160 MHz, above 2.4 GHz */
 constexpr uint8_t kHe80 = 1u << 2, kHe160 = 1u << 3;
 constexpr uint16_t kHt40 = 1u << 1, kHtShortGuard40 = 1u << 6, kHtLdpc = 1u << 0;
@@ -212,7 +213,8 @@ bool parse_beacon(const uint8_t *frame, uint32_t len, Bss &bss) noexcept {
         const uint32_t id = ies[at], bytes = ies[at + 1];
         if (bytes > size - at - 2) break;
         const uint8_t *body = ies + at + 2;
-        if (id == kIeRsn && !seen_rsn) { /* only the first: what is judged has to be what the handshake compares */
+        if (id == kIeRsn &&
+            !seen_rsn) { /* only the first: what is judged has to be what the handshake compares */
             seen_rsn = true;
             bad_rsn = !parse_rsn(body, bytes, bss.rsn);
             if (bytes + 2 <= kRsnMax) {

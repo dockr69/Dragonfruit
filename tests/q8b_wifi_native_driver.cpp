@@ -210,6 +210,23 @@ extern "C" void kpi_IOSleep(unsigned int milliseconds) {
     usleep(milliseconds * 1000u);
 }
 
+extern "C" int kpi_IOLockSleepDeadline(malum::IOLock *lock, void *, uint64_t, uint32_t) {
+    kpi_IOLockUnlock(lock);
+    kpi_IOSleep(1);
+    kpi_IOLockLock(lock);
+    return 0;
+}
+
+extern "C" void kpi_nanoseconds_to_absolutetime(uint64_t nanoseconds, uint64_t *result) {
+    *result = nanoseconds;
+}
+extern "C" void *kpi_current_thread(void) {
+    return nullptr;
+}
+extern "C" int kpi_thread_policy_set(void *, uint32_t, const uint32_t *, uint32_t) {
+    return 0;
+}
+
 extern "C" void kpi_IODelay(unsigned) {}
 
 std::atomic<uint64_t> g_clock_skip_us{0};

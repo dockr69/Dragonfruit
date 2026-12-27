@@ -45,6 +45,9 @@ class Mt7925Dma(unittest.TestCase):
     def test_patch_semaphore_over_the_rings(self):
         self.run_scenario("semaphore")
 
+    def test_frame_copies_and_full_ring(self):
+        self.run_scenario("frames")
+
     def test_silent_mcu_times_out(self):
         self.run_scenario("mcu_silent")
 

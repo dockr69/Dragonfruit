@@ -42,7 +42,8 @@ struct Bss {
     uint16_t capability, interval;
     Security security;
     Rsn rsn;
-    uint8_t rsn_element[kRsnMax]; /* as sent: the handshake compares it (a longer one is not kept, nor joined) */
+    uint8_t
+        rsn_element[kRsnMax]; /* as sent: the handshake compares it (a longer one is not kept, nor joined) */
     uint8_t rsnxe_len;            /* the RSN extension element, whole, for the same reason */
     uint8_t rsnxe[kRsnxeMax];
     bool sae_h2e; /* it takes SAE with a hash-to-element password (802.11 9.4.2.241, bit 5) */

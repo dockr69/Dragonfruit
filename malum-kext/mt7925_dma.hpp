@@ -12,9 +12,13 @@ struct Pool {
     uint64_t pa;
     uint32_t size;
 };
+/* Frames into and out of the pool at `at` (a multiple of 8), eight bytes at a time; up to 7 more are touched. */
+void pool_write(const Pool &pool, uint32_t at, const uint8_t *from, uint32_t len) noexcept;
+void pool_read(const Pool &pool, uint32_t at, uint8_t *to, uint32_t len) noexcept;
 
 /* Layout of the pool: descriptors in the first pages, then one buffer per descriptor. */
-inline constexpr uint32_t kTxEntries = 16, kRxEntries = 32; /* smaller than Linux's rings; the size is a register */
+inline constexpr uint32_t kWmEntries = 4, kFwdlEntries = 16,
+                          kRxEntries = 32; /* smaller than Linux's rings; the size is a register */
 inline constexpr uint32_t kDescBytes = 16, kRingSpacing = 0x400;
 inline constexpr uint32_t kWmBufBytes = 0x800, kFwdlBufBytes = 0x1000, kRxBufBytes = 0x800;
 inline constexpr uint32_t kWmBufs = 0x4000, kFwdlBufs = 0x10000, kRxMcuBufs = 0x20000, kRxDataBufs = 0x30000;
@@ -27,9 +31,13 @@ inline constexpr uint32_t kRxLargeEntries = 128, kTxFramesMax = 128;
 inline constexpr uint32_t kTxBufsLarge = 0x40000, kRxDataLarge = 0x80000;
 /* How much of the DMA memory to use, from its first two words; `wanted`: the caller has use for more. */
 uint32_t pool_bytes(uint64_t magic, uint64_t size, bool wanted) noexcept;
-/* The data ring holds only descriptors of frames; the frames wait in the download ring's buffers, which are idle
- * once the firmware runs, until the card says it is done with them. */
-inline constexpr uint32_t kTxdBufs = 0xc000, kTxdBufBytes = 0x100, kTxFrames = 32, kTxFrameBytes = 0x800;
+/* The data ring holds only descriptors of frames; the frames wait up to the event ring's buffers, across the
+ * download ring's, which are idle once the firmware runs, until the card says it is done with them. */
+inline constexpr uint32_t kTxdBufs = 0x6000, kTxdBufBytes = 0x100, kTxdEntries = 64;
+inline constexpr uint32_t kTxBufs = 0xa000, kTxFrameBytes = 0x600, kTxFrames = 58;
+static_assert(kWmBufs + kWmEntries * kWmBufBytes <= kTxdBufs &&
+              kTxdBufs + kTxdEntries * kTxdBufBytes <= kTxBufs &&
+              kTxBufs + kTxFrames * kTxFrameBytes <= kRxMcuBufs);
 
 /* WFDMA0 and friends, as BAR0 offsets */
 inline constexpr uint32_t kWfsysReset = 0x7c000140u, kWfsysResetB = 1u << 0, kWfsysInitDone = 1u << 4;
@@ -81,11 +89,16 @@ Err dma_start(Dev &dev) noexcept;
 /* Disables both directions and waits for the engine to go idle. */
 Err dma_stop(const Io &io) noexcept;
 
+/* Queues head and body as one buffer without waiting; kNoBuffer while ring_ready() is false. */
+bool ring_ready(const Dev &dev, const Ring &ring) noexcept;
+Err ring_post(Dev &dev, Ring &ring, const void *head, uint32_t head_len, const void *body,
+              uint32_t len) noexcept;
+
 /* One buffer of `head` (may be 0 long) followed by `len` bytes of `body` on the ring, then waits until the card has
  * taken it. */
 Err ring_send(Dev &dev, Ring &ring, const void *head, uint32_t head_len, const void *body, uint32_t len) noexcept;
 
-/* The next received buffer of the MCU ring into `out` (cap rounded down to words), `len` its length. */
+/* The next received buffer of the MCU ring into `out` (at most `cap` bytes), `len` its length. */
 Err ring_receive(Dev &dev, Ring &ring, uint8_t *out, uint32_t cap, uint32_t &len, uint32_t timeout_us) noexcept;
 
 } // namespace malum::mt7925

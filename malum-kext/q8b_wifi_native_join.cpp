@@ -401,7 +401,8 @@ void join(Native &n, const Join &j) noexcept {
     n.deadline_us = now_usec() + kHandshakeUs;
     klog("[Q8B-WIFI-NATIVE] associated (bssid=%04x wpa3=%u), waiting for the handshake\n",
          mac_tag(n.found.bssid), static_cast<unsigned>(n.link.proof));
-    klog("[Q8B-WIFI-NATIVE] link: band=%s GHz channel=%u ap_ht=%u ap_wmm=%u ht=%u edca=%u ps_off=%u vht=%u he=%u "
+    klog("[Q8B-WIFI-NATIVE] link: band=%s GHz channel=%u ap_ht=%u ap_wmm=%u ht=%u edca=%u ps_off=%u vht=%u "
+         "he=%u "
          "width=%u centre=%u\n",
          n.found.band == wlan::kBand2g ? "2.4" : "5", n.found.channel, n.found.ht, n.found.wmm, n.link.ht,
          n.link.edca_sent, n.link.ps_off, n.link.ht && n.link.bss.vht, n.link.ht && n.link.bss.he,

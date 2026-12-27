@@ -62,17 +62,12 @@ Err queue(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint32_t txwi[8]
     uint32_t token = 0;
     while (token < dev.tx_frames && (tx.busy[token / 32] & (1u << token % 32)))
         ++token;
-    if (token == dev.tx_frames) {
+    if (token == dev.tx_frames || !ring_ready(dev, dev.data_tx)) {
         ++tx.full;
         return Err::kNoBuffer;
     }
     const uint32_t at = dev.tx_bufs + token * kTxFrameBytes;
-    for (uint32_t i = 0; i < len; i += 4) {
-        uint32_t word = 0;
-        for (uint32_t k = 0; k < 4 && i + k < len; ++k)
-            word |= uint32_t(frame[i + k]) << (8 * k);
-        dev.pool.va[(at + i) / 4] = word;
-    }
+    pool_write(dev.pool, at, frame, len);
     uint8_t desc[kTxwi + kTxp] = {};
     for (int i = 0; i < 8; ++i)
         put32(desc + 4 * i, txwi[i]);
@@ -82,7 +77,7 @@ Err queue(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint32_t txwi[8]
     tx.busy[token / 32] |= 1u << token % 32;
     tx.age[token] = 0;
     if (++tx.in_card > tx.most_busy) tx.most_busy = tx.in_card;
-    const Err e = ring_send(dev, dev.data_tx, desc, sizeof(desc), nullptr, 0);
+    const Err e = ring_post(dev, dev.data_tx, desc, sizeof(desc), nullptr, 0);
     if (e == Err::kOk) ++tx.sent;
     return e;
 }
@@ -148,7 +143,8 @@ Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connec
     }
     if (uint8_t *p = r.add(23, 12)) p[0] = 1, put16(p + 4, 9); /* slot time */
     if (ht && bss.he) {
-        if (uint8_t *p = r.add(5, 12)) { /* UNI_BSS_INFO_HE_BASIC, Linux's defaults where the network says nothing */
+        if (uint8_t *p =
+                r.add(5, 12)) { /* UNI_BSS_INFO_HE_BASIC, Linux's defaults where the network says nothing */
             put16(p, bss.he_rts_threshold ? bss.he_rts_threshold : 1023u);
             p[2] = bss.he_packet_extension ? bss.he_packet_extension : 4;
             put16(p + 4, 0xfffa), put16(p + 6, 0xfffa), put16(p + 8, 0xffff); /* ours: 80, 160, 80+80 MHz */
@@ -183,8 +179,8 @@ Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bo
     }
     if (uint8_t *p = r.add(0x15, 8)) {
         put16(p, g ? 0xfu : 0x15u); /* basic rates as places in the band's table: 6, 12 and 24 Mbit/s */
-        p[2] = static_cast<uint8_t>((g ? 1 | 2 : 8) | (ht ? 16 : 0) |
-                                    (vht ? 32 : 0) | (he ? 64 : 0)); /* HR-DSSS and ERP, or OFDM; HT; VHT; HE */
+        p[2] = static_cast<uint8_t>((g ? 1 | 2 : 8) | (ht ? 16 : 0) | (vht ? 32 : 0) |
+                                    (he ? 64 : 0)); /* HR-DSSS and ERP, or OFDM; HT; VHT; HE */
         if (ht) {
             /* the longest A-MPDU it takes, 2^(13 + n) - 1 bytes, and the spacing of the frames in it */
             const uint32_t longest = vht ? (bss.vht_capability >> 23) & 7u : 0u, by_ht = bss.ht_ampdu & 3u;
@@ -214,7 +210,8 @@ Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bo
     }
     if (uint8_t *p = r.add(7, 12)) {
         p[0] = associated ? 2 : 0;
-        if (vht || he) p[8] = static_cast<uint8_t>(static_cast<uint32_t>(bss.width) | 2u << 4); /* width, streams */
+        if (vht || he)
+            p[8] = static_cast<uint8_t>(static_cast<uint32_t>(bss.width) | 2u << 4); /* width, streams */
     }
     if (associated)
         if (uint8_t *p = r.add(0x20, 24)) { /* one link */

@@ -243,7 +243,8 @@ void join_frames() {
     CHECK(he && len == 21 && he[0] == 1 && !he[4] && he[6] == 0x04 && !(he[12] & 0x80) && he[17] == 0xfa);
     b.width = wlan::Width::k160;
     n = wlan::build_assoc(f, own, b, true, true, wlan::Proof::kSaeH2e);
-    CHECK((he = wlan::find_extension(f + 28, n - 28, 35, len)) && len == 25 && he[6] == 0x0c && he[23] == 0xfa);
+    CHECK((he = wlan::find_extension(f + 28, n - 28, 35, len)) && len == 25 && he[6] == 0x0c &&
+          he[23] == 0xfa);
     CHECK(n <= wlan::kMgmtMax);
     wlan::narrow(b);
     n = wlan::build_assoc(f, own, b, true);
@@ -331,8 +332,10 @@ int main(int argc, char **argv) {
     if (s == "beacons") beacons();
     else if (s == "widths")
         widths();
-    else if (s == "he") he();
-    else if (s == "two_rsn") two_rsn();
+    else if (s == "he")
+        he();
+    else if (s == "two_rsn")
+        two_rsn();
     else if (s == "table") table();
     else if (s == "join") join_frames();
     else if (s == "ethernet") ethernet();

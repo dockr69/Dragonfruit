@@ -59,6 +59,31 @@ bool setup_ring(Dev &dev, Ring &ring, uint32_t base, uint32_t queue, uint32_t sl
 
 } // namespace
 
+void pool_write(const Pool &pool, uint32_t at, const uint8_t *from, uint32_t len) noexcept {
+    auto *const p = reinterpret_cast<volatile uint64_t *>(pool.va + at / 4);
+    for (uint32_t i = 0; i < len; i += 8) {
+        uint64_t word = 0;
+        if (len - i >= 8)
+            __builtin_memcpy(&word, from + i, 8);
+        else
+            for (uint32_t k = 0; i + k < len; ++k)
+                word |= uint64_t{from[i + k]} << (8 * k);
+        p[i / 8] = word;
+    }
+}
+
+void pool_read(const Pool &pool, uint32_t at, uint8_t *to, uint32_t len) noexcept {
+    const auto *const p = reinterpret_cast<const volatile uint64_t *>(pool.va + at / 4);
+    for (uint32_t i = 0; i < len; i += 8) {
+        const uint64_t word = p[i / 8];
+        if (len - i >= 8)
+            __builtin_memcpy(to + i, &word, 8);
+        else
+            for (uint32_t k = 0; i + k < len; ++k)
+                to[i + k] = static_cast<uint8_t>(word >> (8 * k));
+    }
+}
+
 Err wfsys_reset(const Io &io) noexcept {
     uint32_t v = 0;
     Err e = read32(io, kWfsysReset, v);
@@ -100,7 +125,7 @@ Err dma_start(Dev &dev) noexcept {
         return Err::kBadPool;
 
     dev.tx_frames = large ? kTxFramesMax : kTxFrames;
-    dev.tx_bufs = large ? kTxBufsLarge : kFwdlBufs;
+    dev.tx_bufs = large ? kTxBufsLarge : kTxBufs;
     wr(io, kHostIntEna, 0); /* everything is polled */
     Err e = dma_stop(io);
     if (e != Err::kOk) return e;
@@ -119,9 +144,10 @@ Err dma_start(Dev &dev) noexcept {
     wr(io, kTxExtCtrl + 0x3c, 0x500u << 16 | 4u);
     wr(io, kTxExtCtrl + 0x40, 0x540u << 16 | 4u);
 
-    if (!setup_ring(dev, dev.data_tx, kTxRingBase, kTxqBand0, 0, kTxEntries, kTxdBufs, kTxdBufBytes, false) ||
-        !setup_ring(dev, dev.wm, kTxRingBase, kTxqMcuWm, 1, kTxEntries, kWmBufs, kWmBufBytes, false) ||
-        !setup_ring(dev, dev.fwdl, kTxRingBase, kTxqFwdl, 2, kTxEntries, kFwdlBufs, kFwdlBufBytes, false) ||
+    if (!setup_ring(dev, dev.data_tx, kTxRingBase, kTxqBand0, 0, kTxdEntries, kTxdBufs, kTxdBufBytes,
+                    false) ||
+        !setup_ring(dev, dev.wm, kTxRingBase, kTxqMcuWm, 1, kWmEntries, kWmBufs, kWmBufBytes, false) ||
+        !setup_ring(dev, dev.fwdl, kTxRingBase, kTxqFwdl, 2, kFwdlEntries, kFwdlBufs, kFwdlBufBytes, false) ||
         !setup_ring(dev, dev.rx_mcu, kRxRingBase, kRxqMcu, 3, kRxEntries, kRxMcuBufs, kRxBufBytes, true) ||
         !setup_ring(dev, dev.rx_data, kRxRingBase, kRxqData, 4, large ? kRxLargeEntries : kRxEntries,
                     large ? kRxDataLarge : kRxDataBufs, kRxBufBytes, true))
@@ -142,9 +168,17 @@ Err dma_start(Dev &dev) noexcept {
     return Err::kOk;
 }
 
-Err ring_send(Dev &dev, Ring &ring, const void *head, uint32_t head_len, const void *body, uint32_t len) noexcept {
+bool ring_ready(const Dev &dev, const Ring &ring) noexcept {
+    /* one place stays free: with all of them taken the ring would look empty to the card */
+    return (desc_of(dev, ring, ring.index)[1] & kCtrlDmaDone) &&
+           (desc_of(dev, ring, (ring.index + 1) % ring.entries)[1] & kCtrlDmaDone);
+}
+
+Err ring_post(Dev &dev, Ring &ring, const void *head, uint32_t head_len, const void *body,
+              uint32_t len) noexcept {
     const uint32_t total = head_len + len;
     if (total > ring.buf_bytes || total < len) return Err::kTooLong;
+    if (!ring_ready(dev, ring)) return Err::kNoBuffer;
     const uint32_t slot = ring.index, at = ring.bufs + slot * ring.buf_bytes;
     const auto *h = static_cast<const uint8_t *>(head);
     const auto *b = static_cast<const uint8_t *>(body);
@@ -161,6 +195,14 @@ Err ring_send(Dev &dev, Ring &ring, const void *head, uint32_t head_len, const v
     d[1] = ctrl_len0(total) | kCtrlLastSec0;
     ring.index = (slot + 1) % ring.entries;
     wr(dev.io, ring.regs + 8, ring.index);
+    return Err::kOk;
+}
+
+Err ring_send(Dev &dev, Ring &ring, const void *head, uint32_t head_len, const void *body,
+              uint32_t len) noexcept {
+    const volatile uint32_t *const d = desc_of(dev, ring, ring.index);
+    const Err e = ring_post(dev, ring, head, head_len, body, len);
+    if (e != Err::kOk) return e == Err::kNoBuffer ? Err::kTxTimeout : e; /* an earlier one is still stuck */
     for (uint32_t waited = 0, poll = 0; waited < kTxTimeoutUs; ++poll) {
         if (d[1] & kCtrlDmaDone) return Err::kOk;
         waited += wait_step(dev.io, poll);
@@ -178,12 +220,7 @@ Err ring_receive(Dev &dev, Ring &ring, uint8_t *out, uint32_t cap, uint32_t &len
     }
     len = ctrl_get_len0(d[1]);
     if (len > ring.buf_bytes) len = ring.buf_bytes;
-    const uint32_t at = ring.bufs + slot * ring.buf_bytes, n = len < cap ? len : cap & ~3u;
-    for (uint32_t i = 0; i < n; i += 4) {
-        const uint32_t word = dev.pool.va[(at + i) / 4];
-        for (uint32_t k = 0; k < 4 && i + k < cap; ++k)
-            out[i + k] = static_cast<uint8_t>(word >> (8 * k));
-    }
+    pool_read(dev.pool, ring.bufs + slot * ring.buf_bytes, out, len < cap ? len : cap);
     d[1] = ctrl_len0(ring.buf_bytes);
     ring.index = (slot + 1) % ring.entries;
     wr(dev.io, ring.regs + 8, slot);

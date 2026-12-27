@@ -120,6 +120,17 @@ void step(Native &n) noexcept {
     service_report(n);
 }
 
+/* With traffic the rings are too small for a millisecond: 32 frames are 0.7 ms at 573 Mbit/s. */
+constexpr uint32_t kNapUs = 100, kTrafficUs = 5000;
+void nap(Native &n) noexcept {
+    uint64_t now = 0, delta = 0;
+    kpi_IOLockLock(n.station.lock);
+    kpi_clock_get_uptime(&now);
+    kpi_nanoseconds_to_absolutetime(uint64_t{kNapUs} * 1000u, &delta);
+    (void)kpi_IOLockSleepDeadline(n.station.lock, &n.traffic_us, now + delta, kThreadUnint);
+    kpi_IOLockUnlock(n.station.lock);
+}
+
 void worker(void *context) noexcept {
     auto &n = *static_cast<Native *>(context);
     auto *station = &n.station;
@@ -159,10 +170,20 @@ void worker(void *context) noexcept {
         if (!up) klog("[Q8B-WIFI-NATIVE] registration failed; nothing is published\n");
     }
     if (up) {
+        if (make_current_thread_realtime(2000, 1000)) /* or the naps are coalesced to milliseconds */
+            klog("[Q8B-WIFI-NATIVE] the worker keeps its normal priority\n");
         n.polled_us = now_usec();
         while (!stop_requested(n)) {
+            const uint64_t from = now_usec();
+            const uint64_t moved = station->rx_packets + station->tx_packets;
             step(n);
-            kpi_IOSleep(n.phase == Phase::kIdle ? 10 : 1);
+            const uint64_t now = now_usec();
+            n.busy_us += static_cast<uint32_t>(now - from);
+            if (station->rx_packets + station->tx_packets != moved) n.traffic_us = now;
+            if (n.phase == Phase::kConnected && now - n.traffic_us < kTrafficUs)
+                nap(n);
+            else
+                kpi_IOSleep(n.phase == Phase::kIdle ? 10 : 1);
         }
         if (n.phase != Phase::kIdle) drop_connection(n);
     } else {

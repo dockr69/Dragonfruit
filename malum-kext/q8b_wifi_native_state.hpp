@@ -32,7 +32,8 @@ struct Native {
     uint64_t reported_rx, reported_tx;
     /* the 802.11n report: the worker's rounds since the last one, and the traffic then */
     uint64_t stats_us, stats_rx, stats_tx;
-    uint32_t rounds, longest_gap_ms, scans;
+    uint32_t rounds, longest_gap_ms, scans, busy_us; /* busy_us: spent in the rounds */
+    uint64_t traffic_us;                             /* when a round last moved a packet */
     uint32_t most_waiting; /* most frames of macOS found queued in the period */
     ::IOSkywalkPacket *rx_group[kRxGroup];
     uint32_t rx_grouped;

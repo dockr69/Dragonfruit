@@ -64,7 +64,7 @@ void restart_stats(Native &n) noexcept {
     n.stats_us = now_usec();
     n.stats_rx = n.station.rx_packets;
     n.stats_tx = n.station.tx_packets;
-    n.rounds = n.longest_gap_ms = n.scans = n.most_waiting = 0;
+    n.rounds = n.longest_gap_ms = n.scans = n.most_waiting = n.busy_us = 0;
     n.link.burst = 0;
 }
 
@@ -85,8 +85,9 @@ void report_reception(Native &n) noexcept {
         klog("[Q8B-WIFI-NATIVE] ht fw ba: rx_add=%u rx_delete=%u tx_add=%u tx_window=%u\n", l.fw_rx_add,
              l.fw_rx_delete, l.fw_tx_add, l.fw_tx_window);
         klog("[Q8B-WIFI-NATIVE] ht loop: rounds=%u longest_gap_ms=%u most_per_round=%u ring_full=%u "
-             "scans=%u\n",
-             n.rounds, n.longest_gap_ms, l.burst, l.ring_full, n.scans);
+             "scans=%u busy_ms=%u of %u\n",
+             n.rounds, n.longest_gap_ms, l.burst, l.ring_full, n.scans, n.busy_us / 1000u,
+             static_cast<uint32_t>((now_usec() - n.stats_us) / 1000u));
         const uint32_t *const t = l.tx.done_ms;
         klog("[Q8B-WIFI-NATIVE] ht tx queue: done_ms 0=%u 1-2=%u 3-9=%u 10-99=%u 100+=%u, sent=%u full=%u "
              "reclaimed=%u most_in_card=%u most_waiting=%u\n",

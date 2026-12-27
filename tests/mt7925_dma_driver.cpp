@@ -91,7 +91,7 @@ int main(int argc, char **argv) {
         CHECK(pool_bytes(kPoolMagic, kPoolLargeBytes - 1, true) == kPoolBytes);
         CHECK(pool_bytes(0, kPoolLargeBytes, true) == kPoolBytes); /* an older loader */
         started(f, d);
-        CHECK(d.tx_frames == kTxFrames && d.tx_bufs == kFwdlBufs && d.rx_data.entries == kRxEntries);
+        CHECK(d.tx_frames == kTxFrames && d.tx_bufs == kTxBufs && d.rx_data.entries == kRxEntries);
         f.mem.assign(kPoolLargeBytes / 4, 0xdeadbeefu);
         d.pool = {f.mem.data(), kPa, kPoolLargeBytes};
         CHECK(dma_start(d) == Err::kOk);
@@ -137,6 +137,29 @@ int main(int argc, char **argv) {
             CHECK(patch_semaphore(d, kSemGet, status) == Err::kOk && status == kSemGranted);
             CHECK(patch_semaphore(d, kSemRelease, status) == Err::kOk && status == kSemReleased);
         }
+    } else if (s == "frames") {
+        /* copies of every length and alignment, and nothing beyond */
+        uint8_t in[80], out[80];
+        for (uint32_t i = 0; i < sizeof(in); ++i)
+            in[i] = static_cast<uint8_t>(i + 1);
+        for (uint32_t len = 0; len <= 40; ++len)
+            for (uint32_t skew = 0; skew < 8; ++skew) {
+                memset(out, 0xee, sizeof(out));
+                pool_write(d.pool, 0x800, in + skew, len);
+                pool_read(d.pool, 0x800, out + skew, len);
+                CHECK(!memcmp(out + skew, in + skew, len) && out[skew + len] == 0xee);
+            }
+        /* a ring the card does not serve takes all but one place, and the next one waits for it */
+        started(f, d);
+        f.mute = true;
+        uint32_t taken = 0;
+        while (taken < 100 && ring_post(d, d.data_tx, in, 64, nullptr, 0) == Err::kOk)
+            ++taken;
+        CHECK(taken == kTxdEntries - 1 && !ring_ready(d, d.data_tx));
+        volatile uint32_t *const next = f.mem.data() + (d.data_tx.desc + d.data_tx.index * kDescBytes) / 4;
+        next[1] = next[1] | kCtrlDmaDone;
+        next[5 - 4 * static_cast<int>(kTxdEntries)] = kCtrlDmaDone; /* the first place, behind the last */
+        CHECK(ring_post(d, d.data_tx, in, 64, nullptr, 0) == Err::kOk);
     } else if (s == "mcu_silent") {
         started(f, d);
         uint8_t status = 0;
