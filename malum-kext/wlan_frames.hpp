@@ -28,7 +28,7 @@ bool parse_rsn(const uint8_t *body, uint32_t len, Rsn &rsn) noexcept;
 enum class Security : uint8_t { kOpen, kWep, kWpa, kWpa2Psk, kWpa3Sae, kWpa2Wpa3, k8021x, kOwe, kOther };
 const char *security_name(Security s) noexcept;
 
-inline constexpr uint32_t kRsnMax = 64;
+inline constexpr uint32_t kRsnMax = 64, kRsnxeMax = 17;
 /* Channel width, as the card and Linux (IEEE80211_STA_RX_BW_*) number them */
 enum class Width : uint8_t { k20, k40, k80, k160 };
 
@@ -43,6 +43,9 @@ struct Bss {
     Security security;
     Rsn rsn;
     uint8_t rsn_element[kRsnMax]; /* as sent: the handshake compares it (a longer one is not kept) */
+    uint8_t rsnxe_len;            /* the RSN extension element, whole, for the same reason */
+    uint8_t rsnxe[kRsnxeMax];
+    bool sae_h2e; /* it takes SAE with a hash-to-element password (802.11 9.4.2.241, bit 5) */
     uint8_t rsn_len;
     /* 802.11n, from the HT capabilities and WMM elements */
     bool ht, wmm;
@@ -63,18 +66,29 @@ uint32_t link_mbps(Width width, bool vht) noexcept;
 /* A beacon or probe response, from the frame control field on. */
 bool parse_beacon(const uint8_t *frame, uint32_t len, Bss &bss) noexcept;
 
-/* The RSN element of our association request: CCMP, pre-shared key, no management frame protection. */
-inline constexpr uint32_t kRsnElement = 22;
-void build_rsn(uint8_t out[kRsnElement]) noexcept;
+/* How we prove that we know the password: WPA2's pre-shared key, or WPA3's SAE, with or without hash-to-element. */
+enum class Proof : uint8_t { kPsk, kSae, kSaeH2e };
+/* The RSN element of our association request, CCMP for both ciphers, and with kSaeH2e the RSN extension element
+ * behind it; returns the length. SAE comes with required management frame protection (BIP-CMAC-128). */
+inline constexpr uint32_t kRsnElement = 22, kOwnRsnMax = 31;
+uint32_t build_rsn(uint8_t *out, Proof proof = Proof::kPsk) noexcept;
 /* Whether this driver can join: WPA2-PSK (or the WPA2 half of a mixed network) with CCMP for both ciphers and
- * no required management frame protection. WPA3-SAE comes later: it needs more authentication frames and MFP. */
+ * no required management frame protection. */
 bool joinable(const Bss &bss) noexcept;
+/* The same for WPA3-SAE, or the WPA3 half of a mixed network. */
+bool joinable_sae(const Bss &bss) noexcept;
 
 /* Management frames of the join, from the frame control on; `out` needs kMgmtMax bytes; returns the length. */
 inline constexpr uint32_t kMgmtMax = 256;
 uint32_t build_auth(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6]) noexcept;
 uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &bss, bool ht = false,
-                     bool long_ampdu = false) noexcept;
+                     bool long_ampdu = false, Proof proof = Proof::kPsk) noexcept;
+/* An authentication frame around a body that starts at the algorithm number; `out` needs kMacHeader + `len`. */
+uint32_t build_auth_body(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6], const uint8_t *body,
+                         uint32_t len) noexcept;
+/* SA Query: "are these keys still good?" and the answer to it (802.11 9.6.9). */
+uint32_t build_sa_query(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6], bool answer,
+                        uint16_t id) noexcept;
 /* Asks for a block-ack session of `tid`: immediate, without A-MSDU, no timeout. */
 uint32_t build_addba_request(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6], uint8_t dialog,
                              uint8_t tid, uint16_t buffers, uint16_t ssn) noexcept;
@@ -83,7 +97,18 @@ uint32_t build_addba_response(uint8_t *out, const uint8_t own[6], const uint8_t 
                               uint8_t tid, uint16_t status, uint16_t buffers) noexcept;
 uint32_t build_deauth(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6], uint16_t reason) noexcept;
 
-enum class Mgmt : uint8_t { kNone, kAuth, kAssoc, kDeauth, kDisassoc, kAddba, kDelba, kAddbaAnswer };
+enum class Mgmt : uint8_t {
+    kNone,
+    kAuth,
+    kAssoc,
+    kDeauth,
+    kDisassoc,
+    kAddba,
+    kDelba,
+    kAddbaAnswer,
+    kSaQuery,
+    kSaAnswer
+};
 /* One access category's channel access parameters: AIFS in slots, the contention windows as exponents, the
  * transmit opportunity in 32 us. */
 struct Edca {
@@ -99,9 +124,14 @@ struct MgmtInfo {
     uint8_t dialog, tid;       /* block ack */
     bool immediate, initiator; /* of an answer; of a DELBA: the sender began the session */
     uint16_t ssn, size;
+    uint16_t query; /* SA Query: its number */
 };
-/* What a frame from our access point to us (or to all) says; kNone for everything else. */
-MgmtInfo parse_mgmt(const uint8_t *frame, uint32_t len, const uint8_t own[6], const uint8_t bssid[6]) noexcept;
+/* What a frame from our access point to us (or to all) says; kNone for everything else. A protected frame says
+ * nothing unless the card has `decrypted` it. */
+MgmtInfo parse_mgmt(const uint8_t *frame, uint32_t len, const uint8_t own[6], const uint8_t bssid[6],
+                    bool decrypted = false) noexcept;
+/* A frame that management frame protection covers: deauthentication, disassociation and most actions. */
+bool robust(const uint8_t *frame, uint32_t len) noexcept;
 
 inline constexpr uint32_t kEthHeader = 14, kEthMax = 1514;
 inline constexpr uint16_t kEtherEapol = 0x888e;

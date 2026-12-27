@@ -144,6 +144,77 @@ void case_connect() {
     CHECK(wait_for([&] { return count_events(kMessageLinkQuality, before) == 1; }));
 }
 
+/* A network that takes WPA2 and WPA3, and macOS gives the password instead of a key. */
+StationEndpoint *join_wpa3(const char *password, bool only_wpa2 = false, uint8_t auth = 0x10) {
+    g_wpa3_arg = 1;
+    if (!only_wpa2) g_ap.sae_password = "correct horse";
+    Bytes ies = element(48, only_wpa2 ? rsn_body({2}) : rsn_body({2, 8}, 0x80));
+    ies.insert(ies.end(), {244, 1, 0x20});
+    card::g_air.push_back({beacon(1, "test", 36, true, ies), 36, -48});
+    StationEndpoint *station = started();
+    kpi_IOLockLock(station->lock);
+    CHECK(station->wpa3);
+    std::memcpy(station->cached_pmk, password, std::strlen(password));
+    station->cached_pmk_len = static_cast<uint32_t>(std::strlen(password));
+    station->cached_sae_password = true;
+    queue_join(*station, card::AccessPoint::kBssid);
+    station->join_request[0x14] =
+        auth == 0x10 ? 0 : auth; /* 0x1000: SAE, 0x8: WPA2, as macOS asks for both */
+    station->join_request[0x15] = auth == 0x10 ? auth : 0;
+    kpi_IOLockUnlock(station->lock);
+    CHECK(wait_for([] { return count_events(kMessageConnectComplete) == 1; }));
+    return station;
+}
+
+void case_wpa3() {
+    StationEndpoint *station = join_wpa3("correct horse");
+    CHECK(last_event(kMessageConnectComplete).payload[0] == 0);
+    CHECK(locked_wait(*station, [&] { return station->connected && station->active_rsn_len == 31; }));
+    CHECK(g_ap.auths.load() == 2 && g_ap.m4.load() == 1);
+    on_worker([] {
+        g_ap.group_message();
+        g_ap.management(0xc0, {3, 0}); /* forged: the link stays, the access point is asked */
+    });
+    CHECK(wait_for([] { return g_ap.g2.load() == 1; }));
+    CHECK(count_events(kMessageDeauthDisassoc) == 0);
+}
+
+/* macOS asks for WPA2 and gives the password: SAE where the network has it, else the key made of the password. */
+void case_wpa3_mixed() {
+    (void)join_wpa3("correct horse", false, 0x08);
+    CHECK(last_event(kMessageConnectComplete).payload[0] == 0 && g_ap.auths.load() == 2);
+}
+void case_password_wpa2() {
+    /* PBKDF2-HMAC-SHA1("correct horse", "test", 4096, 32), from Python's hashlib */
+    static constexpr uint8_t kKey[32] = {0xf7, 0xe2, 0xf1, 0xa9, 0x6b, 0x5a, 0xdf, 0x0e, 0x2c, 0x9b, 0x72,
+                                         0xd2, 0x6a, 0x0b, 0x2e, 0xc1, 0xb4, 0x5f, 0x48, 0xac, 0xb2, 0xf6,
+                                         0xeb, 0x4e, 0x27, 0x83, 0x37, 0x6c, 0xe0, 0x32, 0x79, 0x8c};
+    std::memcpy(g_ap.pmk, kKey, 32);
+    (void)join_wpa3("correct horse", true, 0x08);
+    CHECK(last_event(kMessageConnectComplete).payload[0] == 0 && g_ap.auths.load() == 1);
+}
+/* A request for WPA3 does not end in WPA2, whatever is on the air or in hand. */
+void case_wpa3_no_downgrade() {
+    StationEndpoint *station = join_wpa3("correct horse", true);
+    CHECK(last_event(kMessageConnectComplete).payload[0] == 1);
+    kpi_IOLockLock(station->lock);
+    std::memcpy(station->cached_pmk, g_ap.pmk, 32);
+    station->cached_pmk_len = 32;
+    station->cached_sae_password = false;
+    queue_join(*station, card::AccessPoint::kBssid);
+    station->join_request[0x14] = 0, station->join_request[0x15] = 0x10;
+    kpi_IOLockUnlock(station->lock);
+    CHECK(wait_for([] { return count_events(kMessageConnectComplete) == 2; }));
+    CHECK(last_event(kMessageConnectComplete).payload[0] == 1 && g_ap.auths.load() == 0);
+}
+
+void case_wpa3_wrong_password() {
+    StationEndpoint *station = join_wpa3("wrong");
+    CHECK(last_event(kMessageConnectComplete).payload[0] == 1);
+    CHECK(locked_wait(*station, [&] { return !station->associated && pmk_gone(*station); }));
+    CHECK(g_ap.m2.load() == 0);
+}
+
 void case_wrong_password() {
     StationEndpoint *station = on_the_air();
     uint8_t other[32];

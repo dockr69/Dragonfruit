@@ -57,6 +57,7 @@ namespace host {
 /* Stub-controlled state, set by each scenario before start_if_requested(). */
 int g_boot_arg = -1;       /* value of malum_q8b_wifi; -1: the argument is absent */
 int g_ht_arg = -1;         /* value of malum_q8b_wifi_ht */
+int g_wpa3_arg = -1;       /* value of malum_wifi_wpa3 */
 bool g_on_board = true;    /* the DeviceTree names an SC8280XP */
 const char *g_serial = ""; /* the NVMe "Serial Number" */
 bool g_lock_alloc_fail = false;
@@ -176,6 +177,7 @@ extern "C" void kpi_IOLockFree(malum::IOLock *lock) {
 extern "C" int kpi_PE_parse_boot_argn(const char *name, void *out, int max_len) {
     const int *value = !std::strcmp(name, "malum_q8b_wifi")      ? &host::g_boot_arg
                        : !std::strcmp(name, "malum_q8b_wifi_ht") ? &host::g_ht_arg
+                       : !std::strcmp(name, "malum_wifi_wpa3")   ? &host::g_wpa3_arg
                                                                  : nullptr;
     if (!value || *value < 0 || max_len < static_cast<int>(sizeof(int))) return 0;
     std::memcpy(out, value, sizeof(*value));
@@ -732,7 +734,7 @@ void case_announce() {
     power(true);
     CHECK(g_announced.load() == 1);
     queue_scan(*station);
-    CHECK(scan_end() == 0 && g_announced.load() == 2);
+    CHECK(scan_end() == 0 && wait_for([] { return g_announced.load() == 2; }));
     const int before = g_event_count.load();
     queue_scan(*station);
     CHECK(scan_end(before) == 0 && g_announced.load() == 2);
@@ -869,6 +871,16 @@ int main(int argc, char **argv) {
         host::case_quiesce();
     } else if (!std::strcmp(name, "nocard")) {
         host::case_nocard();
+    } else if (!std::strcmp(name, "wpa3")) {
+        host::case_wpa3();
+    } else if (!std::strcmp(name, "wpa3_mixed")) {
+        host::case_wpa3_mixed();
+    } else if (!std::strcmp(name, "password_wpa2")) {
+        host::case_password_wpa2();
+    } else if (!std::strcmp(name, "wpa3_no_downgrade")) {
+        host::case_wpa3_no_downgrade();
+    } else if (!std::strcmp(name, "wpa3_wrong_password")) {
+        host::case_wpa3_wrong_password();
     } else if (!std::strcmp(name, "connect")) {
         host::case_connect();
     } else if (!std::strcmp(name, "wrong_password")) {

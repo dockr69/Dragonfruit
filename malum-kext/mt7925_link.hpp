@@ -12,10 +12,11 @@ namespace malum::mt7925 {
 enum class LinkState : uint8_t { kDown, kJoining, kAssociated, kUp };
 enum class LinkFail : uint8_t {
     kNone,
-    kNotFound,     /* no joinable access point with that name */
-    kNoGrant,      /* the card did not give the channel */
+    kNotFound, /* no joinable access point with that name */
+    kNoGrant,  /* the card did not give the channel */
     kNoAuth,
     kAuthRefused,
+    kPassword, /* SAE: the access point's proof does not match */
     kNoAssoc,
     kAssocRefused,
     kDeauthenticated, /* or disassociated; `reason` says why */
@@ -26,7 +27,8 @@ const char *fail_name(LinkFail f) noexcept;
 
 /* Assumption to confirm on the board: the access point's beacons reach the host while associated. */
 inline constexpr uint32_t kLostMs = 15000;
-inline constexpr uint32_t kJoinTries = 3, kJoinWaitMs = 300, kRocMs = 4000, kTxLimitMs = 2000;
+inline constexpr uint32_t kJoinTries = 3, kJoinWaitMs = 300, kRocMs = 4000, kTxLimitMs = 2000,
+                          kGoodbyeMs = 50;
 /* Assumption: the card reports the packet number of every frame it decrypted. Without it a replayed frame cannot
  * be told from a new one, so such frames are dropped and counted (no_pn). */
 inline constexpr bool kRequirePn = true;
@@ -42,9 +44,41 @@ struct LinkHost {
     void (*data)(void *ctx, const uint8_t *frame, uint32_t len);
 };
 
+/* The SAE exchange of a join, run by the caller: the link carries its frames. Bodies start at the algorithm number. */
+inline constexpr uint32_t kAuthBodyMax = 512, kSaeTries = 4, kSaeWaitMs = 800;
+enum class SaeStep : uint8_t { kNone, kSend, kAccepted, kFailed };
+struct SaeHost {
+    void *ctx;
+    /* what to send now, `again` if it went unanswered; returns the length */
+    uint32_t (*frame)(void *ctx, bool again, const uint8_t *&body);
+    /* kAccepted: the caller has the PMK and is ready for message 1, which may come with the association answer */
+    SaeStep (*input)(void *ctx, const uint8_t *body, uint32_t len);
+};
+
+/* An unprotected goodbye on a protected link proves nothing: the access point is asked whether our keys are still
+ * good (802.11 11.13), and only its silence ends the link. */
+inline constexpr uint32_t kSaQueryMs = 250, kSaQueryTries = 4;
+
 struct Link {
     Dev *dev;
     LinkHost host;
+    /* kPsk: an open authentication. The others need `sae` and mean protected management frames. Set by the caller
+     * while the link is down. */
+    wlan::Proof proof;
+    SaeHost sae;
+    struct {
+        uint16_t len;
+        uint8_t body[kAuthBodyMax];
+    } auth[2]; /* authentication frames not looked at yet: a commit and a confirm can come together */
+    uint32_t auth_count;
+    uint64_t mgmt_pn; /* of the last protected management frame */
+    struct {
+        bool asking, answer; /* we ask; we owe an answer */
+        uint8_t tries;
+        uint16_t id, answer_id;
+        uint32_t left_ms;
+    } query;
+    uint32_t forged; /* unprotected or replayed management frames on a protected link */
     uint8_t own[6];
     uint32_t bands; /* a bit per band the card has */
     LinkState state;

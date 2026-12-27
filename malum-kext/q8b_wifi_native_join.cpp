@@ -108,6 +108,8 @@ struct CardLink {
         return e == mt::Err::kOk ? Tx::Sent : e == mt::Err::kNoBuffer ? Tx::Blocked : Tx::Failed;
     }
     bool set_ccmp_key(bool pairwise, unsigned index, const uint8_t *key, const uint8_t *rsc) noexcept {
+        /* the key for broadcast management frames: they are not believed in either case (mt7925_link.cpp) */
+        if (!pairwise && index >= 4) return link.proof != wlan::Proof::kPsk;
         return mt::install_key(link, pairwise, static_cast<uint8_t>(index), key, rsc) == mt::Err::kOk;
     }
     bool authorize() noexcept { return link.state == mt::LinkState::kUp || mt::authorize(link); }
@@ -162,22 +164,29 @@ Interrupt interrupted(Native &n) noexcept {
 struct Search {
     Native &n;
     const WclJoinRequest &request;
+    bool password; /* we have one: SAE is possible, and WPA2 through the key made of it */
+    bool sae;      /* the best so far is joined with SAE */
     uint32_t rank; /* of the best so far; UINT32_MAX: none */
 };
 
 void on_candidate(void *context, const wlan::Bss &bss, const uint8_t *ies, uint32_t size) noexcept {
     auto &s = *static_cast<Search *>(context);
     const ByteView ssid = s.request.ssid;
-    if (bss.ssid_len != ssid.count || !same_bytes(bss.ssid, ssid.bytes, ssid.count) || !wlan::joinable(bss) ||
+    if (bss.ssid_len != ssid.count || !same_bytes(bss.ssid, ssid.bytes, ssid.count) ||
         (bss.band != wlan::kBand2g && bss.band != wlan::kBand5g))
         return;
+    const bool sae = s.password && wlan::joinable_sae(bss);
+    /* A request for WPA3 is never answered with WPA2, and where both are allowed SAE wins. */
+    if (!sae && (s.request.authentication != PersonalAuthentication::Wpa2Psk || !wlan::joinable(bss))) return;
+    if (s.rank != UINT32_MAX && s.sae && !sae) return;
     ScanBss seen{};
     for (unsigned i = 0; i < 6; ++i)
         seen.bssid[i] = bss.bssid[i];
     seen.chanspec =
         primary_scan_chanspec(bss.channel, bss.band == wlan::kBand2g ? kChannel2Ghz : kChannel5Ghz);
     const uint32_t rank = s.request.candidate_rank(seen);
-    if (rank == UINT32_MAX || rank > s.rank || (rank == s.rank && bss.signal <= s.n.found.signal)) return;
+    if (rank == UINT32_MAX) return;
+    if (sae == s.sae && (rank > s.rank || (rank == s.rank && bss.signal <= s.n.found.signal))) return;
     seen.control_channel = bss.channel;
     seen.rssi = bss.signal;
     seen.beacon_interval = bss.interval;
@@ -189,6 +198,7 @@ void on_candidate(void *context, const wlan::Bss &bss, const uint8_t *ies, uint3
     s.n.found_beacon_len = bytes;
     s.n.found = bss;
     s.rank = rank;
+    s.sae = sae;
 }
 
 bool search_stop(void *context) noexcept {
@@ -200,8 +210,8 @@ void pass_to_link(void *context, const uint8_t *buf, uint32_t len) noexcept {
 }
 
 /* The access point macOS named: first on the candidates' channels, then on all of them. */
-bool find_access_point(Native &n, const WclJoinRequest &request) noexcept {
-    Search search{n, request, UINT32_MAX};
+bool find_access_point(Native &n, const WclJoinRequest &request, bool password, bool &sae) noexcept {
+    Search search{n, request, password, false, UINT32_MAX};
     for (unsigned pass = 0; pass < 2 && search.rank == UINT32_MAX; ++pass) {
         constexpr uint8_t kBands[] = {wlan::kBand2g, wlan::kBand5g};
         for (const uint8_t band : kBands) {
@@ -226,11 +236,12 @@ bool find_access_point(Native &n, const WclJoinRequest &request) noexcept {
             if (e != mt::Err::kOk) klog("[Q8B-WIFI-NATIVE] scan for a join: %s\n", mt::err_name(e));
         }
     }
+    sae = search.sae;
     return search.rank != UINT32_MAX;
 }
 
 /* What macOS may ask about the access point in use. */
-void remember_access_point(Native &n, const uint8_t (&rsn)[wlan::kRsnElement]) noexcept {
+void remember_access_point(Native &n, ByteView rsn) noexcept {
     auto &station = n.station;
     const int16_t rssi = n.link.signal ? n.link.signal : n.found.signal;
     kpi_IOLockLock(station.lock);
@@ -242,8 +253,9 @@ void remember_access_point(Native &n, const uint8_t (&rsn)[wlan::kRsnElement]) n
     station.active_bss.rssi = rssi;
     mem_copy(station.active_beacon, n.found_beacon, n.found_beacon_len);
     station.active_beacon_len = n.found_beacon_len;
-    mem_copy(station.active_rsn, rsn, sizeof(rsn));
-    station.active_rsn_len = sizeof(rsn);
+    static_assert(sizeof(station.active_rsn) >= wlan::kOwnRsnMax);
+    mem_copy(station.active_rsn, rsn.bytes, rsn.count);
+    station.active_rsn_len = rsn.count;
     station.cached_rssi = rssi;
     station.cached_noise = 0;
     station.cached_rate_mbps = top_mbps(n.link);
@@ -253,9 +265,66 @@ void remember_access_point(Native &n, const uint8_t (&rsn)[wlan::kRsnElement]) n
 
 struct Join {
     uint8_t request[kWclAssociateBytes];
-    uint8_t pmk[32];
-    bool usable_pmk;
+    uint8_t key[64];
+    uint32_t key_len;
+    bool usable_pmk, password; /* what `key` is: WPA2's PMK, or a password for SAE */
 };
+
+/* WPA2's key from a password: PBKDF2-HMAC-SHA1 over the network's name, 4096 rounds (802.11 annex J.4). */
+void password_to_pmk(ByteView password, ByteView ssid, uint8_t (&pmk)[32]) noexcept {
+    uint8_t salt[32 + 4] = {}, u[20], t[20];
+    const size_t name = ssid.count < 32 ? ssid.count : 32;
+    mem_copy(salt, ssid.bytes, name);
+    for (uint8_t block = 1; block <= 2; ++block) {
+        salt[name + 3] = block;
+        Wpa2Supplicant::hmac_sha1(password.bytes, password.count, salt, name + 4, u);
+        mem_copy(t, u, sizeof(t));
+        for (unsigned round = 1; round < 4096; ++round) {
+            Wpa2Supplicant::hmac_sha1(password.bytes, password.count, u, sizeof(u), u);
+            for (unsigned i = 0; i < sizeof(t); ++i)
+                t[i] ^= u[i];
+        }
+        mem_copy(pmk + 20 * (block - 1), t, block == 1 ? 20 : 12);
+    }
+    erase_secret(u, sizeof(u));
+    erase_secret(t, sizeof(t));
+}
+
+/* ---- SAE (mt7925::SaeHost) ---- */
+
+uint32_t sae_frame(void *context, bool again, const uint8_t *&body) noexcept {
+    auto &sae = static_cast<Native *>(context)->sae;
+    const ByteView frame = again ? sae.repeat() : sae.frame();
+    body = frame.bytes;
+    return static_cast<uint32_t>(frame.count);
+}
+
+mt::SaeStep sae_input(void *context, const uint8_t *body, uint32_t len) noexcept {
+    Native &n = *static_cast<Native *>(context);
+    switch (n.sae.input({body, len})) {
+    case SaeExchange::Step::None:
+        return mt::SaeStep::kNone;
+    case SaeExchange::Step::Send:
+        return mt::SaeStep::kSend;
+    case SaeExchange::Step::Failed:
+        return mt::SaeStep::kFailed;
+    case SaeExchange::Step::Accepted:
+        break;
+    }
+    /* message 3 has to repeat what the access point announced */
+    malum::wifi_native::StationBss peer{};
+    mem_copy(peer.bssid, n.found.bssid, sizeof(peer.bssid));
+    peer.rsn_bytes = n.found.rsn_len;
+    mem_copy(peer.rsn, n.found.rsn_element, n.found.rsn_len);
+    peer.rsnxe_bytes = n.found.rsnxe_len;
+    mem_copy(peer.rsnxe, n.found.rsnxe, n.found.rsnxe_len);
+    uint8_t rsn[wlan::kOwnRsnMax];
+    const uint32_t bytes = wlan::build_rsn(rsn, n.link.proof);
+    uint64_t seed = 0;
+    kpi_read_random(&seed, sizeof(seed));
+    return n.wpa2.arm_sae(n.sae.pmk(), peer, n.link.own, {rsn, bytes}, seed) ? mt::SaeStep::kAccepted
+                                                                             : mt::SaeStep::kFailed;
+}
 
 void join(Native &n, const Join &j) noexcept {
     WclJoinRequest request{};
@@ -265,15 +334,18 @@ void join(Native &n, const Join &j) noexcept {
     const uint8_t *named =
         readable && request.candidate_at(0, candidate) ? candidate.bssid : malum::wifi_native::kAnyBssid;
     const char *refused = nullptr;
+    bool sae = false;
     if (!readable || !request.candidate_count)
         refused = "no usable request";
-    else if (request.authentication != PersonalAuthentication::Wpa2Psk)
-        refused = "only WPA2-PSK is supported";
-    else if (!j.usable_pmk)
-        refused = "macOS gave no 32-byte key";
+    else if (request.authentication == PersonalAuthentication::Open)
+        refused = "open networks are not supported";
+    else if (!j.usable_pmk && !(j.password && n.station.wpa3))
+        refused = "macOS gave no usable key";
+    else if (request.authentication == PersonalAuthentication::Wpa3Sae && !j.password)
+        refused = "WPA3 needs the password";
     else if (n.address_unset)
         refused = "the card did not take the address";
-    else if (!find_access_point(n, request))
+    else if (!find_access_point(n, request, j.password, sae))
         refused = "no such access point this driver can join";
     if (const Interrupt i = interrupted(n); i != Interrupt::kNone) {
         if (i == Interrupt::kCancelled) post_join_failure(n, named);
@@ -285,16 +357,29 @@ void join(Native &n, const Join &j) noexcept {
         return;
     }
 
-    uint8_t rsn[wlan::kRsnElement];
-    wlan::build_rsn(rsn);
+    mt::leave(n.link);
+    n.link.proof = !sae ? wlan::Proof::kPsk : n.found.sae_h2e ? wlan::Proof::kSaeH2e : wlan::Proof::kSae;
+    uint8_t rsn[wlan::kOwnRsnMax];
+    const uint32_t rsn_bytes = wlan::build_rsn(rsn, n.link.proof);
     uint64_t seed = 0;
     kpi_read_random(&seed, sizeof(seed));
-    /* armed before the association: message 1 can arrive with the answer to it */
-    if (!n.wpa2.arm(j.pmk, n.found.bssid, n.link.own, {rsn, sizeof(rsn)}, seed)) {
+    /* ready before the association: message 1 can arrive with the answer to it. With SAE sae_input() does it. */
+    uint8_t pmk[32];
+    if (j.password && !sae)
+        password_to_pmk({j.key, j.key_len}, request.ssid, pmk);
+    else
+        mem_copy(pmk, j.key, sizeof(pmk));
+    const bool ready = sae ? n.sae.start({j.key, j.key_len}, request.ssid, n.link.own, n.found.bssid,
+                                         n.found.sae_h2e, kpi_read_random)
+                           : n.wpa2.arm(pmk, n.found.bssid, n.link.own, {rsn, rsn_bytes}, seed);
+    erase_secret(pmk, sizeof(pmk));
+    if (!ready) {
+        n.sae.reset();
         post_join_failure(n, n.found.bssid);
         return;
     }
     mt::join_bss(n.link, n.found);
+    n.sae.reset();
     const Interrupt i = interrupted(n);
     if (n.link.state != mt::LinkState::kAssociated || i != Interrupt::kNone) {
         klog("[Q8B-WIFI-NATIVE] join did not associate: %s (status %u, reason %u)\n",
@@ -305,10 +390,11 @@ void join(Native &n, const Join &j) noexcept {
         if (i != Interrupt::kReplaced) post_join_failure(n, bssid);
         return;
     }
-    remember_access_point(n, rsn);
+    remember_access_point(n, {rsn, rsn_bytes});
     n.phase = Phase::kHandshake;
     n.deadline_us = now_usec() + kHandshakeUs;
-    klog("[Q8B-WIFI-NATIVE] associated (bssid=%04x), waiting for the handshake\n", mac_tag(n.found.bssid));
+    klog("[Q8B-WIFI-NATIVE] associated (bssid=%04x wpa3=%u), waiting for the handshake\n",
+         mac_tag(n.found.bssid), static_cast<unsigned>(n.link.proof));
     klog("[Q8B-WIFI-NATIVE] link: band=%s GHz channel=%u ap_ht=%u ap_wmm=%u ht=%u edca=%u ps_off=%u vht=%u "
          "width=%u centre=%u\n",
          n.found.band == wlan::kBand2g ? "2.4" : "5", n.found.channel, n.found.ht, n.found.wmm, n.link.ht,
@@ -328,6 +414,7 @@ void current_bssid(Native &n, uint8_t (&bssid)[6]) noexcept {
 
 void wire_link(Native &n) noexcept {
     n.link.host = {&n, on_eapol, on_data};
+    n.link.sae = {&n, sae_frame, sae_input};
 }
 
 void drop_connection(Native &n) noexcept {
@@ -422,9 +509,13 @@ void service_join(Native &n) noexcept {
         station.join_pending = false;
         mem_copy(j.request, station.join_request, sizeof(j.request));
         erase_secret(station.join_request, sizeof(station.join_request));
-        j.usable_pmk = station.cached_pmk_len == sizeof(j.pmk) && !station.cached_pmk_passphrase &&
-                       !station.cached_sae_password;
-        if (j.usable_pmk) mem_copy(j.pmk, station.cached_pmk, sizeof(j.pmk));
+        static_assert(sizeof(station.cached_pmk) <= sizeof(j.key));
+        j.password = station.cached_sae_password && station.cached_pmk_len;
+        j.usable_pmk = station.cached_pmk_len == 32 && !station.cached_pmk_passphrase && !j.password;
+        if (j.usable_pmk || j.password) {
+            j.key_len = station.cached_pmk_len;
+            mem_copy(j.key, station.cached_pmk, j.key_len);
+        }
     }
     kpi_IOLockUnlock(station.lock);
     if (!pending) return;

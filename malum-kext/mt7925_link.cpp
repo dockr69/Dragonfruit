@@ -55,6 +55,30 @@ void down(Link &l, LinkFail why) noexcept {
     (void)bss_update(*l.dev, l.bss, l.own, false);
 }
 
+bool protects(const Link &l) noexcept {
+    return l.proof != wlan::Proof::kPsk && l.pairwise_in;
+}
+
+/* A management frame of an associated station, protected if the link asks for it. */
+Err send_robust(Link &l, uint8_t *frame, uint32_t len) noexcept {
+    if (protects(l)) frame[1] |= 0x40;
+    return send_mgmt(*l.dev, l.tx, frame, len, l.bss.band == wlan::kBand2g ? kRateCck1 : kRateOfdm6);
+}
+
+/* Whether a deauthentication, disassociation or action may be believed. Frames to all are never: their BIP check
+ * is not done here, so they count as unprotected. */
+bool authentic(Link &l, const RxFrame &rx) noexcept {
+    if (!protects(l)) return !(rx.data[1] & 0x40);
+    const bool sealed = (rx.data[1] & 0x40) && !(rx.data[4] & 1u) && !rx.cipher_mismatch &&
+                        rx.sec_mode == kCipherCcmpMcu && rx.has_pn && pn_of(rx.pn) > l.mgmt_pn;
+    if (sealed) {
+        l.mgmt_pn = pn_of(rx.pn);
+        return true;
+    }
+    ++l.forged;
+    return false;
+}
+
 /* Whether a data frame may go up, and its packet number taken note of. */
 bool fresh(Link &l, const RxFrame &rx, bool group, bool eapol) noexcept {
     if (rx.sec_mode == 0) {
@@ -128,7 +152,7 @@ void answer_addba(Link &l, uint8_t tid) noexcept {
     uint8_t frame[wlan::kMgmtMax];
     const uint32_t n = wlan::build_addba_response(frame, l.own, l.bss.bssid, a.dialog, tid,
                                                   take_it ? 0 : kStatusDeclined, take_it ? window : 0);
-    (void)send_mgmt(*l.dev, l.tx, frame, n, l.bss.band == wlan::kBand2g ? kRateCck1 : kRateOfdm6);
+    (void)send_robust(l, frame, n);
 }
 
 /* The attempt is over: a pause before the next. */
@@ -175,9 +199,7 @@ void run_tx_ba(Link &l, uint32_t elapsed_ms) noexcept {
         t.dialog = l.dialogs;
         uint8_t frame[wlan::kMgmtMax];
         const uint32_t n = wlan::build_addba_request(frame, l.own, l.bss.bssid, t.dialog, 0, kBaSlots, t.ssn);
-        if (send_mgmt(*l.dev, l.tx, frame, n, l.bss.band == wlan::kBand2g ? kRateCck1 : kRateOfdm6) !=
-            Err::kOk)
-            return; /* no buffer: the next pass */
+        if (send_robust(l, frame, n) != Err::kOk) return; /* no buffer: the next pass */
         ++t.tries, ++t.asked;
         t.state = TxBa::kAsked;
         t.answer.pending = false;
@@ -252,8 +274,39 @@ void take(Link &l, const uint8_t *buf, uint32_t len, wlan::MgmtInfo *mgmt) noexc
         if (management && rx.has_signal) l.signal = rx.signal;
         if (rx.data[0] == 0x80) ++l.heard;
     }
-    const wlan::MgmtInfo m = wlan::parse_mgmt(rx.data, rx.len, l.own, l.bss.bssid);
-    if (m.kind == wlan::Mgmt::kDeauth || m.kind == wlan::Mgmt::kDisassoc) {
+    bool believed = true;
+    if (management && wlan::robust(rx.data, rx.len) && same(rx.data + 10, l.bss.bssid, 6))
+        believed = authentic(l, rx);
+    const wlan::MgmtInfo m = wlan::parse_mgmt(rx.data, rx.len, l.own, l.bss.bssid, believed);
+    const bool goodbye = m.kind == wlan::Mgmt::kDeauth || m.kind == wlan::Mgmt::kDisassoc;
+    if (!believed) {
+        if (goodbye && protects(l) && !l.query.asking) {
+            l.query.asking = true;
+            l.query.tries = 0;
+            l.query.left_ms = 0;
+            l.reason = m.reason;
+        }
+        return;
+    }
+    if (m.kind == wlan::Mgmt::kSaQuery) {
+        l.query.answer = protects(l);
+        l.query.answer_id = m.query;
+        return;
+    }
+    if (m.kind == wlan::Mgmt::kSaAnswer) {
+        if (protects(l) && l.query.asking && l.query.tries && m.query == l.query.id) l.query.asking = false;
+        return;
+    }
+    if (m.kind == wlan::Mgmt::kAuth && l.proof != wlan::Proof::kPsk) {
+        const uint32_t head = wlan::kMacHeader + (rx.data[1] & 0x80 ? 4u : 0u), n = rx.len - head;
+        if (l.state == LinkState::kJoining && l.auth_count < 2 && n <= kAuthBodyMax) {
+            auto &slot = l.auth[l.auth_count++];
+            slot.len = static_cast<uint16_t>(n);
+            copy(slot.body, rx.data + head, n);
+        }
+        return;
+    }
+    if (goodbye) {
         l.reason = m.reason;
         down(l, LinkFail::kDeauthenticated);
         return;
@@ -396,6 +449,43 @@ bool exchange(Link &l, const uint8_t *frame, uint32_t len, wlan::Mgmt want, wlan
     return false;
 }
 
+LinkFail authenticate_sae(Link &l) noexcept {
+    uint8_t frame[wlan::kMacHeader + kAuthBodyMax];
+    const uint8_t rate = l.bss.band == wlan::kBand2g ? kRateCck1 : kRateOfdm6;
+    bool again = false;
+    l.auth_count = 0;
+    for (uint32_t tries = 0; tries < kSaeTries && l.state != LinkState::kDown;) {
+        const uint8_t *body = nullptr;
+        const uint32_t n = l.sae.frame(l.sae.ctx, again, body);
+        if (!n || n > kAuthBodyMax) return LinkFail::kAuthRefused;
+        if (send_mgmt(*l.dev, l.tx, frame, wlan::build_auth_body(frame, l.own, l.bss.bssid, body, n), rate) !=
+            Err::kOk)
+            return LinkFail::kCard;
+        bool send = false;
+        for (uint32_t ms = 0; !send && ms < kSaeWaitMs && l.state != LinkState::kDown; ++ms) {
+            (void)drain(l, nullptr, nullptr);
+            uint32_t used = 0;
+            while (!send && used < l.auth_count) {
+                const auto &a = l.auth[used++];
+                const SaeStep step = l.sae.input(l.sae.ctx, a.body, a.len);
+                if (step == SaeStep::kAccepted) return LinkFail::kNone;
+                if (step == SaeStep::kFailed) {
+                    l.status =
+                        static_cast<uint16_t>(a.body[4] | a.body[5] << 8); /* at least 6 bytes: parse_mgmt */
+                    return !l.status && a.body[2] == 2 ? LinkFail::kPassword : LinkFail::kAuthRefused;
+                }
+                send = step == SaeStep::kSend;
+            }
+            if (used == 1 && l.auth_count == 2) l.auth[0] = l.auth[1];
+            l.auth_count -= used;
+            if (!send) l.dev->io.sleep_us(l.dev->io.ctx, 1000);
+        }
+        again = !send; /* an answer: the count starts over. The exchange itself has an end. */
+        tries = send ? 0 : tries + 1;
+    }
+    return l.state == LinkState::kDown ? l.fail : LinkFail::kNoAuth;
+}
+
 LinkFail associate(Link &l) noexcept {
     Dev &dev = *l.dev;
     bool granted = false;
@@ -410,12 +500,17 @@ LinkFail associate(Link &l) noexcept {
 
     uint8_t frame[wlan::kMgmtMax];
     wlan::MgmtInfo got{};
-    uint32_t n = wlan::build_auth(frame, l.own, l.bss.bssid);
-    if (!exchange(l, frame, n, wlan::Mgmt::kAuth, got)) return LinkFail::kNoAuth;
-    l.status = got.status;
-    if (got.status || got.algorithm != 0 || got.sequence != 2) return LinkFail::kAuthRefused;
+    uint32_t n = 0;
+    if (l.proof == wlan::Proof::kPsk) {
+        n = wlan::build_auth(frame, l.own, l.bss.bssid);
+        if (!exchange(l, frame, n, wlan::Mgmt::kAuth, got)) return LinkFail::kNoAuth;
+        l.status = got.status;
+        if (got.status || got.algorithm != 0 || got.sequence != 2) return LinkFail::kAuthRefused;
+    } else if (const LinkFail why = authenticate_sae(l); why != LinkFail::kNone) {
+        return why;
+    }
     const bool offer = l.reorder && l.bss.ht && l.bss.wmm;
-    n = wlan::build_assoc(frame, l.own, l.bss, offer, dev.rx_data.entries == kRxLargeEntries);
+    n = wlan::build_assoc(frame, l.own, l.bss, offer, dev.rx_data.entries == kRxLargeEntries, l.proof);
     if (!exchange(l, frame, n, wlan::Mgmt::kAssoc, got)) return LinkFail::kNoAssoc;
     l.status = got.status;
     if (got.status || !got.aid || got.aid > 2007) return LinkFail::kAssocRefused;
@@ -443,6 +538,8 @@ const char *fail_name(LinkFail f) noexcept {
     case LinkFail::kNoGrant: return "the card gave no channel";
     case LinkFail::kNoAuth: return "no authentication answer";
     case LinkFail::kAuthRefused: return "authentication refused";
+    case LinkFail::kPassword:
+        return "the password does not match";
     case LinkFail::kNoAssoc: return "no association answer";
     case LinkFail::kAssocRefused: return "association refused";
     case LinkFail::kDeauthenticated: return "deauthenticated";
@@ -489,6 +586,8 @@ void join_bss(Link &l, const wlan::Bss &bss) noexcept {
     l.quiet_ms = 0;
     for (uint64_t &pn : l.pairwise_pn)
         pn = 0;
+    l.mgmt_pn = 0;
+    l.query = {};
     const LinkFail why = associate(l);
     (void)roc_abort(*l.dev);
     if (why != LinkFail::kNone) {
@@ -503,6 +602,32 @@ void receive(Link &l, const uint8_t *buf, uint32_t len) noexcept {
     take(l, buf, len, nullptr);
 }
 
+namespace {
+
+void run_sa_query(Link &l, uint32_t elapsed_ms) noexcept {
+    uint8_t frame[wlan::kMgmtMax];
+    auto &q = l.query;
+    if (q.answer &&
+        send_robust(l, frame, wlan::build_sa_query(frame, l.own, l.bss.bssid, true, q.answer_id)) == Err::kOk)
+        q.answer = false;
+    if (!q.asking) return;
+    if (elapsed_ms < q.left_ms) {
+        q.left_ms -= elapsed_ms;
+        return;
+    }
+    if (q.tries == kSaQueryTries) {
+        down(l, LinkFail::kDeauthenticated);
+        return;
+    }
+    if (!q.tries) ++q.id; /* one number per question: a late answer to a repeat counts */
+    if (send_robust(l, frame, wlan::build_sa_query(frame, l.own, l.bss.bssid, false, q.id)) != Err::kOk)
+        return;
+    ++q.tries;
+    q.left_ms = kSaQueryMs;
+}
+
+} // namespace
+
 bool poll(Link &l, uint32_t elapsed_ms) noexcept {
     const bool any = drain(l, nullptr, nullptr);
     if (l.ht && l.state != LinkState::kDown) {
@@ -515,6 +640,7 @@ bool poll(Link &l, uint32_t elapsed_ms) noexcept {
         reorder_age(*l.reorder, elapsed_ms, reordered, &l);
         if (l.own_tx_ba) run_tx_ba(l, elapsed_ms);
     }
+    if (protects(l) && l.state != LinkState::kDown) run_sa_query(l, elapsed_ms);
     for (uint32_t i = 0; i < elapsed_ms && i < kTxLimitMs; ++i)
         tx_age(l.tx, kTxLimitMs);
     if (l.state == LinkState::kAssociated || l.state == LinkState::kUp) {
@@ -548,10 +674,11 @@ Err install_key(Link &l, bool pairwise, uint8_t index, const uint8_t key[16], co
     }
     copy(have, key, 16);
     in = true;
-    if (pairwise)
+    if (pairwise) {
         for (uint64_t &pn : l.pairwise_pn)
             pn = 0;
-    else
+        l.mgmt_pn = 0;
+    } else
         l.group_pn[index] = 0;
     if (!pairwise && rsc) /* the access point's next group number; least significant byte first on the air */
         for (int i = 5; i >= 0; --i)
@@ -570,7 +697,13 @@ void leave(Link &l) noexcept {
     if (l.state == LinkState::kDown) return;
     uint8_t frame[wlan::kMgmtMax];
     const uint32_t n = wlan::build_deauth(frame, l.own, l.bss.bssid, kReasonLeaving);
-    (void)send_mgmt(*l.dev, l.tx, frame, n, l.bss.band == wlan::kBand2g ? kRateCck1 : kRateOfdm6);
+    /* Removing the station drops what the card still holds. An access point that missed the goodbye keeps the old
+     * association and refuses the next one for a while (status 30, or no answer with WPA3). */
+    if (send_robust(l, frame, n) == Err::kOk)
+        for (uint32_t ms = 0; l.tx.in_card && ms < kGoodbyeMs && l.state != LinkState::kDown; ++ms) {
+            (void)drain(l, nullptr, nullptr);
+            if (l.tx.in_card) l.dev->io.sleep_us(l.dev->io.ctx, 1000);
+        }
     down(l, LinkFail::kNone);
 }
 

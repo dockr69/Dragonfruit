@@ -55,6 +55,9 @@ class Drivers(unittest.TestCase):
     def test_wide_channel_commands(self) -> None:
         self.run_scenario(self.link, "wide")
 
+    def test_protected_management_frames(self) -> None:
+        self.run_scenario(self.link, "protected")
+
     def test_channel_widths(self) -> None:
         self.run_scenario(self.parsers, "widths")
 

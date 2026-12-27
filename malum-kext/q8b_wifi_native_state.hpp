@@ -3,6 +3,7 @@
  * the card; macOS's requests arrive in `station` under station.lock (wifi_native_registry.cpp). */
 #include "mt7925_link.hpp"
 #include "wifi_native_registry.hpp"
+#include "wifi_native_sae.hpp"
 #include "wifi_native_wpa2.hpp"
 
 namespace malum::q8b_wifi_native {
@@ -23,6 +24,7 @@ struct Native {
     bool scanner_announced; /* the first scan was answered with the availability event */
     bool address_unset; /* the card did not take macOS's address: nothing can be joined */
     wifi_native::native::Wpa2Supplicant wpa2;
+    wifi_native::native::SaeExchange sae; /* of the join that runs, else empty */
     wifi_native::native::PendingEapolReply eapol;
     wifi_native::native::InstalledKey keys;
     uint64_t deadline_us, report_us;

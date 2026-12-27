@@ -322,6 +322,7 @@ Err send_mgmt(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint8_t rate
     w[2] = (frame[0] >> 4) & 0xfu;                              /* frame type 0 */
     w[3] |= 1u << 28;                                           /* no block ack */
     w[6] |= uint32_t(rate) << 16;
+    if (frame[1] & 0x40) w[3] |= 1u << 1; /* the card encrypts it and adds the CCMP header */
     /* a block-ack request is marked as such (MT_TX_ADDBA, mt7925_mac_write_txwi_80211) */
     if (frame[0] == 0xd0 && len > wlan::kMacHeader + 1 && frame[wlan::kMacHeader] == 3 &&
         !frame[wlan::kMacHeader + 1])

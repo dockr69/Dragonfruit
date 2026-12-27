@@ -150,6 +150,26 @@ void join_frames() {
     CHECK(!wlan::joinable(parse(beacon(1, "net", 6, true, element(48, rsn_body({8}))))));
     CHECK(!wlan::joinable(parse(beacon(1, "net", 6, true, element(48, rsn_body({2}, wlan::kMfpRequired))))));
     CHECK(!wlan::joinable(parse(beacon(1, "net", 6, true, element(48, rsn_body({2}, 0, 2))))));
+    for (const uint8_t htc :
+         {0, 4}) { /* with the order bit an HT control field comes first: here it reads "public" */
+        Bytes a(24 + htc, 4);
+        a[0] = 0xd0, a[1] = htc ? 0x80 : 0;
+        CHECK(wlan::robust(a.data(), 24 + htc)); /* no body: not known to be open */
+        for (const uint8_t category : {3, 8, 4, 7}) {
+            a.resize(24 + htc), a.insert(a.end(), {category, 0, 1, 0});
+            CHECK(wlan::robust(a.data(), static_cast<uint32_t>(a.size())) ==
+                  (category == 3 || category == 8));
+        }
+    }
+    CHECK(wlan::joinable_sae(b)); /* a mixed network, by its WPA3 half */
+    CHECK(wlan::joinable_sae(parse(beacon(1, "net", 6, true, element(48, rsn_body({8}, 0xc0))))));
+    CHECK(!wlan::joinable_sae(
+        parse(beacon(1, "net", 6, true, element(48, rsn_body({8})))))); /* no protection */
+    CHECK(!wlan::joinable_sae(parse(beacon(1, "net", 6, true, element(48, rsn_body({2}, 0x80))))));
+    CHECK(parse(beacon(1, "net", 6, true, element(244, {0x20}))).sae_h2e && !b.sae_h2e);
+    uint8_t own_rsn[wlan::kOwnRsnMax];
+    CHECK(wlan::build_rsn(own_rsn) == 22 && wlan::build_rsn(own_rsn, wlan::Proof::kSae) == 28);
+    CHECK(wlan::build_rsn(own_rsn, wlan::Proof::kSaeH2e) == 31 && own_rsn[28] == 244 && own_rsn[30] == 0x20);
     uint8_t f[wlan::kMgmtMax];
     uint32_t n = wlan::build_auth(f, own, ap);
     CHECK(n == 30 && f[0] == 0xb0 && !memcmp(f + 4, ap, 6) && !memcmp(f + 10, own, 6) && f[26] == 1);

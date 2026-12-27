@@ -145,12 +145,15 @@ void worker(void *context) noexcept {
             if (n.link.reorder) n.link.diag = kheap::array<mt7925::RxDiag>(1); /* no memory: no counts */
             if (n.link.diag) n.link.tx.status_every = 64; /* what rate the card sends with */
         }
+        int wpa3 = 0;
+        station->wpa3 = kpi_PE_parse_boot_argn("malum_wifi_wpa3", &wpa3, sizeof(wpa3)) && wpa3 == 1;
         fill_channels(station->channels, n.cap.has_5ghz);
         /* The station is still owned exclusively here: set the radio "on" before registering, so the menu
          * never sees a window in which the interface exists but reports the radio off. */
         station->radio_up = true;
         station->power_target = true;
-        klog("[Q8B-WIFI-NATIVE] registering the Wi-Fi interface (scan, WPA2-PSK)\n");
+        klog("[Q8B-WIFI-NATIVE] registering the Wi-Fi interface (scan, WPA2-PSK%s)\n",
+             station->wpa3 ? ", WPA3-SAE" : "");
         up = start_mac80211_service(*station);
         if (!up) klog("[Q8B-WIFI-NATIVE] registration failed; nothing is published\n");
     }

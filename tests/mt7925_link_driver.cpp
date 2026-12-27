@@ -420,6 +420,77 @@ int main(int argc, char **argv) {
         rlm = tlv(kUniBssInfo, 4, 2);
         CHECK(rlm[1] == 36 && rlm[3] == 0 && !rlm[6] && !rlm[7] && tlv(kUniStaRec, 8, 10).empty());
         CHECK(tlv(kUniStaRec, 8, 0x15)[2] == (8 | 16));
+    } else if (s == "protected") {
+        /* a link with protected management frames; the exchange is a script here */
+        struct Script {
+            int asked = 0, again = 0, heard = 0;
+            Bytes body = {3, 0, 1, 0, 0, 0, 19, 0};
+        } script;
+        const SaeHost host = {&script,
+                              [](void *c, bool again, const uint8_t *&body) {
+                                  auto &x = *static_cast<Script *>(c);
+                                  ++x.asked, x.again += again;
+                                  body = x.body.data();
+                                  return static_cast<uint32_t>(x.body.size());
+                              },
+                              [](void *c, const uint8_t *, uint32_t len) {
+                                  CHECK(len == 6);
+                                  return ++static_cast<Script *>(c)->heard == 1 ? SaeStep::kSend
+                                                                                : SaeStep::kAccepted;
+                              }};
+        w.air = rx_buffer(beacon(1, "net", 36, true, element(48, rsn_body({2, 8}, 0x80))), 36, -50);
+        const auto start = [&] {
+            l.proof = malum::wlan::Proof::kSae, l.sae = host;
+            join_net(l);
+        };
+        w.silent = true;
+        start();
+        CHECK(l.fail == LinkFail::kNoAuth && script.asked == int(kSaeTries) &&
+              script.again == int(kSaeTries) - 1);
+        w.silent = false, script = {};
+        w.sent.clear();
+        start();
+        CHECK(l.state == LinkState::kAssociated && script.asked == 2 && !script.again && script.heard == 2);
+        CHECK(w.sent[0].size() == 24 + 8 &&
+              w.sent[0][24] == 3); /* the caller's body in an authentication frame */
+        uint32_t n = 0;
+        const uint8_t *rsn = malum::wlan::find_element(w.sent[2].data() + 28, w.sent[2].size() - 28, 48, n);
+        CHECK(rsn && n == 26 && rsn[17] == 8 && rsn[18] == 0xc0 && rsn[25] == 6);
+        up(l, false);
+        const auto from = [&](uint8_t fc, Bytes body, uint64_t pn, const uint8_t *to = kOwn) {
+            Bytes f = mgmt(fc, body, to);
+            if (pn) f[1] = 0x40;
+            CHECK(w.f.receive(kRxqData, rx_buffer(f, 36, -50, 0x5, 2, kWlanPeer, pn ? 4 : 0, false, pn)));
+        };
+        /* a query gets its answer, protected; an unprotected or repeated one does not */
+        const size_t before = w.sent.size();
+        from(0xd0, {8, 0, 0x34, 0x12}, 0), poll(l, 1);
+        CHECK(w.sent.size() == before && l.forged == 1);
+        from(0xd0, {8, 0, 0x34, 0x12}, 5), poll(l, 1);
+        CHECK(w.sent.size() == before + 1 && w.sent.back()[1] == 0x40 && (w.txwi.back()[12] & 2));
+        CHECK((Bytes(w.sent.back().begin() + 24, w.sent.back().end()) == Bytes{8, 1, 0x34, 0x12}));
+        from(0xd0, {8, 0, 0x34, 0x12}, 5), poll(l, 1);
+        CHECK(w.sent.size() == before + 1 && l.forged == 2);
+        /* an unprotected goodbye: we ask, the access point says the keys are good */
+        const uint8_t all[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+        from(0xc0, {7, 0}, 0, all), poll(l, 1);
+        CHECK(l.state == LinkState::kUp && w.sent.back()[24] == 8 && w.sent.back()[25] == 0);
+        from(0xd0, {8, 1, w.sent.back()[26], w.sent.back()[27]}, 6);
+        for (int i = 0; i < 20; ++i)
+            poll(l, 100);
+        CHECK(l.state == LinkState::kUp && w.sent.size() == before + 2);
+        /* the access point has forgotten us: nothing comes back */
+        from(0xc0, {7, 0}, 0);
+        for (int i = 0; i < 20; ++i)
+            poll(l, 100);
+        CHECK(l.state == LinkState::kDown && l.fail == LinkFail::kDeauthenticated && l.reason == 7);
+        CHECK(w.sent.size() == before + 2 + kSaQueryTries);
+        /* a protected goodbye counts at once */
+        script = {};
+        start();
+        up(l, false);
+        from(0xc0, {3, 0}, 1), poll(l, 1);
+        CHECK(l.state == LinkState::kDown && l.reason == 3);
     } else if (s == "tx_status") {
         join_net(l);
         up(l, false);

@@ -5,7 +5,7 @@ namespace malum::wlan {
 
 namespace {
 
-constexpr uint8_t kIeHtCapability = 45, kCategoryBlockAck = 3;
+constexpr uint8_t kIeHtCapability = 45, kIeRsnxe = 244, kCategoryBlockAck = 3, kCategorySaQuery = 8;
 constexpr uint8_t kIeSsid = 0, kIeDsParams = 3, kIeRsn = 48, kIeHtOperation = 61, kIeVendor = 221,
                   kIeVhtCapability = 191, kIeVhtOperation = 192, kIeExtension = 255, kExtHeOperation = 36;
 constexpr uint16_t kHt40 = 1u << 1, kHtShortGuard40 = 1u << 6, kHtLdpc = 1u << 0;
@@ -207,26 +207,72 @@ bool parse_beacon(const uint8_t *frame, uint32_t len, Bss &bss) noexcept {
         bss.vht_rx_map = static_cast<uint16_t>(le16(e + 4));
         bss.vht_tx_map = static_cast<uint16_t>(le16(e + 8));
     }
+    if ((e = find_element(ies, size, kIeRsnxe, n)) && n && n + 2 <= kRsnxeMax) {
+        bss.rsnxe_len = static_cast<uint8_t>(n + 2);
+        copy(bss.rsnxe, e - 2, n + 2);
+        bss.sae_h2e = e[0] & 1u << 5;
+    }
     find_width(ies, size, bss);
     bss.security = bad_rsn && !bss.rsn.present ? Security::kOther : classify(bss, wpa1);
     if (bad_rsn) bss.rsn = {};
     return true;
 }
 
-void build_rsn(uint8_t out[kRsnElement]) noexcept {
-    static constexpr uint8_t kElement[kRsnElement] = {
-        48,   20,   1,    0,    /* RSN version 1 */
-        0x00, 0x0f, 0xac, 4,    /* group CCMP */
-        1,    0,    0x00, 0x0f, 0xac, 4, /* pairwise CCMP */
-        1,    0,    0x00, 0x0f, 0xac, 2, /* pre-shared key */
-        0,    0};
-    copy(out, kElement, kRsnElement);
+uint32_t build_rsn(uint8_t *out, Proof proof) noexcept {
+    static constexpr uint8_t kPsk[kRsnElement] = {48,   20,   1,    0,             /* RSN version 1 */
+                                                  0x00, 0x0f, 0xac, 4,             /* group CCMP */
+                                                  1,    0,    0x00, 0x0f, 0xac, 4, /* pairwise CCMP */
+                                                  1,    0,    0x00, 0x0f, 0xac, 2, /* pre-shared key */
+                                                  0,    0};
+    static constexpr uint8_t kSae[] = {48,
+                                       26,
+                                       1,
+                                       0,
+                                       0x00,
+                                       0x0f,
+                                       0xac,
+                                       4,
+                                       1,
+                                       0,
+                                       0x00,
+                                       0x0f,
+                                       0xac,
+                                       4,
+                                       1,
+                                       0,
+                                       0x00,
+                                       0x0f,
+                                       0xac,
+                                       8, /* SAE */
+                                       kMfpCapable | kMfpRequired,
+                                       0,
+                                       0,
+                                       0, /* no PMKID */
+                                       0x00,
+                                       0x0f,
+                                       0xac,
+                                       6, /* group management frames: BIP-CMAC-128 */
+                                       kIeRsnxe,
+                                       1,
+                                       1u << 5}; /* hash-to-element */
+    static_assert(sizeof(kSae) == kOwnRsnMax);
+    const uint32_t n = proof == Proof::kPsk   ? kRsnElement
+                       : proof == Proof::kSae ? kOwnRsnMax - 3
+                                              : kOwnRsnMax;
+    copy(out, proof == Proof::kPsk ? kPsk : kSae, n);
+    return n;
 }
 
 bool joinable(const Bss &b) noexcept {
     return (b.security == Security::kWpa2Psk || b.security == Security::kWpa2Wpa3) && (b.rsn.akm & kAkmPsk) &&
            b.rsn.group == kCipherCcmp && (b.rsn.pairwise & (1u << kCipherCcmp)) &&
            !(b.rsn.capabilities & kMfpRequired);
+}
+
+bool joinable_sae(const Bss &b) noexcept {
+    return (b.security == Security::kWpa3Sae || b.security == Security::kWpa2Wpa3) && (b.rsn.akm & kAkmSae) &&
+           b.rsn.group == kCipherCcmp && (b.rsn.pairwise & (1u << kCipherCcmp)) &&
+           (b.rsn.capabilities & kMfpCapable) && b.rsn_len;
 }
 
 namespace {
@@ -258,7 +304,23 @@ uint32_t build_auth(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6]) 
     return at + 6;
 }
 
-uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &b, bool ht, bool long_ampdu) noexcept {
+uint32_t build_auth_body(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6], const uint8_t *body,
+                         uint32_t len) noexcept {
+    const uint32_t at = header(out, 0xb0, own, bssid);
+    copy(out + at, body, len);
+    return at + len;
+}
+
+uint32_t build_sa_query(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6], bool answer,
+                        uint16_t id) noexcept {
+    const uint32_t at = header(out, 0xd0, own, bssid);
+    out[at] = kCategorySaQuery, out[at + 1] = answer;
+    put16(out + at + 2, id);
+    return at + 4;
+}
+
+uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &b, bool ht, bool long_ampdu,
+                     Proof proof) noexcept {
     /* without `ht` a legacy station: no aggregation and no block-ack sessions to keep. No VHT or HE yet. */
     static constexpr uint8_t k2g[] = {0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24};
     static constexpr uint8_t k2gMore[] = {0x30, 0x48, 0x60, 0x6c};
@@ -277,8 +339,7 @@ uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &b, bool ht, 
         copy(out + at, k2gMore, sizeof(k2gMore));
         at += sizeof(k2gMore);
     }
-    build_rsn(out + at);
-    at += kRsnElement;
+    at += build_rsn(out + at, proof);
     if (!ht) return at;
     /* HT capabilities: 20 MHz, short guard interval, no power saving of streams, A-MSDU up to 3839 bytes;
      * MCS 0 to 15. A-MPDU up to 32 KiB with 2 us between frames; with the large receive ring 64 KiB and Linux's
@@ -358,14 +419,35 @@ bool wmm_parameters(const uint8_t *ies, uint32_t size, Edca (&out)[4]) noexcept 
 
 } // namespace
 
-MgmtInfo parse_mgmt(const uint8_t *frame, uint32_t len, const uint8_t own[6], const uint8_t bssid[6]) noexcept {
+namespace {
+/* Where a management frame's body starts: with the order bit an HT control field sits behind the header. */
+uint32_t mgmt_body(const uint8_t *frame) noexcept {
+    return kMacHeader + (!(frame[0] & 0x0c) && (frame[1] & 0x80) ? 4u : 0u);
+}
+} // namespace
+
+bool robust(const uint8_t *frame, uint32_t len) noexcept {
+    if (len < kMacHeader) return false;
+    const uint32_t head = mgmt_body(frame);
+    if (frame[0] == 0xc0 || frame[0] == 0xa0) return true;
+    if (frame[0] != 0xd0) return false;
+    if ((frame[1] & 0x40) || len <= head) return true;
+    /* 802.11-2020 table 9-51: public, HT, unprotected WNM, self-protected, unprotected DMG, VHT, unprotected S1G,
+     * HE, vendor-specific */
+    static constexpr uint8_t kOpen[] = {4, 7, 11, 15, 20, 21, 22, 30, 127};
+    for (const uint8_t category : kOpen)
+        if (frame[head] == category) return false;
+    return true;
+}
+
+MgmtInfo parse_mgmt(const uint8_t *frame, uint32_t len, const uint8_t own[6], const uint8_t bssid[6],
+                    bool decrypted) noexcept {
     MgmtInfo m{};
-    if (len < kMacHeader + 2 || (frame[1] & 0x40)) return m; /* protected frames are the card's business */
+    if (len < kMacHeader + 2 || ((frame[1] & 0x40) && !decrypted)) return m;
     static constexpr uint8_t kAll[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
     const bool to_us = same(frame + 4, own), to_all = same(frame + 4, kAll);
     if (!same(frame + 10, bssid) || !(to_us || to_all)) return m;
-    /* the order bit of a management frame: an HT control field sits between the header and the body */
-    const uint32_t head = kMacHeader + (!(frame[0] & 0x0c) && (frame[1] & 0x80) ? 4u : 0u);
+    const uint32_t head = mgmt_body(frame);
     if (len < head + 2) return m;
     const uint8_t *body = frame + head;
     const uint32_t n = len - head;
@@ -390,6 +472,9 @@ MgmtInfo parse_mgmt(const uint8_t *frame, uint32_t len, const uint8_t own[6], co
             m.initiator = le16(body + 2) & 1u << 11;
             m.tid = static_cast<uint8_t>(le16(body + 2) >> 12);
         }
+    } else if (frame[0] == 0xd0 && to_us && n >= 4 && body[0] == kCategorySaQuery && body[1] < 2) {
+        m.kind = body[1] ? Mgmt::kSaAnswer : Mgmt::kSaQuery;
+        m.query = static_cast<uint16_t>(le16(body + 2));
     } else if (frame[0] == 0xb0 && to_us && n >= 6) {
         m.kind = Mgmt::kAuth;
         m.algorithm = static_cast<uint16_t>(le16(body));

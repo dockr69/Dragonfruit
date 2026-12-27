@@ -12,6 +12,7 @@
 #include "../malum-kext/mt7925_bt_usb.hpp"
 #include "../malum-kext/mt7925_link.hpp"
 #include "../malum-kext/q8b_wifi_hw.hpp"
+#include "../malum-kext/wifi_native_sae.hpp"
 #include "../malum-kext/wifi_native_wpa2.hpp"
 
 namespace card {
@@ -43,7 +44,15 @@ void scan_done() {
 }
 
 using malum::wifi_native::native::aes128_encrypt_block;
+using malum::wifi_native::native::SaeExchange;
 using malum::wifi_native::native::Wpa2Supplicant;
+
+/* not the station's numbers */
+void ap_random(void *out, uint32_t bytes) {
+    static uint8_t next = 0x51;
+    for (uint32_t i = 0; i < bytes; ++i)
+        static_cast<uint8_t *>(out)[i] = next = static_cast<uint8_t>(next * 5 + 7);
+}
 
 /* The access point of beacon(1, ...) with its half of the WPA2 handshake (IEEE 802.11 12.7). */
 struct AccessPoint {
@@ -58,6 +67,50 @@ struct AccessPoint {
     uint64_t replay = 0, pn = 0;
     std::vector<Bytes> data; /* what reached it besides EAPOL */
     std::vector<bool> data_protected;
+    /* WPA3: the exchange is symmetric, so the driver's own code plays the other side; tests/test_wifi_sae.py holds it
+     * against an independent one */
+    const char *sae_password = nullptr;
+    SaeExchange sae;
+
+    uint16_t version() const { return sae_password ? 0 : 2; }
+    void mic(const Bytes &e, uint8_t (&out)[16]) const {
+        uint8_t d[20];
+        if (sae_password)
+            Wpa2Supplicant::aes_cmac(ptk, e.data(), e.size(), d);
+        else
+            Wpa2Supplicant::hmac_sha1(ptk, 16, e.data(), e.size(), d);
+        memcpy(out, d, 16);
+    }
+    void sae_message(const Bytes &f) {
+        const auto reply = [this] {
+            const auto b = sae.frame();
+            management(0xb0, Bytes(b.bytes, b.bytes + b.count));
+        };
+        if (f[26] == 1) {
+            const auto *p = reinterpret_cast<const uint8_t *>(sae_password);
+            CHECK(sae.start({p, strlen(sae_password)}, {reinterpret_cast<const uint8_t *>("test"), 4}, kBssid,
+                            station, f[28] == 126, ap_random));
+            reply();
+            CHECK(sae.input({f.data() + 24, f.size() - 24}) == SaeExchange::Step::Send);
+        } else if (sae.input({f.data() + 24, f.size() - 24}) == SaeExchange::Step::Accepted) {
+            memcpy(pmk, sae.pmk(), 32);
+            reply();
+        } else {
+            management(0xb0, {3, 0, 2, 0, 15, 0});
+        }
+    }
+    void derive(const uint8_t *snonce) {
+        if (!sae_password) {
+            Wpa2Supplicant::derive_ptk(pmk, kBssid, station, anonce, snonce, ptk);
+            return;
+        }
+        const bool ap_first = memcmp(kBssid, station, 6) < 0, a_first = memcmp(anonce, snonce, 32) < 0;
+        Bytes c;
+        const auto add = [&c](const uint8_t *p, size_t n) { c.insert(c.end(), p, p + n); };
+        add(ap_first ? kBssid : station, 6), add(ap_first ? station : kBssid, 6);
+        add(a_first ? anonce : snonce, 32), add(a_first ? snonce : anonce, 32);
+        malum::wifi_native::native::kdf_sha256(pmk, "Pairwise key expansion", c.data(), c.size(), ptk, 384);
+    }
 
     AccessPoint() {
         for (int i = 0; i < 32; ++i) {
@@ -108,10 +161,11 @@ struct AccessPoint {
                           static_cast<uint8_t>(ssn << 4), static_cast<uint8_t>(ssn >> 4)});
     }
 
-    void key_message(uint16_t info, const Bytes &key_data, bool mic, bool nonce) {
+    void key_message(uint16_t info, const Bytes &key_data, bool with_mic, bool nonce) {
         Bytes e(99, 0);
         e[0] = 2, e[1] = 3, e[4] = 2;
         const size_t body = 95 + key_data.size();
+        info = static_cast<uint16_t>((info & ~7u) | version());
         e[2] = static_cast<uint8_t>(body >> 8), e[3] = static_cast<uint8_t>(body);
         e[5] = static_cast<uint8_t>(info >> 8), e[6] = static_cast<uint8_t>(info);
         e[8] = 16;
@@ -121,16 +175,18 @@ struct AccessPoint {
         if (nonce) memcpy(&e[17], anonce, 32);
         e[97] = static_cast<uint8_t>(key_data.size() >> 8), e[98] = static_cast<uint8_t>(key_data.size());
         e.insert(e.end(), key_data.begin(), key_data.end());
-        if (mic) {
-            uint8_t d[20];
-            Wpa2Supplicant::hmac_sha1(ptk, 16, e.data(), e.size(), d);
+        if (with_mic) {
+            uint8_t d[16];
+            mic(e, d);
             memcpy(&e[81], d, 16);
         }
         ethernet(0x888e, e);
     }
     /* RFC 3394 with the key encryption key */
     Bytes wrapped(bool with_rsn) {
-        Bytes p = with_rsn ? element(48, rsn_body({2})) : Bytes();
+        Bytes p = with_rsn ? element(48, sae_password ? rsn_body({2, 8}, 0x80) : rsn_body({2})) : Bytes();
+        if (with_rsn && sae_password) p.insert(p.end(), {244, 1, 0x20}); /* as in the beacon */
+        if (sae_password) p.insert(p.end(), {0xdd, 28, 0, 15, 172, 9, 4, 0}), p.insert(p.end(), 6 + 16, 5);
         p.insert(p.end(), {0xdd, 22, 0, 15, 172, 1, gtk_index, 0});
         p.insert(p.end(), gtk, gtk + 16);
         if (p.size() % 8) {
@@ -155,10 +211,10 @@ struct AccessPoint {
     }
     bool mic_ok(const Bytes &f) {
         Bytes e(f.begin() + 14, f.end());
-        uint8_t got[16], d[20];
+        uint8_t got[16], d[16];
         memcpy(got, &e[81], 16);
         memset(&e[81], 0, 16);
-        Wpa2Supplicant::hmac_sha1(ptk, 16, e.data(), e.size(), d);
+        mic(e, d);
         return !memcmp(got, d, 16);
     }
     void message1() { key_message(0x008a, {}, false, true); }
@@ -171,7 +227,10 @@ struct AccessPoint {
             if (f[0] == 0xc0) ++deauths;
             if (f[0] == 0xb0) {
                 ++auths;
-                if (!silent_auth) management(0xb0, {0, 0, 2, 0, static_cast<uint8_t>(auth_status), 0});
+                if (sae_password)
+                    sae_message(f);
+                else if (!silent_auth)
+                    management(0xb0, {0, 0, 2, 0, static_cast<uint8_t>(auth_status), 0});
             }
             if (f[0] == 0x00) {
                 m4 = 0;
@@ -201,19 +260,19 @@ struct AccessPoint {
         }
         CHECK(f.size() >= 14 + 99);
         const uint16_t info = static_cast<uint16_t>(f[19] << 8 | f[20]);
-        if (info == 0x010a) { /* message 2: its nonce completes the pairwise key */
+        if (info == (0x0108 | version())) { /* message 2: its nonce completes the pairwise key */
             ++m2;
-            Wpa2Supplicant::derive_ptk(pmk, kBssid, station, anonce, f.data() + 14 + 17, ptk);
+            derive(f.data() + 14 + 17);
             if (silent_m2) return;
             if (!mic_ok(f)) { /* another password: what a real access point does */
                 management(0xc0, {15, 0});
                 return;
             }
             key_message(0x13ca, wrapped(true), true, true);
-        } else if (info == 0x030a) {
+        } else if (info == (0x0308 | version())) {
             CHECK(mic_ok(f));
             ++m4;
-        } else if (info == 0x0302) {
+        } else if (info == (0x0300 | version())) {
             CHECK(mic_ok(f) && protect);
             ++g2;
         }
