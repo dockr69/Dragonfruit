@@ -83,8 +83,8 @@ int main(int argc, char **argv) {
         }
         CHECK(dma_stop(d.io) == Err::kOk && !(f.get(kGloCfg) & (kTxDmaEn | kRxDmaEn)));
     } else if (s == "large_pool") {
-        static_assert(MQ8B_WIFI_DMA_MAGIC == kPoolMagic);
-        CHECK(MQ8B_WIFI_DMA_BYTES == kPoolLargeBytes);
+        CHECK(MQ8B_WIFI_DMA_BYTES ==
+              kPoolBytes); /* the loader here reserves the small pool, without a mark */
         CHECK(pool_bytes(kPoolMagic, kPoolLargeBytes, true) == kPoolLargeBytes);
         CHECK(pool_bytes(kPoolMagic, 2 * kPoolLargeBytes, true) == kPoolLargeBytes);
         CHECK(pool_bytes(kPoolMagic, kPoolLargeBytes, false) == kPoolBytes); /* not wanted: as before */

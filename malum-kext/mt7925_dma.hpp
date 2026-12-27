@@ -19,10 +19,10 @@ inline constexpr uint32_t kDescBytes = 16, kRingSpacing = 0x400;
 inline constexpr uint32_t kWmBufBytes = 0x800, kFwdlBufBytes = 0x1000, kRxBufBytes = 0x800;
 inline constexpr uint32_t kWmBufs = 0x4000, kFwdlBufs = 0x10000, kRxMcuBufs = 0x20000, kRxDataBufs = 0x30000;
 inline constexpr uint32_t kPoolBytes = 0x40000; /* what every loader reserves */
-/* A loader that reserves more says so at the start of the memory (q8b_layout.h). Then the data ring and the frame
+/* A loader that reserves more says so at the start of the memory: kPoolMagic, then the size. Then the data ring and the frame
  * buffers move behind the first kPoolBytes and are large enough for block-ack windows of 64 frames. */
 inline constexpr uint32_t kPoolLargeBytes = 0x100000;
-inline constexpr uint64_t kPoolMagic = 0x3142414d44494d57ull; /* q8b_layout.h MQ8B_WIFI_DMA_MAGIC */
+inline constexpr uint64_t kPoolMagic = 0x3142414d44494d57ull;
 inline constexpr uint32_t kRxLargeEntries = 128, kTxFramesMax = 128;
 inline constexpr uint32_t kTxBufsLarge = 0x40000, kRxDataLarge = 0x80000;
 /* How much of the DMA memory to use, from its first two words; `wanted`: the caller has use for more. */

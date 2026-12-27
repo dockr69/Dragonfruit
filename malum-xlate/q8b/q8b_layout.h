@@ -17,15 +17,8 @@
 /* The audio DSP's sample buffer: one page of XNU's, so that nothing else is mapped with it. The DSP's addresses have
  * 32 bits of memory and the stream index above them (Linux q6apm-dai.c), and XNU's memory starts at 5 GiB. */
 #define MQ8B_AUDIO_BUF_BYTES MQ8B_XNU_PAGE
-/* DMA rings and buffers of the MT7925, which addresses 32 bits (mt7925_dma.hpp kPoolLargeBytes) */
-#define MQ8B_WIFI_DMA_BYTES 0x100000ULL
-#define MQ8B_WIFI_DMA_MAGIC 0x3142414d44494d57ULL
-/* Says at the start of that memory how much there is. The kext takes more than the 256 KiB of earlier loaders only
- * if it finds this, so either of the two may be older than the other. */
-static inline void mq8b_wifi_dma_mark(uint64_t *at) {
-    at[0] = MQ8B_WIFI_DMA_MAGIC;
-    at[1] = MQ8B_WIFI_DMA_BYTES;
-}
+/* DMA rings and buffers of the MT7925, which addresses 32 bits (mt7925_dma.hpp kPoolBytes) */
+#define MQ8B_WIFI_DMA_BYTES 0x40000ULL
 
 struct mq8b_region {
     uint64_t start;

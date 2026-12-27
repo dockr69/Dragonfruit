@@ -398,9 +398,6 @@ int main(int argc, char **argv) {
         printf("%llx\n", (unsigned long long)mq8b_fixup_value(MQ8B_FIX_WIFI_DMA, &rt));
         printf("%llx %llx\n", (unsigned long long)mq8b_fixup_value(MQ8B_FIX_WIFI_BAR0, &rt),
                (unsigned long long)mq8b_fixup_value(MQ8B_FIX_WIFI_BAR0_SIZE, &rt));
-        uint64_t head[2] = {0, 0};
-        mq8b_wifi_dma_mark(head);
-        printf("%llx %llx\n", (unsigned long long)head[0], (unsigned long long)head[1]);
         return 0;
     }
     if (argc == 12 && !strcmp(argv[1], "fb")) {
