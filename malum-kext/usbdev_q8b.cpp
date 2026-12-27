@@ -60,6 +60,7 @@ uint32_t g_ctrl_out_len = 0u;
 bool g_on_bus = false;
 bool g_quiesced = false; /* shutdown_q8b: off the bus for good, goOnBus no longer reconnects */
 bool g_stats_on = false; /* boot arg malum_usb_stats=1 */
+bool g_reported = false; /* the last stats tick logged its lines */
 /* The stats rings are ~9 KiB: the RW slot is a fixed 24 KiB shared by every driver, so this goes on the
  * heap (kheap.hpp), allocated in start() when the switch is on. */
 usb_stats::UsbStats *g_stats = nullptr;
@@ -420,6 +421,7 @@ IOReturn gated_event(OSObject *, void *kind, void *a, void *b, void *c) noexcept
         if (!g_stats_on) break;
         char line[256], in[256];
         if (!g_stats->report(now_usec(), line, sizeof(line), in, sizeof(in))) break;
+        g_reported = true;
         klog("[Q8B-USB] %s\n", line);
         if (in[0] != '\0') klog("[Q8B-USB] %s\n", in);
         break;
@@ -593,9 +595,11 @@ void on_complete(uint8_t addr, uint32_t actual, bool ok, uint32_t ticket) noexce
     run_gated(4u, addr, actual, (static_cast<uintptr_t>(ticket) << 1) | (ok ? 1u : 0u));
 }
 
-void stats_tick() noexcept {
-    if (!g_stats_on) return;
+bool stats_tick() noexcept {
+    if (!g_stats_on) return false;
+    g_reported = false;
     run_gated(5u);
+    return g_reported;
 }
 
 bool register_classes() noexcept {

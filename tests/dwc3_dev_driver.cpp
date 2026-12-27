@@ -2,6 +2,7 @@
 // The model records every register write; DCTL.CSFTRST and DEPCMD.CMDACT clear on their own unless a case
 // says otherwise, and events are injected into the event buffer as the hardware would write them.
 #include "dwc3_dev.hpp"
+#include "dwc3_fifo.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -760,6 +761,188 @@ bool single_request_trace_unchanged() {
     return true;
 }
 
+/* ---- bulk IN transmit FIFO ---- */
+
+constexpr uint32_t GHWPARAMS0 = 0xc140, GHWPARAMS1 = 0xc144, GHWPARAMS3 = 0xc14c, GHWPARAMS6 = 0xc158,
+                   GHWPARAMS7 = 0xc15c, GTXFIFOSIZ = 0xc300;
+/* The depths the Q8B's firmware leaves: 16 FIFOs that fill all 3462 words of 8 bytes. */
+constexpr uint32_t kFactory[16] = {67, 781, 131, 781, 131, 261, 131, 131, 131, 131, 131, 131, 131, 131, 131, 131};
+
+void board_fifos(uint32_t ram = 3462u, uint32_t base = 0u) {
+    g_core[GHWPARAMS0] = 64u << 8;
+    g_core[GHWPARAMS3] = 16u << 18;
+    g_core[base ? GHWPARAMS6 : GHWPARAMS7] = base ? ram << 16 : ram;
+    g_core[GHWPARAMS1] = base ? 1u << 23 : 0u;
+    uint32_t at = base;
+    for (uint32_t n = 0; n < 16u; ++n) {
+        g_core[GTXFIFOSIZ + 4u * n] = at << 16 | kFactory[n];
+        at += kFactory[n];
+    }
+}
+uint32_t fifo_depth(uint32_t n) { return g_core[GTXFIFOSIZ + 4u * n] & 0x7fffu; }
+uint32_t fifo_start(uint32_t n) { return g_core[GTXFIFOSIZ + 4u * n] >> 16; }
+/* Every FIFO inside the RAM, none over another. */
+bool fifos_valid(uint32_t ram = 3462u) {
+    for (uint32_t n = 0; n < 16u; ++n) {
+        if (fifo_start(n) + fifo_depth(n) > ram) return false;
+        for (uint32_t m = n + 1u; m < 16u; ++m)
+            if (fifo_depth(n) && fifo_depth(m) && fifo_start(n) < fifo_start(m) + fifo_depth(m) &&
+                fifo_start(m) < fifo_start(n) + fifo_depth(n))
+                return false;
+    }
+    return true;
+}
+int fifo_writes(int from) {
+    int n = 0;
+    for (size_t i = static_cast<size_t>(from); i < g_writes.size(); ++i)
+        n += g_writes[i].core && g_writes[i].off >= GTXFIFOSIZ && g_writes[i].off < GTXFIFOSIZ + 64u;
+    return n;
+}
+void connect_at(uint32_t speed) {
+    g_core[DSTS] = speed;
+    inject(dev_event(1)); /* bus reset, then connect done */
+    inject(dev_event(2));
+    (void)dwc3::dev_poll();
+}
+bool fifo_start_up(uint32_t speed, uint32_t ram = 3462u, uint32_t base = 0u) {
+    board_fifos(ram, base);
+    dwc3::Env e = env();
+    e.speed = 4u;
+    if (!dwc3::dev_init(e)) return false;
+    dwc3::dev_backend().connect(true);
+    connect_at(speed);
+    return true;
+}
+
+bool fifo_plan_of_the_board() {
+    dwc3::FifoPlan p{};
+    CHECK(dwc3::plan_tx_fifos(67u, 3462u, 8u, 16u, p));
+    CHECK(p.packets == 16u && p.bulk_depth == 2081u && p.bulk_start == 3462u - 2081u);
+    for (uint32_t n = 1; n < 16u; ++n)
+        CHECK(p.depth[n] == (n <= 9u ? 131u : 19u));
+    CHECK(p.start[1] == 67u && p.start[15] + p.depth[15] <= p.bulk_start);
+    return true;
+}
+
+/* Any RAM size: what is planned lies inside it without overlap and every FIFO holds a 128 byte packet; where not even
+ * two 1 KiB packets fit beside that, nothing is planned. */
+bool fifo_plan_limits() {
+    dwc3::FifoPlan p{};
+    uint32_t planned = 0;
+    for (uint32_t ram = 0; ram < 6000u; ++ram) {
+        if (!dwc3::plan_tx_fifos(67u, ram, 8u, 16u, p)) {
+            CHECK(ram < 67u + 15u * 19u + 261u);
+            continue;
+        }
+        ++planned;
+        CHECK(p.packets >= 2u && p.packets <= 16u && p.bulk_depth == p.packets * 130u + 1u);
+        uint32_t at = 67u;
+        for (uint32_t n = 1; n < 16u; ++n) {
+            CHECK(p.start[n] == at && p.depth[n] >= 19u);
+            at += p.depth[n];
+        }
+        CHECK(at <= p.bulk_start && p.bulk_start + p.bulk_depth == ram);
+    }
+    CHECK(planned != 0u);
+    CHECK(dwc3::plan_tx_fifos(67u, 1000u, 8u, 16u, p) && p.packets == 4u);
+    CHECK(!dwc3::plan_tx_fifos(67u, 3462u, 0u, 16u, p) && !dwc3::plan_tx_fifos(67u, 3462u, 8u, 1u, p));
+    CHECK(!dwc3::plan_tx_fifos(67u, 3462u, 8u, 17u, p) && !dwc3::plan_tx_fifos(4000u, 3462u, 8u, 16u, p));
+    return true;
+}
+
+/* SuperSpeed: the bulk IN endpoint gets 16 packets; the interrupt IN endpoint activated after it moves only its own
+ * FIFO, and so does activating again. */
+bool fifo_bulk_in_gets_16_packets() {
+    CHECK(fifo_start_up(4u));
+    const auto hw = dwc3::dev_backend();
+    CHECK(fifos_valid() && fifo_depth(0) == 67u);
+    int before = static_cast<int>(g_writes.size());
+    CHECK(hw.activate(0x82, 2, 1024));
+    CHECK(fifo_depth(2) == 2081u && fifos_valid() && fifo_writes(before) == 1);
+    CHECK(dwc3::dev_bulk_in_fifo().num == 2u && dwc3::dev_bulk_in_fifo().packets == 16u);
+    CHECK(dwc3::dev_bulk_in_fifo().depth == 2081u && dwc3::dev_bulk_in_fifo().ram == 3462u);
+    before = static_cast<int>(g_writes.size());
+    CHECK(hw.activate(0x81, 3, 64));
+    CHECK(fifo_depth(1) == 131u && fifo_depth(2) == 2081u && fifos_valid() && fifo_writes(before) <= 1);
+    CHECK(hw.queue(0x81, 0x90000000ull, 16, false));
+    before = static_cast<int>(g_writes.size());
+    CHECK(hw.activate(0x82, 2, 1024)); /* again, with the interrupt transfer running */
+    CHECK(fifo_depth(2) == 2081u && fifos_valid() && fifo_writes(before) <= 1);
+    CHECK(find(true, GTXFIFOSIZ + 4u, 0, before) < 0);
+    return true;
+}
+
+/* USB 3 -> USB 2 -> USB 3, and new configurations: the layout stays valid and the bulk FIFO stays large. */
+bool fifo_survives_speed_changes() {
+    CHECK(fifo_start_up(4u));
+    const auto hw = dwc3::dev_backend();
+    for (const uint32_t speed : {4u, 0u, 5u, 0u}) {
+        connect_at(speed);
+        CHECK(fifos_valid());
+        CHECK(hw.activate(0x82, 2, 512) && hw.activate(0x81, 3, 64));
+        CHECK(fifo_depth(2) == 2081u && fifo_depth(1) == 131u && fifos_valid());
+        hw.deactivate(0x82);
+        hw.deactivate(0x81);
+    }
+    return true;
+}
+
+/* USB 2 without SuperSpeed before: the hardware's sizes stay. */
+bool fifo_left_alone_at_high_speed() {
+    CHECK(fifo_start_up(0u));
+    const auto hw = dwc3::dev_backend();
+    CHECK(hw.activate(0x82, 2, 512) && hw.activate(0x81, 3, 64));
+    CHECK(fifo_writes(0) == 0 && dwc3::dev_bulk_in_fifo().packets == 1u);
+    return true;
+}
+
+/* Only one bulk IN endpoint has the large area; the next takes it when the first is gone. */
+bool fifo_second_bulk_in() {
+    CHECK(fifo_start_up(4u));
+    const auto hw = dwc3::dev_backend();
+    CHECK(hw.activate(0x82, 2, 1024) && hw.activate(0x84, 2, 1024));
+    CHECK(fifo_depth(2) == 2081u && fifo_depth(4) == 131u && fifos_valid());
+    CHECK(dwc3::dev_bulk_in_fifo().num == 4u && dwc3::dev_bulk_in_fifo().packets == 1u);
+    hw.deactivate(0x82);
+    CHECK(hw.activate(0x84, 2, 1024));
+    CHECK(fifo_depth(4) == 2081u && fifo_depth(2) == 131u && fifos_valid());
+    return true;
+}
+
+/* A connect done while an IN transfer runs moves nothing; TXFRAMNUM (bit 15) is kept. */
+bool fifo_not_moved_under_a_transfer() {
+    CHECK(fifo_start_up(0u));
+    const auto hw = dwc3::dev_backend();
+    CHECK(hw.activate(0x83, 3, 64) && hw.queue(0x83, 0x90000000ull, 16, false));
+    g_core[DSTS] = 4u;
+    int before = static_cast<int>(g_writes.size());
+    inject(dev_event(2));
+    (void)dwc3::dev_poll();
+    CHECK(fifo_writes(before) == 0);
+    hw.abort(0x83);
+    g_core[GTXFIFOSIZ + 8u] |= 1u << 15;
+    connect_at(4u);
+    CHECK(hw.activate(0x82, 2, 1024));
+    CHECK(fifo_depth(2) == 2081u && (g_core[GTXFIFOSIZ + 8u] & (1u << 15)) && fifos_valid());
+    return true;
+}
+
+/* Little RAM and RAM shared with the receive FIFO; an endpoint whose packet does not fit its FIFO is refused. */
+bool fifo_small_and_single_port_ram() {
+    CHECK(fifo_start_up(4u, 4000u, 512u));
+    auto hw = dwc3::dev_backend();
+    CHECK(hw.activate(0x82, 2, 1024));
+    CHECK(fifo_depth(2) == 2081u && fifo_start(1) == 579u && fifos_valid(4000u));
+    g_writes.clear();
+    CHECK(fifo_start_up(4u, 1000u));
+    hw = dwc3::dev_backend();
+    g_writes.clear();
+    CHECK(hw.activate(0x82, 2, 1024));
+    CHECK(fifo_depth(2) == 521u && dwc3::dev_bulk_in_fifo().packets == 4u);
+    CHECK(!hw.activate(0x8a, 3, 512) && hw.activate(0x8b, 3, 64));
+    return true;
+}
+
 struct Case {
     const char *name;
     bool (*fn)();
@@ -794,6 +977,14 @@ const Case kCases[] = {
     {"end_transfer_is_waited_for", end_transfer_is_waited_for},
     {"activity_counts_queue_and_events", activity_counts_queue_and_events},
     {"poll_delay_policy", poll_delay_policy},
+    {"fifo_plan_of_the_board", fifo_plan_of_the_board},
+    {"fifo_plan_limits", fifo_plan_limits},
+    {"fifo_bulk_in_gets_16_packets", fifo_bulk_in_gets_16_packets},
+    {"fifo_survives_speed_changes", fifo_survives_speed_changes},
+    {"fifo_left_alone_at_high_speed", fifo_left_alone_at_high_speed},
+    {"fifo_second_bulk_in", fifo_second_bulk_in},
+    {"fifo_not_moved_under_a_transfer", fifo_not_moved_under_a_transfer},
+    {"fifo_small_and_single_port_ram", fifo_small_and_single_port_ram},
     {"single_request_trace_unchanged", single_request_trace_unchanged},
 };
 

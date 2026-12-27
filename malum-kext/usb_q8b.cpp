@@ -56,6 +56,19 @@ uint32_t g_probe = 0u;
 uint64_t g_core_base = 0u;
 void usb3_probe_run(uint32_t level, uint64_t core_base) noexcept;
 
+/* The bulk IN FIFO, whenever the network opens, and with malum_usb_stats=1 again after each stats line so it is still
+ * in the kernel's message buffer. */
+uint8_t g_fifo_opens = 0u;
+void log_bulk_fifo(const dwc3::BulkInFifo &f) noexcept {
+    klog("[Q8B-USB] bulk IN FIFO %u: %u words, %u of 16 packets of 1 KiB (RAM %u words)\n", f.num, f.depth, f.packets,
+         f.ram);
+}
+void log_stats_extra() noexcept {
+    const dwc3::RingCounts c = dwc3::dev_take_in_ring_counts();
+    klog("[Q8B-USB] IN ring: reaps=%u ntbs=%u dry=%u left=%u\n", c.reaps, c.done, c.dry, c.left);
+    log_bulk_fifo(dwc3::dev_bulk_in_fifo());
+}
+
 /* a bounded timer sleep, as the network and bluetooth workers use it: the wait is queued before the
  * block, so the deadline always ends it and no core spins. Honest note: sub-millisecond granularity depends
  * on the kernel's timer tick; with a 1 ms tick the fast path degrades to 1 ms, which the stats show. */
@@ -79,7 +92,12 @@ void poll_thread(void *) noexcept {
             usb3_probe_run(g_probe, g_core_base);
             g_probe = 0u;
         }
-        usbdev_q8b::stats_tick(); /* the throughput line, when malum_usb_stats=1 */
+        if (usbdev_q8b::stats_tick()) log_stats_extra(); /* the throughput lines, when malum_usb_stats=1 */
+        const dwc3::BulkInFifo fifo = dwc3::dev_bulk_in_fifo();
+        if (fifo.opens != g_fifo_opens) {
+            g_fifo_opens = fifo.opens;
+            log_bulk_fifo(fifo);
+        }
         if (!g_irq_mode) { /* off: exactly the old sleep */
             kpi_IOSleep(1u);
             continue;

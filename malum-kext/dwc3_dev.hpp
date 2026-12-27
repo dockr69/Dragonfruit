@@ -80,6 +80,23 @@ inline uint32_t poll_delay_us(uint64_t activity_age_us, bool superspeed = false)
  * reads it without the lock). dev_init leaves it running: it only ever grows. */
 uint64_t dev_activity() noexcept;
 
+/* The bulk IN endpoint's transmit FIFO as it was last opened: FIFO number, its words, the 1 KiB packets they hold,
+ * the words of the whole RAM, and how often one has been opened (the poll thread logs on a change). From the first
+ * SuperSpeed connection on, the FIFOs are laid out anew (dwc3_fifo.hpp); before that the hardware's sizes stay. */
+struct BulkInFifo {
+    uint16_t depth, ram;
+    uint8_t num, packets, opens;
+};
+BulkInFifo dev_bulk_in_fifo() noexcept;
+
+/* Reaps of bulk IN rings, for malum_usb_stats, since the last call: passes that found requests done, how many they
+ * found, how many of those passes found every queued one done (dry: the controller had nothing left), and the
+ * requests the others still had with the controller. Poll thread only, which also writes them. */
+struct RingCounts {
+    uint32_t reaps, done, dry, left;
+};
+RingCounts dev_take_in_ring_counts() noexcept;
+
 /* The host is connected at SuperSpeed or SuperSpeed Plus. */
 bool dev_superspeed() noexcept;
 

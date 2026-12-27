@@ -183,6 +183,36 @@ bool ntb_datagram_count() {
     return true;
 }
 
+/* Apple's own format between Apple hosts and devices ("ncmx"), as the kernelcache's AppleUSBNCMDecoder reads
+ * it: a 16 byte header whose word at 12 is the first entry; each entry is 44 bytes, "ncxt" or "ncxr", the next
+ * entry's offset from this one at 4 (0: last), the frame's offset from the entry at 8, its length at 12. */
+bool ntb_datagram_count_apple() {
+    uint8_t b[256] = {};
+    const auto put = [&b](uint32_t at, uint32_t v) {
+        for (uint32_t i = 0; i < 4u; ++i)
+            b[at + i] = static_cast<uint8_t>(v >> 8u * i);
+    };
+    std::memcpy(b, "ncmx", 4);
+    put(4, 16u);
+    put(8, 200u);
+    put(12, 16u);
+    std::memcpy(b + 16, "ncxt", 4);
+    put(20, 80u);
+    put(24, 44u);
+    put(28, 20u);
+    std::memcpy(b + 96, "ncxr", 4);
+    put(104, 44u);
+    put(108, 20u);
+    CHECK(usb_stats::ntb_datagrams(b, 200u) == 2u);
+    put(20, 4u); /* an entry inside the one before: stop, never loop */
+    CHECK(usb_stats::ntb_datagrams(b, 200u) == 1u);
+    put(20, 0xfffffff0u); /* outside */
+    CHECK(usb_stats::ntb_datagrams(b, 200u) == 1u);
+    put(12, 190u); /* first entry does not fit */
+    CHECK(usb_stats::ntb_datagrams(b, 200u) == 0u);
+    return true;
+}
+
 /* SetNtbInputSize (class request 0x86), in its 4 and 8 byte forms. */
 bool ntb_input_size_request() {
     const uint8_t setup[8] = {0x21, 0x86, 0, 0, 0, 0, 8, 0};
@@ -213,6 +243,7 @@ const Case kCases[] = {
     {"ntb_numbers", ntb_numbers},
     {"ntb_abort_forgets_time", ntb_abort_forgets_time},
     {"ntb_datagram_count", ntb_datagram_count},
+    {"ntb_datagram_count_apple", ntb_datagram_count_apple},
     {"ntb_input_size_request", ntb_input_size_request},
 };
 

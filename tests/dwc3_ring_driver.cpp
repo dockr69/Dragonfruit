@@ -591,6 +591,27 @@ bool fifo_and_backend_agree() {
     return true;
 }
 
+/* Bulk IN reaps, for malum_usb_stats: how many requests each found done, and whether the ring had nothing left
+ * (the controller was out of work). OUT and empty events are not counted; taking the counts starts them anew. */
+bool reap_counts_tell_a_dry_ring() {
+    CHECK(start(4));
+    for (uint32_t i = 0; i < 4u; ++i)
+        CHECK(g_hw.queue(0x81, buf(i), 1000, false));
+    CHECK(hw_move(3));
+    poll();
+    dwc3::RingCounts c = dwc3::dev_take_in_ring_counts();
+    CHECK(c.reaps == 1u && c.done == 1u && c.dry == 0u && c.left == 3u);
+    CHECK(hw_move(3) && hw_move(3) && hw_move(3));
+    inject(in_progress(3));
+    poll();
+    CHECK(g_hw.queue(0x02, buf(9), 512, false) && hw_move(4, 100));
+    poll();
+    c = dwc3::dev_take_in_ring_counts();
+    CHECK(c.reaps == 1u && c.done == 3u && c.dry == 1u && c.left == 0u);
+    CHECK(dwc3::dev_take_in_ring_counts().reaps == 0u);
+    return true;
+}
+
 struct Case {
     const char *name;
     bool (*fn)();
@@ -600,6 +621,7 @@ const Case kCases[] = {
     {"queues_ahead", queues_ahead},
     {"completions_follow_the_trbs", completions_follow_the_trbs},
     {"ring_wraps", ring_wraps},
+    {"reap_counts_tell_a_dry_ring", reap_counts_tell_a_dry_ring},
     {"zlp_pairs_cross_the_link", zlp_pairs_cross_the_link},
     {"short_out_packet_in_the_middle", short_out_packet_in_the_middle},
     {"abort_with_several_in_flight", abort_with_several_in_flight},

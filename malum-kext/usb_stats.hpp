@@ -68,10 +68,32 @@ struct NtbStats {
     uint32_t max_flight = 0;
 };
 
+/* Datagrams in an NTB of the format Apple's host and device drivers use between themselves ("ncmx"; layout read
+ * from AppleUSBNCMEncoder and -Decoder in the kernelcache): the header's word at 12 is the first entry, each entry is
+ * 44 bytes ("ncxt" or "ncxr", the next entry's offset from this one at 4, 0 last). Entries only move forward, so a
+ * bad block ends the walk. */
+inline uint32_t apple_ntb_datagrams(const uint8_t *p, uint32_t len) noexcept {
+    constexpr uint32_t kEntry = 44u;
+    const auto le32 = [p](uint32_t at) {
+        return static_cast<uint32_t>(p[at] | p[at + 1u] << 8 | p[at + 2u] << 16) |
+               static_cast<uint32_t>(p[at + 3u]) << 24;
+    };
+    uint32_t at = le32(12u), n = 0u;
+    while (at >= 16u && at <= len && len - at >= kEntry && p[at] == 'n' && p[at + 1u] == 'c' && p[at + 2u] == 'x' &&
+           (p[at + 3u] == 't' || p[at + 3u] == 'r')) {
+        ++n;
+        const uint32_t next = le32(at + 4u);
+        if (next < kEntry || next > len - at) break;
+        at += next;
+    }
+    return n;
+}
+
 /* Datagrams in an NTB, from the NDP its header names (NCM 1.0 §3.2, §3.3): 0 for anything that does not fit. */
 inline uint32_t ntb_datagrams(const uint8_t *p, uint32_t len) noexcept {
     const auto le16 = [p](uint32_t at) { return static_cast<uint32_t>(p[at] | p[at + 1u] << 8); };
     if (len < 16u) return 0u;
+    if (p[0] == 'n' && p[1] == 'c' && p[2] == 'm' && p[3] == 'x') return apple_ntb_datagrams(p, len);
     const bool wide = p[0] == 'n' && p[1] == 'c' && p[2] == 'm' && p[3] == 'h';
     if (!wide && !(p[0] == 'N' && p[1] == 'C' && p[2] == 'M' && p[3] == 'H')) return 0u;
     const uint32_t ndp = wide ? le16(12u) | le16(14u) << 16 : le16(10u);

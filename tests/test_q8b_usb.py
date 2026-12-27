@@ -137,6 +137,9 @@ class TestUsbStats(unittest.TestCase):
     def test_ntb_datagram_count(self):
         self.run_case("ntb_datagram_count")
 
+    def test_ntb_datagram_count_apple(self):
+        self.run_case("ntb_datagram_count_apple")
+
     def test_ntb_input_size_request(self):
         self.run_case("ntb_input_size_request")
 
@@ -205,6 +208,9 @@ class TestDwc3Ring(unittest.TestCase):
 
     def test_ring_wraps(self):
         self.run_case("ring_wraps")
+
+    def test_reap_counts_tell_a_dry_ring(self):
+        self.run_case("reap_counts_tell_a_dry_ring")
 
     def test_zlp_pairs_cross_the_link(self):
         self.run_case("zlp_pairs_cross_the_link")
@@ -339,6 +345,30 @@ class TestDwc3Dev(unittest.TestCase):
     def test_poll_delay_policy(self):
         """fast poll while activity is recent (2 ms window), the usual 1 ms otherwise."""
         self.run_case("poll_delay_policy")
+
+    def test_fifo_plan_of_the_board(self):
+        self.run_case("fifo_plan_of_the_board")
+
+    def test_fifo_plan_limits(self):
+        self.run_case("fifo_plan_limits")
+
+    def test_fifo_bulk_in_gets_16_packets(self):
+        self.run_case("fifo_bulk_in_gets_16_packets")
+
+    def test_fifo_survives_speed_changes(self):
+        self.run_case("fifo_survives_speed_changes")
+
+    def test_fifo_left_alone_at_high_speed(self):
+        self.run_case("fifo_left_alone_at_high_speed")
+
+    def test_fifo_second_bulk_in(self):
+        self.run_case("fifo_second_bulk_in")
+
+    def test_fifo_not_moved_under_a_transfer(self):
+        self.run_case("fifo_not_moved_under_a_transfer")
+
+    def test_fifo_small_and_single_port_ram(self):
+        self.run_case("fifo_small_and_single_port_ram")
 
 
 class TestDwc3Proto(unittest.TestCase):

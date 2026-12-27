@@ -19,6 +19,6 @@ void quiesce() noexcept;
 
 /* malum_usb_stats=1: the poll thread calls this about every millisecond; it reports the throughput
  * line on the work loop when a 10 s window with traffic has elapsed. Without the switch it does nothing. */
-void stats_tick() noexcept;
+bool stats_tick() noexcept; /* true: it logged the stats lines */
 
 } // namespace malum::usbdev_q8b

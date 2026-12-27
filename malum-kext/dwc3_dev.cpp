@@ -10,6 +10,7 @@
  * is done when the controller has cleared HWO in its TRBs; events only say when to look. */
 
 #include "dwc3_dev.hpp"
+#include "dwc3_fifo.hpp"
 #include "dwc3_proto.hpp"
 
 namespace malum::dwc3 {
@@ -18,10 +19,12 @@ namespace {
 
 using usbdev_q8b::UsbHw;
 
-constexpr uint32_t GCTL = 0xc110u, GUSB2PHYCFG = 0xc200u, GUSB3PIPECTL = 0xc2c0u, GRXTHRCFG = 0xc10cu, GHWPARAMS0 = 0xc140u,
+constexpr uint32_t GCTL = 0xc110u, GUSB2PHYCFG = 0xc200u, GUSB3PIPECTL = 0xc2c0u, GRXTHRCFG = 0xc10cu, GHWPARAMS0 = 0xc140u, GHWPARAMS1 = 0xc144u, GHWPARAMS3 = 0xc14cu,
+                   GHWPARAMS6 = 0xc158u, GTXFIFOSIZ0 = 0xc300u,
                    GHWPARAMS7 = 0xc15cu, GEVNTADRLO = 0xc400u, GEVNTADRHI = 0xc404u, GEVNTSIZ = 0xc408u,
                    GEVNTCOUNT = 0xc40cu, DCFG = 0xc700u, DCTL = 0xc704u, DEVTEN = 0xc708u, DSTS = 0xc70cu,
                    DALEPENA = 0xc720u;
+constexpr uint32_t kTxFifoDepthMask = 0x7fffu; /* DWC_usb31: bit 15 is TXFRAMNUM, kept */
 constexpr uint32_t kGctlPrtcapMask = 3u << 12, kGctlPrtcapDevice = 2u << 12;
 constexpr uint32_t kDctlRunStop = 1u << 31, kDctlCsftrst = 1u << 30;
 constexpr uint32_t kDcfgSpeedMask = 7u, kDcfgDevaddrMask = 0x7fu << 3;
@@ -85,6 +88,9 @@ uint32_t g_ticks = 0, g_frame = 0, g_quiet = 0, g_replugs = 0, g_off_bus = 0; /*
 bool g_ss = false, g_ss_proven = false; /* ask for Env::speed now; SuperSpeed has carried the network */
 uint32_t g_ss_fails = 0;
 uint64_t g_activity = 0; /* +1 per accepted queue call and per event pass, under the lock */
+RingCounts g_in_ring{};
+BulkInFifo g_bulk_fifo{};
+bool g_fifo_laid = false; /* the FIFOs carry our layout, so it is kept up at every speed */
 Ep0 g_ep0 = Ep0::Idle;
 Ep0Plan g_plan{};
 bool g_status_ready = false, g_status_req = false;
@@ -280,6 +286,64 @@ struct Locked {
     ~Locked() { g_env.unlock(); }
 };
 
+/* ---- transmit FIFOs (dwc3_fifo.hpp); the caller holds the lock ---- */
+
+struct FifoRam {
+    uint32_t base, words, width, count;
+};
+FifoRam fifo_ram() noexcept {
+    const uint32_t first = rd(GTXFIFOSIZ0);
+    const bool single_port = (rd(GHWPARAMS1) >> 23 & 1u) != 0u;
+    return FifoRam{(first >> 16) + (first & kTxFifoDepthMask),
+                   single_port ? rd(GHWPARAMS6) >> 16 : rd(GHWPARAMS7) & 0xffffu,
+                   ((rd(GHWPARAMS0) >> 8) & 0xffu) / 8u, (rd(GHWPARAMS3) >> 18) & 0x1fu};
+}
+
+void set_fifo(uint32_t n, uint32_t start, uint32_t depth) noexcept {
+    const uint32_t old = rd(GTXFIFOSIZ0 + 4u * n), want = start << 16 | (old & 0xffffu & ~kTxFifoDepthMask) | depth;
+    if (old != want) wr(GTXFIFOSIZ0 + 4u * n, want);
+}
+
+/* At connect done, before the host configures: every FIFO but 0 to its small place. Not under a running transfer. */
+void lay_out_fifos() noexcept {
+    const FifoRam ram = fifo_ram();
+    FifoPlan plan;
+    if (!plan_tx_fifos(ram.base, ram.words, ram.width, ram.count, plan)) return; /* the log shows what is left */
+    for (uint32_t phys = 3u; phys < 32u; phys += 2u)
+        if (g_ep[phys].busy) return;
+    for (uint32_t n = 1u; n < ram.count; ++n)
+        set_fifo(n, plan.start[n], plan.depth[n]);
+    g_fifo_laid = true;
+}
+
+/* IN endpoint num opens: the large area if it is a bulk endpoint and no other open one has it, else its small place.
+ * Only FIFOs without a transfer are written. False: the FIFO cannot hold one packet of mps. */
+bool place_fifo(uint8_t num, uint8_t type, uint16_t mps) noexcept {
+    const FifoRam ram = fifo_ram();
+    FifoPlan plan;
+    if (g_fifo_laid && plan_tx_fifos(ram.base, ram.words, ram.width, ram.count, plan) && num < ram.count) {
+        bool large = type == 2u;
+        for (uint32_t n = 1u; n < ram.count; ++n) {
+            if (n == num || (rd(GTXFIFOSIZ0 + 4u * n) >> 16) != plan.bulk_start) continue;
+            const EpState &other = g_ep[2u * n + 1u];
+            if (other.busy || (other.active && other.type == 2u))
+                large = false;
+            else
+                set_fifo(n, plan.start[n], plan.depth[n]);
+        }
+        set_fifo(num, large ? plan.bulk_start : plan.start[num], large ? plan.bulk_depth : plan.depth[num]);
+    }
+    if (ram.width == 0u || num >= ram.count) return true; /* nothing known about this FIFO */
+    const uint32_t depth = rd(GTXFIFOSIZ0 + 4u * num) & kTxFifoDepthMask;
+    if (type == 2u) {
+        const uint32_t packet = tx_fifo_words(1024u, 1u, ram.width) - 1u;
+        g_bulk_fifo = BulkInFifo{static_cast<uint16_t>(depth), static_cast<uint16_t>(ram.words), num,
+                                 static_cast<uint8_t>((depth - 1u) / packet), g_bulk_fifo.opens};
+        __atomic_store_n(&g_bulk_fifo.opens, static_cast<uint8_t>(g_bulk_fifo.opens + 1u), __ATOMIC_RELEASE);
+    }
+    return !g_fifo_laid || depth >= tx_fifo_words(mps, 1u, ram.width);
+}
+
 bool hw_activate(uint8_t addr, uint8_t type, uint16_t mps) noexcept {
     Locked l;
     const uint8_t phys = phys_of(addr), num = addr & 0x0fu;
@@ -291,6 +355,7 @@ bool hw_activate(uint8_t addr, uint8_t type, uint16_t mps) noexcept {
     const bool in = (addr & 0x80u) != 0;
     const bool queued = g_env.queue > 1u && type == 2u;
     end_transfer_on(phys); /* M5: reconfigured while a transfer runs */
+    if (in && !place_fifo(num, type, mps)) return false;
     if (!dep_cmd(phys, depcfg(phys, type, mps, in ? num : 0u, burst, false, queued)) ||
         !dep_cmd(phys, depxfercfg()))
         return false;
@@ -422,6 +487,7 @@ void device_event(const Event &e, Action *out, uint32_t &n) noexcept {
         break;
     case kDevEvtConnectDone:
         g_dsts_speed = rd(DSTS) & 7u;
+        if (g_dsts_speed >= 4u || g_fifo_laid) lay_out_fifos();
         (void)dep_cmd(0, depcfg(0, 0, ep0_mps(), 0, 0, true));
         (void)dep_cmd(1, depcfg(1, 0, ep0_mps(), 0, 0, true));
         push(out, n, Action{Action::ConnectDone, 0, true, usb_speed(), 0, {}});
@@ -608,8 +674,16 @@ void ep_event(const Event &e, Action *out, uint32_t &n) noexcept {
     if (ep.queued) {
         /* A late event of an ended transfer finds no request, or only TRBs still owned. */
         if (e.type != kEpEvtXferInProgress || !ep.busy) return;
+        const uint32_t before = g_ring[e.ep].count;
         while (g_ring[e.ep].count != 0u && ring_head_done(e.ep))
             ring_pop(e.ep, true, (e.status & 1u) == 0u, out, n);
+        const uint32_t left = g_ring[e.ep].count;
+        if ((e.ep & 1u) != 0u && before != left) {
+            ++g_in_ring.reaps;
+            g_in_ring.done += before - left;
+            g_in_ring.dry += left == 0u ? 1u : 0u;
+            g_in_ring.left += left;
+        }
         return;
     }
     if (e.type != kEpEvtXferComplete || !ep.busy) return; /* an ended transfer's late event */
@@ -658,6 +732,9 @@ bool dev_init(const Env &env) noexcept {
     g_ticks = g_frame = g_quiet = g_replugs = g_off_bus = g_ss_fails = 0u;
     g_ss = env.speed != 0u;
     g_ss_proven = false;
+    g_in_ring = RingCounts{};
+    g_bulk_fifo = BulkInFifo{};
+    g_fifo_laid = false;
     for (EpState &e : g_ep)
         e.starts = 0u;
     return core_start();
@@ -693,6 +770,20 @@ UsbHw dev_backend() noexcept {
 
 uint64_t dev_activity() noexcept {
     return __atomic_load_n(&g_activity, __ATOMIC_RELAXED);
+}
+
+BulkInFifo dev_bulk_in_fifo() noexcept {
+    /* The count first: it is released after the values, so a new count comes with them. */
+    const uint8_t opens = __atomic_load_n(&g_bulk_fifo.opens, __ATOMIC_ACQUIRE);
+    BulkInFifo f = g_bulk_fifo;
+    f.opens = opens;
+    return f;
+}
+
+RingCounts dev_take_in_ring_counts() noexcept {
+    const RingCounts c = g_in_ring;
+    g_in_ring = RingCounts{};
+    return c;
 }
 
 bool dev_superspeed() noexcept {
