@@ -138,6 +138,8 @@ int32_t start_request(uint8_t addr, void *tag, uint32_t slot) noexcept {
         klog("[Q8B-USB] ep 0x%02x: %u bytes exceed the %u-byte bounce buffer\n", addr, len, e.cap);
         return kIOReturnBadArgument;
     }
+    const bool ntb = g_stats_on && in && e.type == 2u && len != 0u;
+    const uint64_t began = ntb ? now_usec() : 0u;
     if (in && len != 0u)
         kpi_IOMemoryDescriptor_readBytes(at<IOMemoryDescriptor *>(tag, abi::kReqBuffer), 0u, b.va, len);
     /* The controller is not DMA-coherent: IN data reaches memory, OUT data finds no dirty line over it. */
@@ -146,7 +148,11 @@ int32_t start_request(uint8_t addr, void *tag, uint32_t slot) noexcept {
     const uint32_t w_length = uint32_t(g_setup[6]) | uint32_t(g_setup[7]) << 8;
     /* bulk IN: a whole number of packets ends with a ZLP; control IN: only when short of wLength (M2) */
     const bool zlp = in && whole && (e.type == 2u || (addr == 0x80u && len < w_length));
+    const uint32_t prep = ntb ? static_cast<uint32_t>(now_usec() - began) : 0u;
     const bool ok = g_hw.queue(addr, b.pa, len, zlp);
+    if (ok && ntb)
+        g_stats->record_ntb_start(now_usec(), usb_stats::ntb_datagrams(b.va, len), e.fifo.inflight + 1u,
+                                  prep);
     if (ok && g_stats_on) g_stats->record_start(addr, len, now_usec()); /* accepted starts only */
     return ok ? kIOReturnSuccess : kIOReturnError;
 }
@@ -157,10 +163,16 @@ void complete_request(uint8_t addr, void *tag, uint32_t actual, int32_t status, 
     uint8_t *va = e.bounce[slot].va;
     /* the FIFO already popped this request: the controller waits only if nothing else is in flight. */
     if (g_stats_on) g_stats->record_complete(addr, e.fifo.count != 0u && e.fifo.inflight == 0u, now_usec());
+    const bool ntb = g_stats_on && (addr & 0x80u) != 0u && e.type == 2u && status == kIOReturnSuccess;
+    if (ntb) g_stats->record_ntb_done(now_usec(), actual, e.fifo.inflight != 0u);
     void *cr = control_request();
     if (!(addr & 0x80u) && actual != 0u)
         cpu_cache_clean_inv(va, actual); /* drop lines read before the DMA */
     if (tag == kTagCtrlOutData) {
+        uint32_t bytes = 0u, datagrams = 0u;
+        if (g_stats_on && status == kIOReturnSuccess &&
+            usb_stats::ntb_input_size(g_setup, va, actual, bytes, datagrams))
+            klog("[Q8B-USB] host takes NTBs of %u bytes, %u datagrams (0: no limit)\n", bytes, datagrams);
         if (status == kIOReturnSuccess && cr) kpi_IOUSBDeviceControlRequest_inputDataPacket(cr, va, actual);
     } else if (tag == kTagCtrlOutStatus) {
         if (status == kIOReturnSuccess && cr) kpi_IOUSBDeviceControlRequest_inputDataPacket(cr, nullptr, 0u);
@@ -171,6 +183,8 @@ void complete_request(uint8_t addr, void *tag, uint32_t actual, int32_t status, 
         at<uint64_t>(tag, abi::kReqActual) = actual;
         at<IOReturn>(tag, abi::kReqStatus) = status;
         kpi_IOUSBDeviceController_completeEndpointIO(g_self, tag);
+        /* the family has queued what it had from inside that call */
+        if (ntb && e.fifo.count == 0u) g_stats->record_ntb_queue_empty(now_usec());
     }
 }
 
@@ -186,7 +200,10 @@ bool enqueue(uint8_t addr, void *tag) noexcept {
 void flush(uint8_t addr, bool restart) noexcept {
     if (ep(addr).fifo.depth > 1u && ep(addr).fifo.inflight != 0u) g_hw.abort(addr);
     epq_flush(ep(addr).fifo, addr, kIOReturnAborted, restart, kOps);
-    if (g_stats_on) g_stats->clear_pending(addr); /* an abort is no transfer end, so no wait gap */
+    if (g_stats_on) {
+        g_stats->clear_pending(addr); /* an abort is no transfer end, so no wait gap */
+        if ((addr & 0x80u) != 0u && ep(addr).type == 2u) g_stats->record_ntb_abort();
+    }
 }
 
 void flush_all() noexcept {
@@ -401,8 +418,10 @@ IOReturn gated_event(OSObject *, void *kind, void *a, void *b, void *c) noexcept
         break;
     case 5: { /* stats report: at most one line per 10 s window with traffic */
         if (!g_stats_on) break;
-        char line[256];
-        if (g_stats->report(now_usec(), line, sizeof(line))) klog("[Q8B-USB] %s\n", line);
+        char line[256], in[256];
+        if (!g_stats->report(now_usec(), line, sizeof(line), in, sizeof(in))) break;
+        klog("[Q8B-USB] %s\n", line);
+        if (in[0] != '\0') klog("[Q8B-USB] %s\n", in);
         break;
     }
     default:

@@ -128,6 +128,18 @@ class TestUsbStats(unittest.TestCase):
     def test_directions_are_separate(self):
         self.run_case("directions_are_separate")
 
+    def test_ntb_numbers(self):
+        self.run_case("ntb_numbers")
+
+    def test_ntb_abort_forgets_time(self):
+        self.run_case("ntb_abort_forgets_time")
+
+    def test_ntb_datagram_count(self):
+        self.run_case("ntb_datagram_count")
+
+    def test_ntb_input_size_request(self):
+        self.run_case("ntb_input_size_request")
+
 
 class TestUsb3Probe(unittest.TestCase):
     """The read-only USB-3 probe's register facts and decoders (boot arg malum_usb3_probe)."""

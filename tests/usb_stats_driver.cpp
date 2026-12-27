@@ -126,6 +126,76 @@ bool directions_are_separate() {
     return true;
 }
 
+/* The bulk IN side by NTB: how full, how long the controller had one, how often the queue ran empty. */
+bool ntb_numbers() {
+    usb_stats::UsbStats st;
+    st.record_start(0x82, 32000u, 1000u); /* opens the window */
+    st.record_ntb_start(1000u, 21u, 1u, 10u);
+    st.record_start(0x82, 32000u, 1010u);
+    st.record_ntb_start(1010u, 23u, 2u, 14u);
+    st.record_ntb_done(1100u, 32000u, true);
+    st.record_ntb_done(1200u, 32000u, false);
+    st.record_ntb_queue_empty(1200u);
+    st.record_start(0x82, 1000u, 1500u);
+    st.record_ntb_start(1500u, 1u, 1u, 3u);
+    st.record_ntb_done(1600u, 1000u, false);
+    char line[512], in[256];
+    CHECK(st.report(1000u + usb_stats::kWindowUs, line, sizeof(line), in, sizeof(in)));
+    std::printf("%s\n", in);
+    CHECK(std::strcmp(in, "IN ntb 10000ms: n=3 bytes/ntb=21666 dgrams/ntb=15 flight<=2 empty=1 idle=300us "
+                          "busy=300us wire=1733Mbit/s prep=9us") == 0);
+    /* the next window starts from nothing */
+    st.record_start(0x82, 100u, 2000u + usb_stats::kWindowUs);
+    CHECK(st.report(2000u + 2u * usb_stats::kWindowUs, line, sizeof(line), in, sizeof(in)));
+    CHECK(std::strcmp(in, "") == 0);
+    return true;
+}
+
+/* An abort is neither time on the wire nor an idle queue. */
+bool ntb_abort_forgets_time() {
+    usb_stats::UsbStats st;
+    st.record_start(0x82, 32000u, 1000u);
+    st.record_ntb_start(1000u, 21u, 1u, 0u);
+    st.record_ntb_abort();
+    st.record_start(0x82, 8000u, 900000u);
+    st.record_ntb_start(900000u, 5u, 1u, 0u);
+    st.record_ntb_done(900064u, 8000u, false);
+    char line[512], in[256];
+    CHECK(st.report(1000u + usb_stats::kWindowUs, line, sizeof(line), in, sizeof(in)));
+    CHECK(std::strstr(in, "idle=0us busy=64us wire=1000Mbit/s") != nullptr);
+    return true;
+}
+
+/* Datagrams in a transfer block, from its NTH and NDP (NCM 1.0 §3.2, §3.3); a bad block counts as none. */
+bool ntb_datagram_count() {
+    uint8_t b[64] = {'N', 'C', 'M', 'H', 12, 0, 0, 0, 40, 0, 12, 0, 'N', 'C', 'M', '0', 20, 0, 0, 0};
+    CHECK(usb_stats::ntb_datagrams(b, 40u) == 2u); /* wLength 20: two entries and the closing one */
+    b[16] = 200;                                   /* NDP longer than the block */
+    CHECK(usb_stats::ntb_datagrams(b, 40u) == 0u);
+    b[10] = 60; /* NDP outside the block */
+    CHECK(usb_stats::ntb_datagrams(b, 40u) == 0u);
+    uint8_t w[64] = {'n', 'c', 'm', 'h', 16,  0,   0,   0,   64, 0, 0, 0,
+                     16,  0,   0,   0,   'n', 'c', 'm', '0', 40, 0, 0, 0};
+    CHECK(usb_stats::ntb_datagrams(w, 64u) == 2u); /* NDP32: wLength 40 */
+    CHECK(usb_stats::ntb_datagrams(w, 10u) == 0u);
+    w[0] = 'x';
+    CHECK(usb_stats::ntb_datagrams(w, 64u) == 0u);
+    return true;
+}
+
+/* SetNtbInputSize (class request 0x86), in its 4 and 8 byte forms. */
+bool ntb_input_size_request() {
+    const uint8_t setup[8] = {0x21, 0x86, 0, 0, 0, 0, 8, 0};
+    const uint8_t data[8] = {0xfc, 0x7f, 0, 0, 40, 0, 0, 0};
+    uint32_t bytes = 0u, dgrams = 7u;
+    CHECK(usb_stats::ntb_input_size(setup, data, 8u, bytes, dgrams) && bytes == 32764u && dgrams == 40u);
+    CHECK(usb_stats::ntb_input_size(setup, data, 4u, bytes, dgrams) && bytes == 32764u && dgrams == 0u);
+    CHECK(!usb_stats::ntb_input_size(setup, data, 3u, bytes, dgrams));
+    const uint8_t other[8] = {0x21, 0x43, 0, 0, 0, 0, 0, 0};
+    CHECK(!usb_stats::ntb_input_size(other, data, 8u, bytes, dgrams));
+    return true;
+}
+
 struct Case {
     const char *name;
     bool (*fn)();
@@ -140,6 +210,10 @@ const Case kCases[] = {
     {"wait_gap_recorded", wait_gap_recorded},
     {"flush_clears_pending_wait", flush_clears_pending_wait},
     {"directions_are_separate", directions_are_separate},
+    {"ntb_numbers", ntb_numbers},
+    {"ntb_abort_forgets_time", ntb_abort_forgets_time},
+    {"ntb_datagram_count", ntb_datagram_count},
+    {"ntb_input_size_request", ntb_input_size_request},
 };
 
 } // namespace
