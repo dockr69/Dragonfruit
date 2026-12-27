@@ -59,6 +59,10 @@ class TestQ8bSmem(unittest.TestCase):
         """Global item 423 (adsp), cut and made printable."""
         self.scenario("reads_the_crash_reason")
 
+    def test_the_wait_ends(self) -> None:
+        """By default once ADSP and CDSP have answered; with malum_adsp_early=1 once the ADSP has."""
+        self.scenario("the_wait_ends")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,8 +1,9 @@
 /* DSP liveness probe (q8b_adsp_probe.hpp). Maps SMEM (reserved memory the loader keeps out of the managed range,
  * gate G5), logs the DSPs' SMP2P items and crash reasons and polls the SMP2P "ready" bit of the ADSP and CDSP for up
- * to 10 s, logging every change. With malum_adsp_probe=1 alone nothing in SMEM or any register is written.
- * malum_adsp_smp2p=1, implied by malum_adsp_link=1, gives a waiting ADSP the apps side of SMP2P first (item 429,
- * TCSR mutex 3, IPCC). With malum_adsp_link=1 and the ADSP alive the probe then opens the audio link
+ * to 10 s (malum_adsp_early=1: only until the ADSP has answered), logging every change. With malum_adsp_probe=1 alone
+ * nothing in SMEM or any register is written. malum_adsp_smp2p=1, implied by malum_adsp_link=1, gives a waiting ADSP
+ * the apps side of SMP2P first (item 429, TCSR mutex 3, IPCC). With malum_adsp_link=1 and the ADSP alive the probe then
+ * opens the audio link
  * (q8b_adsp_link.hpp): SMEM items 478/479 and the same mutex and doorbell. */
 #include "q8b_adsp_probe.hpp"
 #include "q8b_adsp_link.hpp"
@@ -131,15 +132,15 @@ void run_if_requested() noexcept {
     const State first = probe(m, kAdsp).state;
     if ((smp2p_on == 1 || link_on == 1) && (first == State::kNoEntry || first == State::kNotReady)) open_smp2p();
     Dsp last[2] = {{State::kNoTable, 0xffffffffu, false}, {State::kNoTable, 0xffffffffu, false}};
+    int early = 0;  // nothing starts the CDSP: waiting for it costs the whole 10 s
+    (void)kpi_PE_parse_boot_argn("malum_adsp_early", &early, sizeof(early));
     for (uint32_t i = 0; i <= kPolls; ++i) {
-        bool all_done = true;
         for (uint32_t k = 0; k < 2; ++k) {
             const Dsp s = probe(m, dsps[k]);
             if (s.state != last[k].state || s.value != last[k].value) report(dsps[k], s, i * kPollMs);
             last[k] = s;
-            all_done &= s.state == State::kReady || s.state == State::kFatal;
         }
-        if (all_done) break;
+        if (wait_over(last[0].state, last[1].state, early == 1)) break;
         if (i < kPolls) kpi_IOSleep(kPollMs);
     }
     klog("[Q8B-ADSP] probe done: adsp %s, cdsp %s\n", last[0].state == State::kReady ? "alive" : "NOT up",

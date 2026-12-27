@@ -63,6 +63,11 @@ Dsp probe(const Mem &m, const DspSpec &dsp) noexcept;
 /* Proof that the DSP has not booted: its own partition is there, sound to the end, and without its SMP2P item. */
 constexpr bool not_booted(const Dsp &d) noexcept { return d.state == State::kNoItem && d.own_partition; }
 const char *state_name(State s) noexcept;
+/* Whether the probe can stop polling: both DSPs have answered, or with adsp_only the ADSP has. */
+constexpr bool wait_over(State adsp, State cdsp, bool adsp_only) noexcept {
+    const auto answered = [](State s) { return s == State::kReady || s == State::kFatal; };
+    return answered(adsp) && (adsp_only || answered(cdsp));
+}
 
 /* The DSP's SMP2P item as it stands, for the log. */
 inline constexpr uint32_t kSmp2pEntries = 16, kSmp2pName = 16;
