@@ -124,9 +124,11 @@ const char *mq8b_validate(const uint8_t *bundle, uint64_t size) {
 
     for (uint32_t i = 0; i < h.fixup_count; ++i) {
         struct mq8b_fixup f = fixup_at(bundle, &h, i);
-        if (f.kind < MQ8B_FIX_PHYS || f.kind > MQ8B_FIX_WIFI_DMA) return "unknown fixup kind";
+        if (f.kind < MQ8B_FIX_PHYS || f.kind > MQ8B_FIX_BOOT_DSP_GUARD) return "unknown fixup kind";
         if (f.segment >= h.segment_count) return "fixup names a missing segment";
         if (f.width != 4 && f.width != 8) return "fixup width is not 4 or 8";
+        /* the loader writes these again after ExitBootServices, always 8 bytes */
+        if (f.kind >= MQ8B_FIX_BOOT_ENTRY_US && f.width != 8) return "boot record fixup is not 8 bytes";
         if (f.reserved != 0) return "fixup reserved field is not zero";
         struct mq8b_segment s = mq8b_segment_at(bundle, f.segment);
         if (f.offset > s.mem_size || f.width > s.mem_size - f.offset) return "fixup lies outside its segment";
@@ -249,6 +251,13 @@ uint64_t mq8b_fixup_value(uint32_t kind, const struct mq8b_runtime *rt) {
         return rt->wifi_bar0_size;
     case MQ8B_FIX_WIFI_DMA:
         return rt->wifi_dma;
+    case MQ8B_FIX_BOOT_ENTRY_US:
+    case MQ8B_FIX_BOOT_BUNDLE_US:
+    case MQ8B_FIX_BOOT_EBS_US:
+    case MQ8B_FIX_BOOT_DSP_US:
+    case MQ8B_FIX_BOOT_JUMP_US:
+    case MQ8B_FIX_BOOT_DSP_GUARD:
+        return 0; /* known only after ExitBootServices: mq8b_patch_u64 */
     case MQ8B_FIX_AUDIO_BUF:
         return rt->audio_buf;
     default: /* MQ8B_FIX_FB_PRESENT; other kinds were rejected by mq8b_validate */
@@ -281,6 +290,15 @@ int mq8b_fixup_find(const uint8_t *bundle, uint32_t kind, uint32_t *segment, uin
         return 1;
     }
     return 0;
+}
+
+int mq8b_patch_u64(const uint8_t *bundle, uint8_t *const *seg_dest, uint32_t kind, uint64_t value) {
+    uint32_t segment;
+    uint64_t offset;
+    if (!mq8b_fixup_find(bundle, kind, &segment, &offset)) return 0;
+    for (unsigned b = 0; b < 8; ++b)
+        seg_dest[segment][offset + b] = (uint8_t)(value >> (8 * b));
+    return 1;
 }
 
 uint64_t mq8b_unix_time(const uint8_t t[16]) {

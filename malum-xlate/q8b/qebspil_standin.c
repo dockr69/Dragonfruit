@@ -12,6 +12,16 @@ static void say(efi_system_table *st, const char16 *s) {
     st->con_out->output_string(st->con_out, (char16 *)s);
 }
 
+#ifdef STANDIN_HANG
+/* The failure the loader's DSP guard is for: ExitBootServices never returns. */
+static void on_exit_boot_services(void *event, void *context) {
+    (void)event;
+    say((efi_system_table *)context, u"[QEBSPIL-STANDIN] hanging in ExitBootServices\r\n");
+    for (;;)
+        __asm__ volatile("wfe");
+}
+#endif
+
 efi_status efi_main(efi_handle image, efi_system_table *st) {
     efi_boot_services *bs = st->boot_services;
     efi_loaded_image *li;
@@ -31,5 +41,12 @@ efi_status efi_main(efi_handle image, efi_system_table *st) {
     say(st, u"[QEBSPIL-STANDIN] read \\firmware\\standin.txt: ");
     say(st, text);
     say(st, u"\r\n");
+#ifdef STANDIN_HANG
+    /* EVT_SIGNAL_EXIT_BOOT_SERVICES, TPL_CALLBACK */
+    typedef efi_status (*create_event_fn)(uint32_t type, uint64_t tpl, void (*notify)(void *, void *), void *context,
+                                          void **event);
+    void *event;
+    if ((*(const create_event_fn *)&bs->create_event)(0x201, 8, on_exit_boot_services, st, &event)) return EFI_ABORTED;
+#endif
     return EFI_SUCCESS;
 }

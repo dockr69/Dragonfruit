@@ -11,7 +11,9 @@
  */
 #include "efi.h"
 #include "efi_cpu.h"
+#include "efi_file.h"
 #include "efi_out.h"
+#include "efi_guard.h"
 #include "efi_gop.h"
 #include "efi_pci.h"
 #include "efi_reserve.h"
@@ -26,8 +28,6 @@ static const efi_guid kLoadedImageGuid = {
     0x5b1b31a1, 0x9562, 0x11d2, {0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
 static const efi_guid kSimpleFsGuid = {
     0x964e5b22, 0x6459, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
-static const efi_guid kFileInfoGuid = {
-    0x09576e92, 0x6d3f, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
 static const efi_guid kDtbTableGuid = {
     0xb1b621d5, 0xf19c, 0x41a5, {0x83, 0x0b, 0xd9, 0x15, 0x2c, 0x69, 0xaa, 0xe0}};
 
@@ -37,6 +37,9 @@ static const efi_guid kDtbTableGuid = {
 #define MAX_RESERVED 128U
 
 static struct mq8b_region g_regions[MAX_REGIONS];
+static struct mq8b_guard g_guard;
+/* Counter values (CNTPCT_EL0) for the boot time record */
+static struct { uint64_t entry, bundle, ebs, dsp; } g_ticks;
 
 /* Gates G1-G4 for the boot CPU only; the other cluster is checked when SMP comes up (Stage 2). */
 static void report_cpu_gates(const struct cpu_ids *c) {
@@ -162,38 +165,13 @@ static efi_file *open_boot_volume(efi_handle image) {
     return root;
 }
 
-/* Reads a whole file into a pool buffer. EFI_NOT_FOUND is returned silently. */
-static efi_status read_file(efi_file *root, const char16 *name, uint8_t **data, uint64_t *size) {
-    efi_file *f;
-    efi_status st = root->open(root, &f, name, EFI_FILE_MODE_READ, 0);
-    if (st) return st;
-    uint64_t info_size = 0;
-    efi_file_info *info = 0;
-    st = f->get_info(f, &kFileInfoGuid, &info_size, 0);
-    if (st == EFI_BUFFER_TOO_SMALL && !(st = g_bs->allocate_pool(EFI_LOADER_DATA, info_size, (void **)&info)))
-        st = f->get_info(f, &kFileInfoGuid, &info_size, info);
-    if (!st) {
-        *size = info->file_size;
-        st = g_bs->allocate_pool(EFI_LOADER_DATA, *size ? *size : 1, (void **)data);
-    }
-    if (info) g_bs->free_pool(info);
-    if (!st) {
-        uint64_t got = *size;
-        st = f->read(f, &got, *data);
-        if (!st && got != *size) st = EFI_ABORTED;
-        if (st) g_bs->free_pool(*data);
-    }
-    f->close(f);
-    return st;
-}
-
 /* \malum\trial.bin is started once: it is deleted before it runs, so that a build that hangs or resets the board
  * leaves the next start to bundle.bin. If it cannot be deleted it is not started. */
 static int g_trial; /* this start took trial.bin */
 static efi_status read_bundle(efi_file *root, uint8_t **data, uint64_t *size) {
     static const char16 kTrial[] = u"\\malum\\trial.bin";
     efi_file *f;
-    if (read_file(root, kTrial, data, size) == EFI_SUCCESS) {
+    if (mq8b_read_file(root, kTrial, data, size) == EFI_SUCCESS) {
         if (root->open(root, &f, kTrial, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0) == EFI_SUCCESS)
             f->delete_file(f);
         if (root->open(root, &f, kTrial, EFI_FILE_MODE_READ, 0) == EFI_NOT_FOUND) {
@@ -204,33 +182,7 @@ static efi_status read_bundle(efi_file *root, uint8_t **data, uint64_t *size) {
         out("[Q8B] trial bundle: could not be deleted, not started\n");
         g_bs->free_pool(*data);
     }
-    return read_file(root, u"\\malum\\bundle.bin", data, size);
-}
-
-static efi_status write_file(efi_file *root, const char16 *name, const void *data, uint64_t size) {
-    efi_file *f;
-    if (root->open(root, &f, name, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0) == EFI_SUCCESS)
-        f->delete_file(f); /* recreate so no stale tail survives a shorter write */
-    efi_status st =
-        root->open(root, &f, name, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0);
-    if (st) return st;
-    uint64_t n = size;
-    st = f->write(f, &n, data);
-    if (!st && n != size) st = EFI_ABORTED;
-    efi_status close_st = f->close(f);
-    return st ? st : close_st;
-}
-
-static void ensure_malum_dir(efi_file *root) {
-    efi_file *d;
-    if (root->open(root, &d, u"\\malum", EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
-                   0x10 /* EFI_FILE_DIRECTORY */) == EFI_SUCCESS)
-        d->close(d);
-}
-
-static void save_log(efi_file *root, const char16 *name) {
-    efi_status st = write_file(root, name, g_log, g_log_len);
-    if (st) out_status("writing the log file", st);
+    return mq8b_read_file(root, u"\\malum\\bundle.bin", data, size);
 }
 
 /* EFI_RUNTIME_SERVICES.GetTime (the first function after the 24-byte table header) in UTC seconds, 0 without a clock.
@@ -286,7 +238,7 @@ static void dump_firmware_dtb(efi_file *root) {
         out("\n");
         return;
     }
-    efi_status st = write_file(root, u"\\malum\\fw.dtb", fdt, size);
+    efi_status st = mq8b_write_file(root, u"\\malum\\fw.dtb", fdt, size);
     if (st) return out_status("writing fw.dtb", st);
     out("[Q8B] firmware DTB (");
     out_dec(size);
@@ -568,7 +520,7 @@ static void report_usb(efi_file *root, const struct cpu_ids *ids) {
         return;
     }
     for (unsigned i = 0; i < 2; ++i) {
-        save_log(root, u"\\malum\\probe.txt");
+        mq8b_save_log(root, u"\\malum\\probe.txt");
         volatile const uint32_t *core = (volatile const uint32_t *)(uintptr_t)ctl[i].core;
         volatile const uint32_t *qs = (volatile const uint32_t *)(uintptr_t)ctl[i].qscratch;
         char buf[8];
@@ -613,17 +565,17 @@ static efi_status probe(efi_file *root, const struct cpu_ids *ids) {
     struct mq8b_eth eth[2];
     g10_eth_inventory(eth, 0);
     /* G8 reads MMIO the firmware may not have mapped; save everything gathered so far first */
-    save_log(root, u"\\malum\\probe.txt");
+    mq8b_save_log(root, u"\\malum\\probe.txt");
     uint64_t late_gicd;
     report_gic_security(ids, &late_gicd);
-    save_log(root, u"\\malum\\probe.txt");
+    mq8b_save_log(root, u"\\malum\\probe.txt");
     report_smmu(ids);
-    save_log(root, u"\\malum\\probe.txt");
+    mq8b_save_log(root, u"\\malum\\probe.txt");
     report_gpu(ids);
-    save_log(root, u"\\malum\\probe.txt");
+    mq8b_save_log(root, u"\\malum\\probe.txt");
     report_usb(root, ids);
     out("[Q8B] probe done; log saved to \\malum\\probe.txt\n");
-    save_log(root, u"\\malum\\probe.txt");
+    mq8b_save_log(root, u"\\malum\\probe.txt");
     return EFI_SUCCESS;
 }
 
@@ -680,7 +632,7 @@ static void install_dsp_dtb(efi_file *root) {
     const uint8_t *fw = firmware_dtb(&fw_size, &why);
     uint8_t *dtb;
     uint64_t size;
-    efi_status st = read_file(root, u"\\malum\\dsp.dtb", &dtb, &size);
+    efi_status st = mq8b_read_file(root, u"\\malum\\dsp.dtb", &dtb, &size);
     if (st == EFI_NOT_FOUND) return;
     if (st) return out_status("reading \\malum\\dsp.dtb", st), (void)0;
     uint64_t adsp;
@@ -726,6 +678,20 @@ static uint64_t reserve_low(size_t *n, const struct mq8b_runtime *rt, uint64_t m
     return at;
 }
 
+static uint64_t since_reset_us(uint64_t ticks, const struct cpu_ids *ids) {
+    return mq8b_ticks_us(ticks, ids->cntfrq);
+}
+
+static void report_times(const struct cpu_ids *ids) {
+    out("[Q8B] time since the counter started: loader ");
+    out_dec(since_reset_us(g_ticks.entry, ids) / 1000);
+    out(" ms, bundle read ");
+    out_dec(since_reset_us(g_ticks.bundle, ids) / 1000);
+    out(" ms, leaving UEFI ");
+    out_dec(since_reset_us(q8b_counter(), ids) / 1000);
+    out(" ms\n");
+}
+
 static efi_status boot(efi_handle image, efi_file *root, const uint8_t *bundle, uint64_t bundle_size,
                        const struct cpu_ids *ids) {
     const char *err = mq8b_validate(bundle, bundle_size);
@@ -755,12 +721,16 @@ static efi_status boot(efi_handle image, efi_file *root, const uint8_t *bundle, 
     query_gop(&fb);
     uint8_t *drv;
     uint64_t drv_size;
-    efi_status drv_st = read_file(root, u"\\malum\\qebspilaa64.efi", &drv, &drv_size);
+    efi_status drv_st = mq8b_read_file(root, u"\\malum\\qebspilaa64.efi", &drv, &drv_size);
     /* the same driver under this name runs with a trial bundle only: if the DSPs hang the board, the next start is
      * without them */
-    if (drv_st == EFI_NOT_FOUND && g_trial) drv_st = read_file(root, u"\\malum\\trial-dsp.efi", &drv, &drv_size);
+    const int once = drv_st == EFI_NOT_FOUND && g_trial;
+    if (once) drv_st = mq8b_read_file(root, u"\\malum\\trial-dsp.efi", &drv, &drv_size);
+    /* The guard is for the driver that runs with every start; without one it only rehearses the marker. */
+    const int off = !once && mq8b_guard_begin(&g_guard, root);
     if (drv_st == EFI_NOT_FOUND) out("[Q8B] G1a skipped: no \\malum\\qebspilaa64.efi, the DSPs stay off\n");
     else if (drv_st) out_status("reading \\malum\\qebspilaa64.efi", drv_st);
+    else if (off) g_bs->free_pool(drv);
     else {
         install_dsp_dtb(root);
         mq8b_start_qebspil(image, drv, drv_size);
@@ -912,7 +882,8 @@ static efi_status boot(efi_handle image, efi_file *root, const uint8_t *bundle, 
     if (gunyah_exit) out("\n[Q8B] G1 EL1 on SC8280XP: without EL2 after ExitBootServices the loader leaves Gunyah (SMC)");
     out("\n[Q8B] exiting boot services; further output comes from the EL2 stub console. If the board powers off"
         " instead, the firmware kept it at EL1: set BIOS Hypervisor Override = Enabled\n");
-    save_log(root, u"\\malum\\boot.txt");
+    report_times(ids);
+    mq8b_save_log(root, u"\\malum\\boot.txt");
     if (!fb_err) gop_clear();
 
     /* The map buffer is allocated before the final GetMemoryMap so the key stays valid; on a stale
@@ -922,6 +893,7 @@ static efi_status boot(efi_handle image, efi_file *root, const uint8_t *bundle, 
         out_status("GetMemoryMap", st);
         goto fail;
     }
+    g_ticks.ebs = q8b_counter();
     st = g_bs->exit_boot_services(image, key);
     if (st == EFI_INVALID_PARAMETER) {
         uint32_t version;
@@ -935,6 +907,17 @@ static efi_status boot(efi_handle image, efi_file *root, const uint8_t *bundle, 
         return st;
     }
 
+    g_ticks.dsp = q8b_counter();
+    mq8b_guard_clear(&g_guard); /* first: the DSP driver has come back */
+    /* The boot record (/chosen/malum-boot), for bundles that carry it */
+    mq8b_patch_u64(bundle, seg_dest, MQ8B_FIX_BOOT_ENTRY_US, since_reset_us(g_ticks.entry, ids));
+    mq8b_patch_u64(bundle, seg_dest, MQ8B_FIX_BOOT_BUNDLE_US, since_reset_us(g_ticks.bundle, ids));
+    mq8b_patch_u64(bundle, seg_dest, MQ8B_FIX_BOOT_EBS_US, since_reset_us(g_ticks.ebs, ids));
+    mq8b_patch_u64(bundle, seg_dest, MQ8B_FIX_BOOT_DSP_US, since_reset_us(g_ticks.dsp, ids));
+    if (g_guard.active)
+        mq8b_patch_u64(bundle, seg_dest, MQ8B_FIX_BOOT_DSP_GUARD,
+                       mq8b_dsp_guard_word(g_guard.decision, g_guard.armed, g_guard.cleared, g_guard.hangs));
+
     /* No boot services from here on. Clean the whole managed range, not only the copied segments:
      * XNU starts with its MMU off, and dirty lines left by firmware could otherwise be evicted over
      * memory the kernel has already written. */
@@ -943,6 +926,11 @@ static efi_status boot(efi_handle image, efi_file *root, const uint8_t *bundle, 
     if (h.gic_relay == MQ8B_RELAY_AUTO && late_gicd) late_gic_relay(ho, late_gicd);
     clean_inval_to_poc(stub_pa, stub_bytes);
     clean_inval_to_poc(rt.phys_base, h.mem_size);
+    uint32_t jump_seg;
+    uint64_t jump_off;
+    if (mq8b_patch_u64(bundle, seg_dest, MQ8B_FIX_BOOT_JUMP_US, since_reset_us(q8b_counter(), ids)) &&
+        mq8b_fixup_find(bundle, MQ8B_FIX_BOOT_JUMP_US, &jump_seg, &jump_off))
+        clean_inval_to_poc((uint64_t)(uintptr_t)seg_dest[jump_seg] + jump_off, 8);
     __asm__ volatile("ic iallu\ndsb sy\nisb" ::: "memory");
     mq8b_enter_stub(stub_pa, handoff_pa);
 
@@ -960,6 +948,7 @@ __attribute__((section(".linux"), used)) static const char g_linux_marker[] = "M
 efi_status efi_main(efi_handle image, efi_system_table *st) {
     g_st = st;
     g_bs = st->boot_services;
+    g_ticks.entry = q8b_counter();
     g_bs->set_watchdog_timer(0, 0, 0, 0);
     out("\n[Q8B] Malum Radxa Dragon Q8B loader (bundle ABI ");
     out_dec(MQ8B_ABI_VERSION);
@@ -971,7 +960,7 @@ efi_status efi_main(efi_handle image, efi_system_table *st) {
 
     efi_file *root = open_boot_volume(image);
     if (!root) return EFI_NOT_FOUND;
-    ensure_malum_dir(root);
+    mq8b_ensure_malum_dir(root);
 
     uint8_t *bundle;
     uint64_t bundle_size;
@@ -983,10 +972,12 @@ efi_status efi_main(efi_handle image, efi_system_table *st) {
         return probe(root, &ids);
     }
     if (rc) return out_status("reading \\malum\\bundle.bin", rc), rc;
+    g_ticks.bundle = q8b_counter();
     out("[Q8B] bundle: ");
     out_dec(bundle_size);
     out(" bytes\n");
     rc = boot(image, root, bundle, bundle_size, &ids);
-    save_log(root, u"\\malum\\boot.txt");
+    mq8b_guard_clear(&g_guard); /* an error is not a hang */
+    mq8b_save_log(root, u"\\malum\\boot.txt");
     return rc;
 }

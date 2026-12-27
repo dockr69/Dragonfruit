@@ -141,9 +141,11 @@ def build_dt(stock: bytes, profile: str, *, console: str, mem_size: int, tc_offs
              cpus: int = 1, rd_offset: int = 0, rd_size: int = 0, random_seed: bytes | None = None,
              usb_gadget: qb.UsbGadget | None = None, root_matching: bool = False,
              gpu_fw: qb.GpuFwPlace | None = None, wifi: int = 0, audio_buffer: bool = False,
-             bt_fw: qb.BtFwPlace | None = None, wifi_fw: qb.WifiFwPlace | None = None) -> tuple[bytes, list[tuple[int, int, int, int]]]:
+             bt_fw: qb.BtFwPlace | None = None, wifi_fw: qb.WifiFwPlace | None = None,
+             boot_times: bool = False) -> tuple[bytes, list[tuple[int, int, int, int]]]:
     """Returns the serialized DT and its fixups as (kind, width, offset_in_blob, addend). root_matching: boot
-    from the APFS System-role volume (ROOT_MATCH_SYSTEM)."""
+    from the APFS System-role volume (ROOT_MATCH_SYSTEM). boot_times: /chosen/malum-boot, which the loader fills
+    after ExitBootServices."""
     p = PROFILES[profile]
     if not 1 <= cpus <= 8:
         raise ValueError("cpus must be 1..8")
@@ -241,6 +243,14 @@ def build_dt(stock: bytes, profile: str, *, console: str, mem_size: int, tc_offs
     if audio_buffer:
         audio = _add_node(dt, "/device-tree/chosen", "malum-audio")
         dt.set(audio, "reg", struct.pack("<2Q", fx.u64(qb.FIX_AUDIO_BUF), qb.AUDIO_BUF_BYTES))
+
+    # Boot time record (mq8b_patch_u64): read in macOS with ioreg -p IODeviceTree -n malum-boot
+    if boot_times:
+        record = _add_node(dt, "/device-tree/chosen", "malum-boot")
+        for name, kind in (("entry-us", qb.FIX_BOOT_ENTRY_US), ("bundle-us", qb.FIX_BOOT_BUNDLE_US),
+                           ("ebs-us", qb.FIX_BOOT_EBS_US), ("dsp-us", qb.FIX_BOOT_DSP_US),
+                           ("jump-us", qb.FIX_BOOT_JUMP_US), ("dsp-guard", qb.FIX_BOOT_DSP_GUARD)):
+            dt.set(record, name, struct.pack("<Q", fx.u64(kind)))
 
     dt.set("/device-tree/product", "product-name", p.product.encode() + b"\0")
     dt.put("/device-tree/product", "product-soc-name", p.soc.encode() + b"\0")

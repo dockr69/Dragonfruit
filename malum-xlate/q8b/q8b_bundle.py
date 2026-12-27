@@ -67,6 +67,8 @@ FIX_ETH1_BAR0, FIX_ETH1_BAR0_SIZE, FIX_ETH1_BAR4, FIX_ETH1_BAR4_SIZE = 17, 18, 1
 FIX_UNIX_TIME = 21
 FIX_WIFI_BAR0, FIX_WIFI_BAR0_SIZE = 23, 24  # MT7925 (G10); in bundles with the Wi-Fi probe only
 FIX_WIFI_DMA = 25  # its DMA memory below 4 GiB, from probe level 4 on
+# the boot record (--boot-times), written by the loader after ExitBootServices
+FIX_BOOT_ENTRY_US, FIX_BOOT_BUNDLE_US, FIX_BOOT_EBS_US, FIX_BOOT_DSP_US, FIX_BOOT_JUMP_US, FIX_BOOT_DSP_GUARD = range(26, 32)
 WIFI_DMA_BYTES = 0x40000  # q8b_layout.h MQ8B_WIFI_DMA_BYTES
 
 

@@ -98,7 +98,7 @@ def make_bundle(*, el2_elf: bytes, el2_bin: bytes, kernel: bytes, stock_dt: byte
                 kext: Callable[[bytes], bytes] | None = None, usb_gadget: str = "none", root_dev: str = "",
                 extra_args: str = "", gpu_fw: tuple[bytes, bytes] | None = None,
                 hdmi_audio: bool = False, bt_fw: tuple[str, bytes] | None = None,
-                wifi_fw: tuple[bytes, bytes] | None = None) -> bytes:
+                wifi_fw: tuple[bytes, bytes] | None = None, boot_times: bool = False) -> bytes:
     """console: "relay" (XNU serial_putc -> HVC -> stub console) or "pl011" (XNU drives QEMU's PL011).
     pauth_off: clear SCTLR_EL1.EnI*/EnD* (needed on PAuth cores such as the Q8B's; RES0 on Cortex-A76).
     cpus: CPUs in the DT and in boot-args cpus=; above 1 the stub relays PSCI CPU_ON (Stage 2).
@@ -113,7 +113,8 @@ def make_bundle(*, el2_elf: bytes, el2_bin: bytes, kernel: bytes, stock_dt: byte
     gpu_fw: (a660_sqe.fw, a660_gmu.bin) contents for /chosen/malum-gpu-fw (read_gpu_fw); never committed.
     hdmi_audio: the loader sets memory aside for the audio DSP (/chosen/malum-audio); needs a loader that knows it.
     bt_fw: (file name, contents) of the MT7925 Bluetooth patch for /chosen/malum-bt-fw (read_bt_fw).
-    wifi_fw: the MT7925 Wi-Fi patch and RAM code for /chosen/malum-wifi-fw (read_wifi_fw)."""
+    wifi_fw: the MT7925 Wi-Fi patch and RAM code for /chosen/malum-wifi-fw (read_wifi_fw).
+    boot_times: the loader records its boot times in /chosen/malum-boot; needs a loader that knows it."""
     gadget = qb.parse_usb_gadget(usb_gadget)
     relay = GIC_RELAY[profile] if gic_relay is None else gic_relay
     if relay != "off":
@@ -143,7 +144,7 @@ def make_bundle(*, el2_elf: bytes, el2_bin: bytes, kernel: bytes, stock_dt: byte
                                tc_size=tc_size, cpus=cpus, rd_offset=rd_offset, rd_size=rd_size,
                                random_seed=random_seed, usb_gadget=gadget, root_matching=root_dev == "system",
                                gpu_fw=fw, wifi=wifi_level(cmdline), audio_buffer=hdmi_audio, bt_fw=bt_fw,
-                               wifi_fw=wifi_fw)
+                               wifi_fw=wifi_fw, boot_times=boot_times)
 
     return qb.build(el2_elf=el2_elf, el2_bin=el2_bin, kernel=bytes(img), entry_offset=ENTRY_OFFSET,
                     console=STUB_CONSOLE[profile], mem_size=mem_size, cmdline=f"{cmdline} cpus={cpus}",
@@ -224,6 +225,9 @@ def main() -> None:
     ap.add_argument("--hdmi-audio", action="store_true",
                     help="set memory aside for sound through the audio DSP (needs a loader built from this tree or "
                          "later); the kext still needs its malum_q8b_audio boot-arg")
+    ap.add_argument("--boot-times", action="store_true",
+                    help="the loader records its boot times in /chosen/malum-boot (ioreg -p IODeviceTree); needs a "
+                         "loader built from this tree or later, an older one refuses the bundle")
     ap.add_argument("--bt-fw", type=Path, metavar="FILE",
                     help="BT_RAM_CODE_MT7925_1_1_hdr.bin for /chosen/malum-bt-fw (not committed)")
     ap.add_argument("--wifi-fw", type=Path, metavar="DIR",
@@ -243,7 +247,7 @@ def main() -> None:
                        watchdog=None if args.watchdog is None else
                        "none" if args.watchdog == "none" else f"{args.watchdog}:{APSS_WDT:#x}",
                        gpu_fw=read_gpu_fw(args.gpu_fw) if args.gpu_fw else None, hdmi_audio=args.hdmi_audio,
-                       bt_fw=read_bt_fw(args.bt_fw) if args.bt_fw else None,
+                       bt_fw=read_bt_fw(args.bt_fw) if args.bt_fw else None, boot_times=args.boot_times,
                        wifi_fw=read_wifi_fw(args.wifi_fw) if args.wifi_fw else None)
     tmp = args.output.with_name(args.output.name + ".tmp")
     tmp.write_bytes(blob)

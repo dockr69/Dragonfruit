@@ -59,12 +59,14 @@ def fat_image(esp: Path, work: Path) -> Path | None:
 
 def qemu_command(esp: Path, work: Path, img: Path | None = None, acpi: bool = True, cpu: str = "cortex-a76",
                  mem: str = "4G", smp: int = 1, extra: tuple[str, ...] = (), machine: str = "", ramfb: bool = True,
-                 el2: bool = True) -> list[str]:
-    """The QEMU virt + edk2 command line; boots esp (or the FAT image img) and copies fresh edk2 vars to work."""
+                 el2: bool = True, keep_vars: bool = False) -> list[str]:
+    """The QEMU virt + edk2 command line; boots esp (or the FAT image img) and copies fresh edk2 vars to work.
+    keep_vars: reuse the variables the previous start in work left."""
     fw = edk2_dir()
     drive = f"file={img},format=raw" if img else f"file=fat:rw:{esp},format=raw"
     vars_fd = work / "vars.fd"
-    shutil.copyfile(fw / "edk2-arm-vars.fd", vars_fd)
+    if not (keep_vars and vars_fd.is_file()):
+        shutil.copyfile(fw / "edk2-arm-vars.fd", vars_fd)
     virt = "virt,virtualization=on" if el2 else "virt,virtualization=off"
     return ["qemu-system-aarch64", "-M", virt + ",gic-version=3" + ("" if acpi else ",acpi=off") + machine,
             "-cpu", cpu, "-smp", str(smp), "-m", mem, "-nographic", "-no-reboot",
@@ -77,14 +79,14 @@ def qemu_command(esp: Path, work: Path, img: Path | None = None, acpi: bool = Tr
 def run_qemu(esp: Path, work: Path, expect_exit: bool, acpi: bool = True, cpu: str = "cortex-a76",
              mem: str = "4G", smp: int = 1, writable_esp: bool = False,
              extra: tuple[str, ...] = (), machine: str = "", ramfb: bool = True,
-             el2: bool = True) -> tuple[str, int | None]:
+             el2: bool = True, keep_vars: bool = False, timeout_s: int = TIMEOUT_S) -> tuple[str, int | None]:
     """writable_esp: boot from a FAT image and copy its \\malum directory back into esp afterwards.
     machine: extra -M virt options, e.g. ",iommu=smmuv3". ramfb: offer QEMU's ramfb, which edk2 drives as the GOP."""
     img = fat_image(esp, work) if writable_esp else None
     cmd = qemu_command(esp, work, img, acpi=acpi, cpu=cpu, mem=mem, smp=smp, extra=extra, machine=machine,
-                       ramfb=ramfb, el2=el2)
+                       ramfb=ramfb, el2=el2, keep_vars=keep_vars)
     try:
-        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT_S)
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout_s)
         out, rc = r.stdout.decode("utf-8", "replace"), r.returncode
     except subprocess.TimeoutExpired as e:
         out, rc = e.stdout.decode("utf-8", "replace") if e.stdout else "", None
@@ -229,6 +231,61 @@ def trial_run(esp: Path, work: Path, c: Checks) -> None:
     dsp.unlink()
 
 
+HANG_S = 45  # edk2 boots and the loader reaches ExitBootServices in a few seconds
+
+
+def guard_run(esp: Path, work: Path, c: Checks) -> None:
+    """The DSP start guard over real UEFI variables: a driver that hangs inside ExitBootServices does so twice and
+    never again, \\malum\\dsp-retry asks again, and a driver that comes back leaves no marker behind."""
+    driver, guard = esp / "malum" / "qebspilaa64.efi", esp / "malum" / "dsp-guard"
+    good = (work / "build" / "qebspil_standin.efi").read_bytes()
+    hang = (work / "build" / "qebspil_hang.efi").read_bytes()
+
+    def start(name: str, keep: bool = True) -> tuple[str, bool]:
+        """One start; (serial output, whether the payload was reached and powered off)."""
+        hangs = driver.is_file() and driver.read_bytes() == hang
+        out, rc = run_qemu(esp, work, expect_exit=not hangs, writable_esp=True, keep_vars=keep,
+                           timeout_s=HANG_S if hangs else TIMEOUT_S)
+        (work / f"guard-{name}-serial.log").write_text(out)
+        return out, "[EL2] PSCI SYSTEM_OFF" in out and rc == 0
+
+    armed, once, latched = "G1a guard armed", "*** DSPs OFF for this start", "*** DSPs OFF: two DSP starts"
+    driver.write_bytes(good)
+    out, up = start("off", keep=False)
+    c.check(up and "guard" not in out, "guard: without \\malum\\dsp-guard nothing is marked")
+    guard.write_bytes(b"")
+    driver.write_bytes(hang)
+    out, up = start("hang1")
+    c.check(armed in out and "[QEBSPIL-STANDIN] hanging" in out and not up, "guard: armed, the driver hangs")
+    out, up = start("skip")
+    c.check(once in out and "qebspil resident" not in out and up, "guard: the next start leaves the DSPs off and boots")
+    out, up = start("hang2")
+    c.check(armed in out and not up, "guard: the one after tries again (and hangs)")
+    out, up = start("latched")
+    c.check(latched in out and up, "guard: after the second hang the DSPs stay off")
+    out, up = start("latched-again")
+    c.check(latched in out and armed not in out and up, "guard: and stay off with the next start too")
+    driver.write_bytes(good)
+    retry = esp / "malum" / "dsp-retry"
+    retry.write_bytes(b"")
+    out, up = start("retry")
+    left = subprocess.run(["mdir", "-b", "-i", str(work / "esp.img"), "::/malum"], capture_output=True, text=True).stdout
+    retry.unlink()
+    c.check("the DSP marker starts over" in out and armed in out and "qebspil resident" in out and up,
+            "guard: \\malum\\dsp-retry starts the DSPs again")
+    c.check("dsp-retry" not in left, "guard: dsp-retry is deleted when it is honoured")
+    out, up = start("after")
+    c.check(armed in out and "DSPs OFF" not in out and up, "guard: a start that came through leaves no marker")
+    driver.unlink()
+    out, up = start("rehearsal1", keep=False)
+    c.check(armed in out and "G1a skipped" in out and up, "guard: without a driver the marker is rehearsed")
+    out, up = start("rehearsal2")
+    c.check(armed in out and "DSPs OFF" not in out and up, "guard: the rehearsal's marker was cleared after "
+                                                           "ExitBootServices")
+    c.check("[Q8B] time since the counter started: loader " in out, "times: the loader reports them before it leaves")
+    guard.unlink()
+
+
 def eth64_run(esp: Path, work: Path, c: Checks) -> None:
     """Gate G10 Ethernet finds BAR4 behind a 64-bit BAR0."""
     out, _ = run_qemu(esp, work, expect_exit=True, writable_esp=True, extra=ETH_STANDIN64)
@@ -313,6 +370,11 @@ def main() -> int:
         (esp / "firmware" / "standin.txt").write_bytes("fw-ok".encode("utf-16-le"))
         boot_run(esp, work, (out / "qemu_payload.bin").read_bytes(), el2, c)
         (esp / "malum" / "qebspilaa64.efi").unlink()
+        if (work / "esp.img").is_file():  # without mtools the variables' starts are not checked
+            build_q8b.build_efi(out, clang, build_q8b.find_tool("lld-link", args.llvm_bin), ["qebspil_standin.c"],
+                                "qebspil_hang.efi", "efi_boot_service_driver", defines=("STANDIN_HANG",))
+            guard_run(esp, work, c)
+            (esp / "malum" / "qebspilaa64.efi").unlink(missing_ok=True)
         trial_run(esp, work, c)
         el1_run(esp, work, c)
         (out / "eth").mkdir()

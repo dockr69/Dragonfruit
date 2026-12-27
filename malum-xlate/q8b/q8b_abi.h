@@ -16,7 +16,7 @@
  * 9: handoff carries the gpucc base for the stub's G11 report after ExitBootServices;
  * 10: TC956x Ethernet BAR fixups (G10).
  * Fixups 23 and 24 (MT7925 BAR0) came without a new version: only bundles with the Wi-Fi probe carry them, and an
- * older loader refuses those as an unknown fixup kind. */
+ * older loader refuses those as an unknown fixup kind. The same holds for the boot record's 26 to 31. */
 #define MQ8B_ABI_VERSION 10U
 
 enum {
@@ -53,6 +53,14 @@ enum {
     MQ8B_FIX_WIFI_BAR0 = 23,
     MQ8B_FIX_WIFI_BAR0_SIZE = 24,
     MQ8B_FIX_WIFI_DMA = 25, /* base of MQ8B_WIFI_DMA_BYTES below 4 GiB, outside XNU's memory; 0 if none */
+    /* The boot record, 8 bytes each, only in bundles made with --boot-times: loaded as 0 and written by the loader
+     * after ExitBootServices. Times in microseconds since CNTPCT_EL0 was 0. */
+    MQ8B_FIX_BOOT_ENTRY_US = 26,  /* the loader started */
+    MQ8B_FIX_BOOT_BUNDLE_US = 27, /* the bundle is read */
+    MQ8B_FIX_BOOT_EBS_US = 28,    /* ExitBootServices called */
+    MQ8B_FIX_BOOT_DSP_US = 29,    /* it returned: the DSP driver has run */
+    MQ8B_FIX_BOOT_JUMP_US = 30,   /* caches cleaned, entering the EL2 stub */
+    MQ8B_FIX_BOOT_DSP_GUARD = 31, /* mq8b_dsp_guard_word (q8b_boot.h), 0 without the guard */
 };
 
 enum {

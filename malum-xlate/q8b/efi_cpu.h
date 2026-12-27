@@ -20,6 +20,13 @@ static inline void read_cpu_ids(struct cpu_ids *c) {
     c->current_el = (c->current_el >> 2) & 3;
 }
 
+/* The counter every core reads, running since reset; cntfrq ticks per second. */
+static inline uint64_t q8b_counter(void) {
+    uint64_t v;
+    __asm__ volatile("isb\nmrs %0, cntpct_el0" : "=r"(v));
+    return v;
+}
+
 static inline int tgran16_supported(const struct cpu_ids *c) {
     uint64_t t = (c->mmfr0 >> 20) & 0xf; /* 0: absent, 1: 16 KiB, 2: 16 KiB with 52-bit addresses */
     return t == 1 || t == 2;

@@ -208,6 +208,24 @@ These are the kext's defaults. Your packed image can already set some, like `mal
 Leaving `malum_rtc_charge` out leaves the firmware setting alone. `ioreg -r -l -n MalumPi5RTC` shows
 `RTCChargeMicrovolts`.
 
+### Radxa Dragon Q8B: loader switches
+
+The UEFI loader has no boot-args of its own. These are off unless asked for.
+
+- `\malum\dsp-guard` on the loader's volume (any content): before it loads `qebspilaa64.efi`, the loader stores the
+  UEFI variable `MalumDspTry` and clears it once `ExitBootServices` returned. A marker found again means that start
+  did not come through: the next start leaves the DSPs off once, then tries again; after the second such start they
+  stay off until `\malum\dsp-retry` exists (deleted when honoured). Without the driver the marker is only
+  rehearsed. It does not cover a reset after `ExitBootServices`, and it needs `SetVariable` there: the loader
+  says so when the firmware declares it has none. A failed read or write starts the DSPs unguarded. Tested under
+  QEMU/edk2 only.
+- `make_bundle.py --boot-times`: `/chosen/malum-boot` gets `entry-us`, `bundle-us`, `ebs-us`, `dsp-us` and
+  `jump-us` (microseconds since the CPU counter was 0; loader start, bundle read, `ExitBootServices` called and
+  returned, jump into the EL2 stub) and `dsp-guard` (bits 0-7 decision + 1: start, skipped once, latched off;
+  bit 8 armed; bit 9 cleared; bits 16-23 failed starts). Read with `ioreg -p IODeviceTree -n malum-boot`. The
+  loader has to be as new as the bundle: an older one refuses it. The times up to leaving UEFI are also in
+  `\malum\boot.txt`, with or without this option.
+
 `ioreg -r -l -n MalumPi5Status` shows boot results and watchdog samples. `ThrottleFlags` is the raw firmware
 word, with history in bits 16–19. `ThrottleStickyFlags` keeps the four conditions in bits 0–3 for the rest of
 the boot: under-voltage, ARM capping, throttling and the soft temperature limit, in that order. A zero validity
