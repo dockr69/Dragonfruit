@@ -96,7 +96,11 @@ Io receive(Pipe p, uint8_t *data, uint32_t cap, uint32_t *got) {
     if (g_bt->failed) return Io::kError;
     if (g_bt->done[p] == g_bt->taken[p]) return Io::kNone;
     const uint32_t n = g_bt->taken[p], len = g_bt->length[p][n % kTransfers];
+#if defined(__aarch64__)
     __asm__ volatile("dsb ld" ::: "memory");
+#else
+    __atomic_thread_fence(__ATOMIC_ACQUIRE); /* host tests */
+#endif
     mem_copy(data, buffer(p, n), len < cap ? len : cap);
     *got = len;
     ++g_bt->taken[p];

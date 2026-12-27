@@ -35,7 +35,7 @@ jobs:
             binutils-aarch64-linux-gnu \
             qemu-user \
             python3-pip
-          python3 -m pip install --break-system-packages ruff==0.9.6
+          python3 -m pip install --break-system-packages ruff==0.9.6 pytest==8.3.4
 
       - name: Print toolchain versions
         run: |

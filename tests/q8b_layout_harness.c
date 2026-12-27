@@ -340,6 +340,7 @@ int main(int argc, char **argv) {
         const char *err = mq8b_validate(b, size);
         if (err) {
             printf("ERR %s\n", err);
+            free(b);
             return 0;
         }
         struct mq8b_bundle_header h = mq8b_header(b);
@@ -357,15 +358,12 @@ int main(int argc, char **argv) {
             mq8b_rt_set_nvme(&rt, strcmp(argv[11], "none") ? &n : NULL);
         }
         err = mq8b_apply_fixups(b, dest, &rt);
-        if (err) {
-            printf("ERR %s\n", err);
-            return 0;
-        }
+        if (err) printf("ERR %s\n", err);
         for (uint32_t i = 0; i < h.segment_count; ++i) {
             struct mq8b_segment s = mq8b_segment_at(b, i);
-            for (uint64_t j = 0; j < s.mem_size; ++j)
+            for (uint64_t j = 0; !err && j < s.mem_size; ++j)
                 printf("%02x", dest[i][j]);
-            printf("\n");
+            if (!err) printf("\n");
             free(dest[i]);
         }
         free(b);

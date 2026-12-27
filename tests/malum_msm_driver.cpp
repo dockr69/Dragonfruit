@@ -393,10 +393,12 @@ void keep_busy() {
 
 bool beside_a_busy_program() {
     Env e; /* the program with the long frames */
-    e.f.cpu_mode();
+    malum_msm_destroy(e.dev);
+    e.dev = nullptr;
+    e.f.svc->shutdown();
+    e.f.cpu_mode(); /* a new service */
     e.conn.svc = e.f.svc.get();
     CHECK(e.f.svc->open(e.conn.client) == kOk);
-    malum_msm_destroy(e.dev);
     e.dev = malum_msm_create(&kOps, &e.conn);
     Conn desk{e.f.svc.get(), 0, {}};
     CHECK(e.f.svc->open(desk.client) == kOk);
