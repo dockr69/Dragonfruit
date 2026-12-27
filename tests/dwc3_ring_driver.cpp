@@ -60,7 +60,7 @@ std::vector<Done> g_done;
 std::vector<std::string> g_bad; /* broken rules */
 std::vector<std::string> g_log; /* EndTransfer, SetStall and RUN_STOP clear, in order */
 uint32_t g_evt_pos = 0, g_evt_pending = 0;
-int g_fail_update = -1; /* physical endpoint whose next UpdateTransfer reports an error */
+uint32_t g_ep_reads = 0, g_ep_writes = 0; /* of the endpoint command registers */
 alignas(4096) uint8_t g_dma[dwc3::kDmaBytes];
 alignas(4096) uint8_t g_ring[dwc3::kRingAreaBytes];
 void (*g_complete_hook)(const Done &) = nullptr;
@@ -85,6 +85,7 @@ void take_ownership(uint32_t phys) {
 
 uint32_t core_rd(uint32_t off) noexcept {
     if (off == GEVNTCOUNT) return g_evt_pending;
+    if (off >= 0xc800u && off < 0xca00u) ++g_ep_reads;
     if (off == DSTS) {
         const bool halted = !(g_core[DCTL] & kRunStop) && g_evt_pending == 0;
         return (g_core[DSTS] & ~(1u << 22)) | (halted ? (1u << 22) : 0u);
@@ -110,12 +111,7 @@ void command(uint32_t phys, uint32_t &v) {
         if (!h.running) bad("UpdateTransfer without a transfer", phys);
         if (resource != phys + 1u) bad("UpdateTransfer names the wrong resource", phys);
         check_owned(phys);
-        if (g_fail_update == static_cast<int>(phys)) {
-            g_fail_update = -1;
-            v |= 1u << 12;
-        } else {
-            take_ownership(phys);
-        }
+        take_ownership(phys);
     } else if (code == 8u) {
         if (!h.running) bad("EndTransfer without a transfer", phys);
         if (resource != phys + 1u) bad("EndTransfer names the wrong resource", phys);
@@ -136,6 +132,7 @@ void core_wr(uint32_t off, uint32_t v) noexcept {
         g_evt_pos = (g_evt_pos + v) % 4096u;
         return;
     }
+    if (off >= 0xc800u && off < 0xca00u) ++g_ep_writes;
     if (off >= 0xc800u && off < 0xca00u && (off & 0xfu) == 0xcu) command((off - 0xc80cu) / 0x10u, v);
     g_core[off] = v;
 }
@@ -445,25 +442,16 @@ bool stall_deactivate_and_halt_end_transfers() {
     return true;
 }
 
-/* A refused UpdateTransfer: the transfer is ended and everything in flight is reported once from the poll
- * thread, finished ones as they are, the others as failed; the endpoint works again afterwards. */
-bool update_failure_hands_everything_back() {
-    CHECK(start(4));
-    for (uint32_t i = 0; i < 3u; ++i)
-        CHECK(g_hw.queue(0x81, buf(i), 100, false));
-    CHECK(hw_move(3, 0, false));
-    g_fail_update = 3;
-    CHECK(!g_hw.queue(0x81, buf(3), 100, false));
-    CHECK(cmds(3, 8).size() == 1u && g_done.empty());
-    CHECK(!g_hw.queue(0x81, buf(3), 100, false)); /* not before the old ones are reported */
+/* UpdateTransfer goes out for every block: one register write without CMDACT, and nothing read back. */
+bool an_update_is_one_write() {
+    CHECK(start(4) && g_hw.queue(0x81, buf(0), 100, false));
+    g_ep_reads = g_ep_writes = 0;
+    CHECK(g_hw.queue(0x81, buf(1), 100, false) && g_hw.queue(0x81, buf(2), 1024, true));
+    CHECK(cmds(3, 7).size() == 2u && g_ep_writes == 2u && g_ep_reads == 0u);
+    CHECK((g_core[0xc80cu + 0x30u] & (kCmdAct | 1u << 8)) == 0u);
+    CHECK(hw_move(3) && hw_move(3) && hw_move(3));
     poll();
-    CHECK(g_done.size() == 3u && g_done[0].ok && g_done[0].actual == 100u && !g_done[1].ok && !g_done[2].ok);
-    CHECK(g_done[0].ticket == 1u && g_done[1].ticket == 2u && g_done[2].ticket == 3u && g_done[2].actual == 0u);
-    poll();
-    CHECK(g_done.size() == 3u);
-    CHECK(g_hw.queue(0x81, buf(3), 100, false) && cmds(3, 6).size() == 2u && hw_move(3));
-    poll();
-    CHECK(g_done.size() == 4u && g_done[3].ticket == 4u && g_done[3].ok);
+    CHECK(g_done.size() == 3u && g_done[2].ok && g_done[2].actual == 1024u);
     return true;
 }
 
@@ -627,7 +615,7 @@ const Case kCases[] = {
     {"abort_with_several_in_flight", abort_with_several_in_flight},
     {"reset_and_disconnect_while_busy", reset_and_disconnect_while_busy},
     {"stall_deactivate_and_halt_end_transfers", stall_deactivate_and_halt_end_transfers},
-    {"update_failure_hands_everything_back", update_failure_hands_everything_back},
+    {"an_update_is_one_write", an_update_is_one_write},
     {"same_at_superspeed", same_at_superspeed},
     {"many_completions_in_one_poll", many_completions_in_one_poll},
     {"init_needs_a_ring", init_needs_a_ring},

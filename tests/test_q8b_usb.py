@@ -227,8 +227,8 @@ class TestDwc3Ring(unittest.TestCase):
     def test_stall_deactivate_and_halt_end_transfers(self):
         self.run_case("stall_deactivate_and_halt_end_transfers")
 
-    def test_update_failure_hands_everything_back(self):
-        self.run_case("update_failure_hands_everything_back")
+    def test_an_update_is_one_write(self):
+        self.run_case("an_update_is_one_write")
 
     def test_same_at_superspeed(self):
         self.run_case("same_at_superspeed")

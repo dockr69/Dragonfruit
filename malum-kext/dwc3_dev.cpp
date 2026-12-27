@@ -67,7 +67,6 @@ struct Ring {
     uint8_t zlp;            /* bit per len[] slot: the request has a second, zero-length TRB */
     uint8_t first, count;   /* oldest slot in len[], requests in flight */
     uint8_t deq, enq;       /* TRB index of the oldest request, and of the next one */
-    bool broken;            /* the transfer was ended under them: dev_poll reports them */
 };
 
 struct Action {
@@ -190,6 +189,12 @@ bool dep_cmd(uint8_t phys, const DepCmd &c) noexcept {
     return false;
 }
 
+/* UpdateTransfer without CMDACT: the controller gives no answer, so none is waited for, and the parameter registers
+ * are not used (Linux dwc3 gadget.c dwc3_send_gadget_ep_cmd, "No Response Update Transfer"). */
+void send_update(uint8_t phys) noexcept {
+    wr(0xc80cu + 0x10u * phys, update_transfer(g_ep[phys].resource).cmd & ~kCmdAct);
+}
+
 bool start_trbs(uint8_t phys, uint32_t count) noexcept {
     g_env.sync(trbs(phys), 16u * count);
     g_ep[phys].busy = dep_cmd(phys, start_transfer(trb_pa(phys)));
@@ -209,14 +214,13 @@ void stop_transfer(uint8_t phys) noexcept {
 void end_transfer_on(uint8_t phys) noexcept {
     stop_transfer(phys);
     g_ring[phys].count = 0u;
-    g_ring[phys].broken = false;
 }
 
 /* One request into the ring of a bulk endpoint: StartTransfer if none is running, else UpdateTransfer. */
 bool queue_ring(uint8_t phys, uint64_t dma, uint32_t len, bool zlp) noexcept {
     EpState &e = g_ep[phys];
     Ring &r = g_ring[phys];
-    if (r.broken || r.count >= g_env.queue) return false;
+    if (r.count >= g_env.queue) return false;
     const bool in = (phys & 1u) != 0u, extra = in && zlp;
     if (!e.busy) ring_reset(phys);
     const uint8_t at = r.enq;
@@ -226,10 +230,8 @@ bool queue_ring(uint8_t phys, uint64_t dma, uint32_t len, bool zlp) noexcept {
     if (!e.busy) {
         e.busy = dep_cmd(phys, start_transfer(ring_pa(phys, at)));
         if (!e.busy) return false;
-    } else if (!dep_cmd(phys, update_transfer(e.resource))) {
-        stop_transfer(phys);
-        r.broken = r.count != 0u;
-        return false;
+    } else {
+        send_update(phys);
     }
     const uint8_t slot = static_cast<uint8_t>((r.first + r.count) % kMaxQueue);
     r.len[slot] = len;
@@ -655,18 +657,6 @@ bool ring_head_done(uint8_t phys) noexcept {
     return true;
 }
 
-/* Requests whose transfer was ended by a refused UpdateTransfer, as far as there is room. */
-void report_broken(Action *out, uint32_t &n) noexcept {
-    for (uint8_t phys = 2u; phys < 32u; ++phys) {
-        Ring &r = g_ring[phys];
-        while (r.broken && r.count != 0u && n < 2u * kChunk) {
-            const bool done = ring_head_done(phys);
-            ring_pop(phys, done, done, out, n);
-        }
-        if (r.count == 0u) r.broken = false;
-    }
-}
-
 void ep_event(const Event &e, Action *out, uint32_t &n) noexcept {
     if (e.ep < 2u) {
         ep0_event(e, out, n);
@@ -823,7 +813,6 @@ bool dev_poll() noexcept {
                 else
                     ep_event(e, actions, n);
             }
-            report_broken(actions, n);
             if (done) {
                 g_evt_pos = (g_evt_pos + done) % kEventBytes;
                 wr(GEVNTCOUNT, done);
