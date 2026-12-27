@@ -143,7 +143,7 @@ SOURCES_Q8B = ["kext_runtime.cpp", "osmetaclass_lock.cpp", "nvme_core.cpp", "nvm
                "gpu_a690_vm.cpp", "gpu_a690_queue.cpp", "gpu_a690_service.cpp", "gpu_a690_uc.cpp",
                "gpu_a690_accel.cpp", "gpu_a690_spike.cpp", "q8b_ddr_vote.cpp", "q8b_thermal.cpp", "q8b_thermal_kext.cpp",
                "q8b_fan.cpp", "q8b_fan_kext.cpp", "q8b_fan_svc.cpp", "q8b_fan_svc_kext.cpp", "q8b_cpufreq.cpp", "q8b_cpufreq_kext.cpp",
-               "q8b_regdump.cpp", "q8b_disp_probe.cpp", "q8b_smem.cpp", "q8b_adsp_probe.cpp", "q8b_adsp_link.cpp", "q8b_dp_play.cpp", "q8b_dp_audio.cpp",
+               "q8b_regdump.cpp", "q8b_disp_probe.cpp", "q8b_video_probe.cpp", "q8b_smem.cpp", "q8b_adsp_probe.cpp", "q8b_adsp_link.cpp", "q8b_dp_play.cpp", "q8b_dp_audio.cpp",
                "q8b_audio_check.cpp", "q8b_audio_out.cpp", "q8b_audio_kext.cpp", "hdmi_audio_engine.cpp",
                "qcom_unixnu/QcomGlink.c", "qcom_unixnu/QcomSmem.c", "qcom_unixnu/QcomSmp2p.c", "qcom_unixnu/ShengAudioReach.c", "qcom_unixnu/ShengGpr.c",
                "cpu_accel_proto.cpp", "q8b_cpu_accel.cpp",
@@ -260,10 +260,11 @@ FAR_BSS_SOURCES: tuple[str, ...] = (
     "v3d71_hw.cpp",
 )
 # The same for the Q8B suite: the audio DSP link state (q8b_adsp_link, ~5.5 KiB), the audio output's
-# the fan's and Wi-Fi's.
+# the fan's, Wi-Fi's and the video probe's.
 FAR_BSS_SOURCES_Q8B: tuple[str, ...] = ("q8b_adsp_probe.cpp", "q8b_audio_kext.cpp", "q8b_fan_svc_kext.cpp", "q8b_fan_kext.cpp",
                                           "mt7925_radio.cpp", "mt7925_sta.cpp", "mt7925_link.cpp", "mt7925_ba.cpp", "mt7925_diag.cpp", "q8b_wifi.cpp", "q8b_wifi_net.cpp",
-                                          "wifi_native_registry.cpp", "q8b_wifi_native.cpp", "q8b_wifi_native_scan.cpp", "q8b_wifi_native_join.cpp", "q8b_wifi_native_report.cpp", "q8b_wifi_native_ap.cpp")
+                                          "wifi_native_registry.cpp", "q8b_wifi_native.cpp", "q8b_wifi_native_scan.cpp", "q8b_wifi_native_join.cpp", "q8b_wifi_native_report.cpp", "q8b_wifi_native_ap.cpp",
+                                          "q8b_video_probe.cpp")
 
 # name, address, size, kernelcache segment it must lie in, kext whose dead body it may cover (None: unowned)
 REGIONS: tuple[tuple[str, int, int, str, str | None], ...] = (
