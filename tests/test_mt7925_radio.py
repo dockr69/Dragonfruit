@@ -109,6 +109,12 @@ class Drivers(unittest.TestCase):
     def test_commands_around_the_association(self):
         self.run_scenario(self.link, "assoc_commands")
 
+    def test_block_acks_the_firmware_reports(self):
+        self.run_scenario(self.link, "fw_ba")
+
+    def test_repeated_frames_are_counted(self):
+        self.run_scenario(self.link, "repeats")
+
     def test_own_block_ack_session(self):
         self.run_scenario(self.link, "tx_ba")
 

@@ -67,6 +67,9 @@ struct Dev {
     Pool pool;
     Ring wm, fwdl, data_tx, rx_mcu, rx_data;
     uint8_t seq, scan_seq;
+    /* what arrives while a command waits for its answer; it may not send commands itself. Null: dropped */
+    void (*stray)(void *context, const uint8_t *buf, uint32_t len);
+    void *stray_context;
     uint32_t tx_frames, tx_bufs; /* data frames the card can hold at once, and where; set by dma_start */
 };
 

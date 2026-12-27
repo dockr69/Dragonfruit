@@ -27,20 +27,6 @@ void report_rates(const char *way, const mt::RateCount &r) noexcept {
 }
 
 /* What arrived, by kind, and why frames went no further: to tell what the access point sends (RxDiag). */
-/* Once per driver: what an event that no source names looks like. */
-void report_odd(mt::RxDiag &d) noexcept {
-    for (uint32_t i = 0; i < 2; ++i) {
-        auto &o = d.odd[i];
-        if (!o.len || o.logged) continue;
-        o.logged = true;
-        const uint8_t *const b = o.bytes;
-        klog("[Q8B-WIFI-NATIVE] ht event %02x: len=%u body=%02x%02x%02x%02x %02x%02x%02x%02x "
-             "%02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x\n",
-             mt::kOddEvents[i], o.len, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10],
-             b[11], b[12], b[13], b[14], b[15], b[16], b[17], b[18], b[19], b[20], b[21], b[22], b[23]);
-    }
-}
-
 void report_kinds(const mt::RxDiag &d) noexcept {
     const auto &e = d.types[0], &r = d.types[1];
     klog("[Q8B-WIFI-NATIVE] ht types: event ring frame=%u tx=%u event=%u other=%u, data ring frame=%u tx=%u "
@@ -93,8 +79,11 @@ void report_reception(Native &n) noexcept {
              "missed=%u\n",
              l.addba_taken, l.addba_declined, l.addba_failed, l.numbered, l.unnumbered, r.reordered,
              r.missed);
-        klog("[Q8B-WIFI-NATIVE] ht drops: replayed=%u old=%u unprotected=%u bad=%u no_pn=%u amsdu=%u\n",
-             l.replayed, r.stale, l.unprotected, l.bad, l.no_pn, l.amsdu);
+        klog("[Q8B-WIFI-NATIVE] ht drops: replayed=%u sent_again=%u old=%u unprotected=%u bad=%u no_pn=%u "
+             "amsdu=%u\n",
+             l.replayed, l.repeats, r.stale, l.unprotected, l.bad, l.no_pn, l.amsdu);
+        klog("[Q8B-WIFI-NATIVE] ht fw ba: rx_add=%u rx_delete=%u tx_add=%u tx_window=%u\n", l.fw_rx_add,
+             l.fw_rx_delete, l.fw_tx_add, l.fw_tx_window);
         klog("[Q8B-WIFI-NATIVE] ht loop: rounds=%u longest_gap_ms=%u most_per_round=%u ring_full=%u "
              "scans=%u\n",
              n.rounds, n.longest_gap_ms, l.burst, l.ring_full, n.scans);
@@ -108,7 +97,7 @@ void report_reception(Native &n) noexcept {
              "stopped=%u window=%u ssn=%u tokens=%u\n",
              static_cast<unsigned>(a.state), a.asked, a.taken, a.refused, a.timeouts, a.ignored, a.stopped,
              a.window, a.ssn, n.dev.tx_frames);
-        if (l.diag) report_kinds(*l.diag), report_odd(*l.diag);
+        if (l.diag) report_kinds(*l.diag);
     }
     restart_stats(n);
 }

@@ -895,6 +895,10 @@ int main(int argc, char **argv) {
         host::case_announce();
     } else if (!std::strcmp(name, "ht")) {
         host::case_ht();
+    } else if (!std::strcmp(name, "ht_no_own_tx")) {
+        host::case_ht_no_own_tx();
+    } else if (!std::strcmp(name, "ht_own_tx")) {
+        host::case_ht_own_tx();
     } else if (!std::strcmp(name, "ht_off")) {
         host::case_ht_off();
     } else if (!std::strcmp(name, "ht_old_ap")) {

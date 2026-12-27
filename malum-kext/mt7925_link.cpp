@@ -38,7 +38,9 @@ void forget(Link &l) noexcept {
 
 void down(Link &l, LinkFail why) noexcept {
     l.ht = false;
-    l.addba.pending = false;
+    for (auto &a : l.ask)
+        a.pending = false;
+    l.rx_ended = false;
     l.tx_ba.state = TxBa::kIdle;
     l.tx_ba.tries = 0;
     l.tx_ba.wait_ms = l.tx_ba.frames = 0;
@@ -74,6 +76,7 @@ bool fresh(Link &l, const RxFrame &rx, bool group, bool eapol) noexcept {
     uint16_t *const sn = l.diag && rx.has_sn && !group ? &l.diag->last_sn[rx.tid & 15u] : nullptr;
     if (pn <= last) {
         ++l.replayed;
+        if (rx.retry) ++l.repeats; /* the access point missed our acknowledgement: expected, not an attack */
         if (sn && rx.retry && *sn == rx.sn + 1u) ++l.diag->duplicates;
         return false;
     }
@@ -107,22 +110,23 @@ bool may_reorder(const Link &l, const RxFrame &rx) noexcept {
 }
 
 /* The access point wants to aggregate: TID 0 is accepted, others are declined and arrive one by one. */
-void answer_addba(Link &l) noexcept {
-    l.addba.pending = false;
+void answer_addba(Link &l, uint8_t tid) noexcept {
+    const auto a = l.ask[tid];
+    l.ask[tid].pending = false;
     const uint32_t ours = l.dev->rx_data.entries == kRxLargeEntries ? kBaSlots : kBaWindow;
-    const bool take_it = l.addba.tid == 0;
-    const uint16_t window = static_cast<uint16_t>(l.addba.size && l.addba.size < ours ? l.addba.size : ours);
+    const bool take_it = tid == 0;
+    const uint16_t window = static_cast<uint16_t>(a.size && a.size < ours ? a.size : ours);
     if (take_it) {
         reorder_stop(*l.reorder, reordered, &l);
-        if (sta_rx_ba(*l.dev, 0, l.addba.ssn, window) != Err::kOk) { /* unanswered: asked again */
+        if (sta_rx_ba(*l.dev, 0, a.ssn, window) != Err::kOk) { /* unanswered: asked again */
             ++l.addba_failed;
             return;
         }
-        reorder_start(*l.reorder, l.addba.ssn, window);
+        reorder_start(*l.reorder, a.ssn, window);
     }
     ++(take_it ? l.addba_taken : l.addba_declined);
     uint8_t frame[wlan::kMgmtMax];
-    const uint32_t n = wlan::build_addba_response(frame, l.own, l.bss.bssid, l.addba.dialog, l.addba.tid,
+    const uint32_t n = wlan::build_addba_response(frame, l.own, l.bss.bssid, a.dialog, tid,
                                                   take_it ? 0 : kStatusDeclined, take_it ? window : 0);
     (void)send_mgmt(*l.dev, l.tx, frame, n, l.bss.band == wlan::kBand2g ? kRateCck1 : kRateOfdm6);
 }
@@ -267,7 +271,8 @@ void take(Link &l, const uint8_t *buf, uint32_t len, wlan::MgmtInfo *mgmt) noexc
         const bool joining = m.kind == wlan::Mgmt::kAddba && l.reorder && l.state == LinkState::kJoining;
         if (!l.ht && !joining) return;
         if (m.kind == wlan::Mgmt::kAddba)
-            l.addba = {true, m.dialog, m.tid, m.ssn, m.size}; /* commands wait until the ring is drained */
+            l.ask[m.tid & 15u] = {true, m.dialog, m.ssn,
+                                  m.size}; /* commands wait until the ring is drained */
         else if (m.tid == 0 && m.initiator)
             reorder_stop(*l.reorder, reordered, &l);
         else if (m.tid == 0 && l.tx_ba.state == TxBa::kOn)
@@ -284,6 +289,55 @@ void take(Link &l, const uint8_t *buf, uint32_t len, wlan::MgmtInfo *mgmt) noexc
         ++l.diag->convert;
 }
 
+/* The firmware heard block-ack frames of the access point, which it does not hand on. Requests are queued and
+ * answered by poll(); nothing is sent and nothing goes up from here. */
+void ba_news(Link &l, const uint8_t *body, uint32_t len) noexcept {
+    /* the access point may ask right behind its association answer, before the join knows it is 802.11n */
+    if (l.state == LinkState::kDown || !(l.ht || (l.reorder && l.state == LinkState::kJoining))) return;
+    uint32_t at = 0;
+    for (BaEvent e{}; next_ba_event(body, len, at, e);) {
+        if (e.wlan != kWlanPeer || e.tid >= 16) continue;
+        switch (e.news) {
+        case BaNews::kRxAdd:
+            ++l.fw_rx_add;
+            l.ask[e.tid] = {true, e.dialog, e.ssn, e.window};
+            break;
+        case BaNews::kRxDelete:
+            ++l.fw_rx_delete;
+            l.ask[e.tid].pending = false;
+            if (!e.tid) l.rx_ended = true;
+            break;
+        case BaNews::kTxAdd:
+            ++l.fw_tx_add;
+            l.fw_tx_window = e.window;
+            break;
+        }
+    }
+}
+
+/* False if the buffer is a frame or a notice, not an event. */
+bool firmware_event(Link &l, const uint8_t *buf, uint32_t len, bool *roc_granted) noexcept {
+    /* events carry packet type 7 without the frame flag, which parse_rx refuses */
+    RxFrame probe;
+    if (len < kEventHeader || parse_rx(buf, len, probe) || buf[3] >> 3 == 6) return false;
+    if (buf[37] != 0) return true; /* a late answer to a command */
+    /* Not the end of the link: Linux heeds this only with the firmware's beacon filter on, which we do not use.
+     * On the board it came while traffic flowed. Silence decides (kLostMs). */
+    if (buf[kEventEid] == kEventBeaconLoss) ++l.beacon_loss;
+    /* the grant: a tag, a length, BSS, token, status 0 */
+    if (buf[kEventEid] == kEventRoc && roc_granted && len >= kEventHeader + 11 &&
+        buf[kEventHeader + 9] == kRocToken && buf[kEventHeader + 10] == 0)
+        *roc_granted = true;
+    if (buf[kEventEid] == kEventBa) ba_news(l, buf + kEventHeader, len - kEventHeader);
+    return true;
+}
+
+/* What a command overtook on the event ring (Dev::stray). */
+void stray(void *context, const uint8_t *buf, uint32_t len) noexcept {
+    Link &l = *static_cast<Link *>(context);
+    if (!tx_done(l.tx, buf, len)) (void)firmware_event(l, buf, len, nullptr);
+}
+
 bool drain(Link &l, wlan::MgmtInfo *mgmt, bool *roc_granted) noexcept {
     bool any = false;
     uint8_t *const buf = l.dev->work->frame;
@@ -295,7 +349,7 @@ bool drain(Link &l, wlan::MgmtInfo *mgmt, bool *roc_granted) noexcept {
             any = true;
             if (l.diag)
                 diag_buffer(*l.diag, ring == &l.dev->rx_data, buf, len < kRxBufBytes ? len : kRxBufBytes,
-                            l.bss.bssid, l.own);
+                            l.bss.bssid);
             if (ring == &l.dev->rx_data) {
                 if (i + 1 > l.burst) l.burst = i + 1;
                 if (i + 1 == ring->entries - 1) ++l.ring_full; /* the card had no buffer left */
@@ -303,19 +357,7 @@ bool drain(Link &l, wlan::MgmtInfo *mgmt, bool *roc_granted) noexcept {
             if (len > kRxBufBytes) len = kRxBufBytes;
             if (l.tx_ba.state == TxBa::kProbe && !l.tx.probe && !l.tx_ba.have_sn)
                 l.tx_ba.have_sn = tx_status_sn(buf, len, kTxsBaPid, l.tx_ba.sn);
-            /* events of the firmware carry packet type 7 without the frame flag, which parse_rx refuses */
-            RxFrame probe;
-            if (ring == &l.dev->rx_mcu && len >= kEventHeader && !parse_rx(buf, len, probe) && !(buf[3] >> 3 == 6)) {
-                if (buf[37] != 0) continue; /* a late answer to a command */
-                /* Not the end of the link: Linux heeds this only with the firmware's beacon filter on, which we do
-                 * not use. On the board it came while traffic flowed. Silence decides (kLostMs). */
-                if (buf[kEventEid] == kEventBeaconLoss) ++l.beacon_loss;
-                /* the grant: a tag, a length, BSS, token, status 0 */
-                if (buf[kEventEid] == kEventRoc && roc_granted && len >= kEventHeader + 11 &&
-                    buf[kEventHeader + 9] == kRocToken && buf[kEventHeader + 10] == 0)
-                    *roc_granted = true;
-                continue;
-            }
+            if (ring == &l.dev->rx_mcu && firmware_event(l, buf, len, roc_granted)) continue;
             take(l, buf, len, mgmt);
         }
     return any;
@@ -437,6 +479,8 @@ void join_bss(Link &l, const wlan::Bss &bss) noexcept {
     l.signal = 0;
     l.bss = bss;
     l.state = LinkState::kJoining;
+    l.dev->stray = stray;
+    l.dev->stray_context = &l;
     l.quiet_ms = 0;
     for (uint64_t &pn : l.pairwise_pn)
         pn = 0;
@@ -457,9 +501,14 @@ void receive(Link &l, const uint8_t *buf, uint32_t len) noexcept {
 bool poll(Link &l, uint32_t elapsed_ms) noexcept {
     const bool any = drain(l, nullptr, nullptr);
     if (l.ht && l.state != LinkState::kDown) {
-        if (l.addba.pending) answer_addba(l);
+        if (l.rx_ended) {
+            l.rx_ended = false;
+            reorder_stop(*l.reorder, reordered, &l);
+        }
+        for (uint8_t tid = 0; tid < 16; ++tid)
+            if (l.ask[tid].pending) answer_addba(l, tid);
         reorder_age(*l.reorder, elapsed_ms, reordered, &l);
-        run_tx_ba(l, elapsed_ms);
+        if (l.own_tx_ba) run_tx_ba(l, elapsed_ms);
     }
     for (uint32_t i = 0; i < elapsed_ms && i < kTxLimitMs; ++i)
         tx_age(l.tx, kTxLimitMs);

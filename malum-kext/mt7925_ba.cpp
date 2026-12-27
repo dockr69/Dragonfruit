@@ -31,6 +31,37 @@ void in_order(Reorder &r, ReorderSink sink, void *context) noexcept {
 
 } // namespace
 
+bool next_ba_event(const uint8_t *body, uint32_t len, uint32_t &at, BaEvent &out) noexcept {
+    const auto half = [body](uint32_t i) { return static_cast<uint16_t>(body[i] | body[i + 1] << 8); };
+    if (!at) at = 4;
+    while (at < len && len - at >= 4) {
+        const uint32_t tag = half(at), n = half(at + 2), start = at;
+        /* up to the last field read of each tag */
+        const uint32_t need = tag == 0 ? 16 : tag == 1 ? 8 : tag == 2 ? 11 : 4;
+        if (n < need || n > len - at) return false;
+        at += n;
+        if (tag > 2) continue;
+        out = {};
+        out.news = static_cast<BaNews>(tag);
+        out.wlan = half(start + 4);
+        if (tag == 1) {
+            out.tid = body[start + 6];
+            return true;
+        }
+        out.window = half(start + 6);
+        if (tag == 0) {
+            out.ssn = static_cast<uint16_t>(half(start + 10) >> 4); /* as the ADDBA request carries it */
+            out.dialog = body[start + 12];
+            out.tid = body[start + 13];
+        } else {
+            out.ssn = half(start + 8) & 0xfffu;
+            out.tid = body[start + 10];
+        }
+        return true;
+    }
+    return false;
+}
+
 void reorder_start(Reorder &r, uint16_t ssn, uint16_t window) noexcept {
     r.window = static_cast<uint16_t>(window && window <= kBaSlots ? window : kBaWindow);
     r.active = true;

@@ -229,16 +229,18 @@ Err uni(Dev &dev, uint16_t cid, const uint8_t *payload, uint32_t n, uint8_t *eve
         if (e != Err::kOk) return e;
         if (event_len > cap) event_len = cap;
         if (event_len >= kPayload && event[37] == dev.seq) return Err::kOk;
+        if (dev.stray) dev.stray(dev.stray_context, event, event_len);
     }
     return Err::kEventTimeout;
 }
 
 Err uni(Dev &dev, uint16_t cid, const uint8_t *payload, uint32_t n) noexcept {
     uint32_t len = 0;
-    const Err e = uni(dev, cid, payload, n, dev.work->answer, sizeof(dev.work->answer), len);
+    /* a whole ring buffer: what arrives ahead of the answer goes to Dev::stray and must not be cut */
+    const Err e = uni(dev, cid, payload, n, dev.work->event, sizeof(dev.work->event), len);
     if (e != Err::kOk) return e;
     if (cid == kUniDevInfo || cid == kUniBssInfo || cid == kUniStaRec) {
-        if (len < kEventStatus + 4 || get32(dev.work->answer + kEventStatus) != 0) return Err::kMcuRefused;
+        if (len < kEventStatus + 4 || get32(dev.work->event + kEventStatus) != 0) return Err::kMcuRefused;
     }
     return Err::kOk;
 }

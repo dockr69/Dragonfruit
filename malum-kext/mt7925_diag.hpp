@@ -12,9 +12,6 @@ enum : uint32_t { kDiagFrame, kDiagTxNotice, kDiagEvent, kDiagOtherType, kDiagTy
 inline constexpr uint32_t kDiagActions = 4, kDiagEvents = 6;
 /* The number the card returns with the status of a data frame it was asked about. */
 inline constexpr uint8_t kTxsPid = 32, kTxsBaPid = 33; /* 33: asked for its sequence number */
-/* Events seen on the board that no source names: the first bytes of one of each are kept. */
-inline constexpr uint8_t kOddEvents[2] = {0x2c, 0x29};
-inline constexpr uint32_t kOddBytes = 24;
 inline constexpr uint8_t kEventTxDone = 0x2d; /* MCU_UNI_EVENT_TX_DONE: transmit status inside an event */
 
 enum : uint32_t { kRateCck, kRateOfdm, kRateHt, kRateVht, kRateHe, kRateOtherMode, kRateModes };
@@ -50,16 +47,11 @@ struct RxDiag {
     RateCount rx_rate, tx_rate; /* of unicast data to us; of the data frames we asked a status for */
     uint32_t tx_status, tx_failed, tx_tries, tx_dbm; /* tx_dbm: of the last one, as the card gives it */
     uint32_t tx_unmatched, raw[8]; /* status packets not understood, and the first one's first words */
-    struct {
-        uint32_t len;             /* of the whole event; 0: none seen */
-        uint8_t bytes[kOddBytes]; /* after its header, own and the access point's address blanked */
-        bool logged;
-    } odd[2];
 };
 
 /* One buffer from a receive ring; `bssid` is the access point's. */
-void diag_buffer(RxDiag &d, bool data_ring, const uint8_t *buf, uint32_t len, const uint8_t bssid[6],
-                 const uint8_t own[6] = nullptr) noexcept;
+void diag_buffer(RxDiag &d, bool data_ring, const uint8_t *buf, uint32_t len,
+                 const uint8_t bssid[6]) noexcept;
 /* The sequence number in a transmit status of the frame asked about with `pid`, from a status packet or event. */
 bool tx_status_sn(const uint8_t *buf, uint32_t len, uint8_t pid, uint16_t &sn) noexcept;
 /* A frame the card reports an error for. */

@@ -28,6 +28,17 @@ struct Reorder {
     } slot[kBaSlots]; /* by sequence number modulo kBaSlots */
 };
 
+/* What the firmware tells about block acks it has heard: UNI_EVENT_ID_BA_OFFLOAD (0x2c), as MediaTek's gen4m
+ * names it. It keeps the action frames themselves. The body: four bytes, then tags with a length each. */
+enum class BaNews : uint8_t { kRxAdd, kRxDelete, kTxAdd };
+struct BaEvent {
+    BaNews news;
+    uint16_t wlan, window, ssn; /* ssn: a sequence number; no window or ssn with kRxDelete */
+    uint8_t tid, dialog;        /* dialog: with kRxAdd only */
+};
+/* The next tag from `at` on (0 at first); false at the end or where the lengths stop adding up. */
+bool next_ba_event(const uint8_t *body, uint32_t len, uint32_t &at, BaEvent &out) noexcept;
+
 using ReorderSink = void (*)(void *context, const RxFrame &rx);
 
 void reorder_start(Reorder &r, uint16_t ssn, uint16_t window = kBaWindow) noexcept;

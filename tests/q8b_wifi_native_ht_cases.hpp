@@ -1,5 +1,5 @@
 #pragma once
-/* The 802.11n cases of tests/q8b_wifi_native_driver.cpp (malum_q8b_wifi_ht=1), included after the connection
+/* The 802.11n cases of tests/q8b_wifi_native_driver.cpp (malum_q8b_wifi_ht=1 and 2), included after the connection
  * cases, whose helpers they use. */
 
 /* HT capabilities: 20 and 40 MHz, 1 and 2 streams, A-MPDU parameters 0x17; and the WMM information element. */
@@ -32,8 +32,8 @@ const uint8_t *tlv_of(const Bytes &record, unsigned tag, size_t head = 8) {
     return nullptr;
 }
 
-StationEndpoint *join_on_the_air(bool ht_arg, bool ht_ap) {
-    g_ht_arg = ht_arg ? 1 : -1;
+StationEndpoint *join_on_the_air(int ht_arg, bool ht_ap) {
+    g_ht_arg = ht_arg ? ht_arg : -1;
     g_ap.ht = ht_ap;
     card::g_air.push_back({beacon(1, "test", 36, true, ht_ap ? ht_elements() : kPsk), 36, -48});
     StationEndpoint *station = started();
@@ -114,7 +114,8 @@ void case_ht() {
     CHECK(wait_for([] { return logged("ht rx:") == 1; }));
     CHECK(logged("addba accepted=1 declined=1 failed=0"));
     CHECK(logged("reordered=3 missed=1"));
-    CHECK(logged("ht drops: replayed=1 old=0 unprotected=0 bad=0 no_pn=0 amsdu=0"));
+    CHECK(logged("ht drops: replayed=1 sent_again=0 old=0 unprotected=0 bad=0 no_pn=0 amsdu=0"));
+    CHECK(logged("ht fw ba: rx_add=0 rx_delete=0 tx_add=0 tx_window=0"));
     CHECK(logged("ht loop: rounds="));
     CHECK(!logged("longest_gap_ms=0 ")); /* the clock's jump is in it */
     CHECK(logged("ht types: event ring") && logged("ht mgmt: assoc=1 probe="));
@@ -125,6 +126,34 @@ void case_ht() {
     g_clock_skip_us += 10000000;
     usleep(50000);
     CHECK(logged("ht rx:") == 1); /* no traffic, no lines */
+}
+
+/* Enough data frames for a block-ack session of our own, then ten seconds. */
+void send_and_report(StationEndpoint &station) {
+    static std::vector<::IOSkywalkPacket> out;
+    out.assign(20, ::IOSkywalkPacket{ethernet_from_us(station, 0x0800)});
+    for (size_t i = 0; i < out.size(); ++i) {
+        send_from_macos(station, out[i]);
+        if (i != 16 && i + 1 != out.size()) continue;
+        CHECK(wait_for([&] { return completed() == i + 1; }));
+        usleep(20000); /* the worker decides about a session before the rest is sent */
+    }
+    g_clock_skip_us += 2000000; /* longer than the card is waited for */
+    usleep(50000);
+    g_clock_skip_us += 10000000;
+    CHECK(wait_for([] { return logged("ht tx ba:") == 1; }));
+}
+
+/* malum_q8b_wifi_ht=1 leaves what is sent to the firmware. */
+void case_ht_no_own_tx() {
+    send_and_report(*join_on_the_air(1, true));
+    CHECK(logged("ht tx ba: state=0 asked=0 accepted=0 refused=0 timeout=0"));
+}
+
+/* 2 asks for our own session. The fake card gives no transmit status, so the attempt ends there. */
+void case_ht_own_tx() {
+    send_and_report(*join_on_the_air(2, true));
+    CHECK(logged("ht tx ba: state=0 asked=0 accepted=0 refused=0 timeout=1"));
 }
 
 /* Without malum_q8b_wifi_ht the station is the legacy one, whatever the access point offers. */

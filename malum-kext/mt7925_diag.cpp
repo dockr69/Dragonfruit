@@ -96,30 +96,8 @@ void status_packet(RxDiag &d, const uint8_t *buf, uint32_t len) noexcept {
             d.raw[i] = word_at(buf + 4 * i);
 }
 
-/* The first bytes of an event no source names, with every part of the two addresses blanked. */
-void keep_odd(RxDiag &d, uint32_t which, const uint8_t *buf, uint32_t len, const uint8_t bssid[6],
-              const uint8_t *own) noexcept {
-    auto &o = d.odd[which];
-    if (o.len) return;
-    o.len = len;
-    const uint32_t n = len > kEventHeader ? len - kEventHeader : 0;
-    const uint8_t *const body = buf + kEventHeader;
-    for (uint32_t i = 0; i < kOddBytes && i < n; ++i)
-        o.bytes[i] = body[i];
-    const uint8_t *const addresses[] = {bssid, own};
-    for (const uint8_t *const a : addresses)
-        for (uint32_t at = 0; a && at < kOddBytes && at + 6 <= n; ++at) {
-            uint32_t same = 0;
-            while (same < 6 && body[at + same] == a[same])
-                ++same;
-            for (uint32_t i = at; same == 6 && i < at + 6 && i < kOddBytes; ++i)
-                o.bytes[i] = 0;
-        }
-}
-
 /* An event: its number, and the transmit status it may carry. */
-void event_packet(RxDiag &d, const uint8_t *buf, uint32_t len, const uint8_t bssid[6],
-                  const uint8_t *own) noexcept {
+void event_packet(RxDiag &d, const uint8_t *buf, uint32_t len) noexcept {
     if (len <= kEventEid) return;
     const uint8_t eid = buf[kEventEid];
     bool counted = false;
@@ -130,15 +108,13 @@ void event_packet(RxDiag &d, const uint8_t *buf, uint32_t len, const uint8_t bss
             counted = true;
         }
     d.event_more += !counted;
-    for (uint32_t i = 0; i < 2; ++i)
-        if (eid == kOddEvents[i]) keep_odd(d, i, buf, len, bssid, own);
     if (eid == kEventTxDone) records_in_event(buf, len, [&d](const uint8_t *t) { return tx_status(d, t); });
 }
 
 } // namespace
 
-void diag_buffer(RxDiag &d, bool data_ring, const uint8_t *buf, uint32_t len, const uint8_t bssid[6],
-                 const uint8_t *own) noexcept {
+void diag_buffer(RxDiag &d, bool data_ring, const uint8_t *buf, uint32_t len,
+                 const uint8_t bssid[6]) noexcept {
     if (len < 4) return;
     const uint32_t d0 =
         uint32_t(buf[0]) | uint32_t(buf[1]) << 8 | uint32_t(buf[2]) << 16 | uint32_t(buf[3]) << 24;
@@ -151,7 +127,7 @@ void diag_buffer(RxDiag &d, bool data_ring, const uint8_t *buf, uint32_t len, co
                                      : kDiagOtherType];
     if (!frame) {
         if (type == 7)
-            event_packet(d, buf, len, bssid, own);
+            event_packet(d, buf, len);
         else if (type == 0 && (d0 & 0xffffu) >= 48u && (d0 & 0xffffu) <= len)
             status_packet(d, buf, d0 & 0xffffu);
         return;

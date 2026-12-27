@@ -75,9 +75,13 @@ struct Link {
     bool edca_sent, ps_off; /* what the card took after the association */
     struct {
         bool pending;
-        uint8_t dialog, tid;
+        uint8_t dialog;
         uint16_t ssn, size;
-    } addba; /* answered by the next poll() */
+    } ask[16];     /* block-ack requests by TID, the latest of each; answered by the next poll() */
+    bool rx_ended; /* the firmware saw TID 0's session end: the next poll() stops reordering */
+    /* what the firmware said about block acks, and replayed frames marked as sent again */
+    uint32_t fw_rx_add, fw_rx_delete, fw_tx_add, fw_tx_window, repeats;
+    bool own_tx_ba; /* also ask for a session of our own (malum_q8b_wifi_ht=2) */
     struct {
         TxBa state;
         uint8_t dialog, tries;

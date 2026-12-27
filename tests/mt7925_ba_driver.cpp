@@ -190,6 +190,39 @@ void wide_window() {
     took();
 }
 
+/* The firmware's block-ack event (0x2c): tags with their length, nothing read past the end. */
+void offload() {
+    const std::vector<uint8_t> body = {0, 0, 0,  0, /* padding */
+                                       0, 0, 16, 0, 1, 0, 64, 0, 0,    0,    0x30, 0x12,
+                                       7, 0, 0,  0,              /* RX ADDBA: from 0x123, dialog 7 */
+                                       9, 0, 4,  0,              /* a tag we do not know */
+                                       1, 0, 8,  0, 1, 0, 6,  0, /* RX DELBA of TID 6 */
+                                       2, 0, 12, 0, 1, 0, 32, 0, 0x45, 0x03, 5,    0}; /* TX ADDBA of TID 5 */
+    uint32_t at = 0;
+    BaEvent e{};
+    CHECK(next_ba_event(body.data(), body.size(), at, e));
+    CHECK(e.news == BaNews::kRxAdd && e.wlan == 1 && e.window == 64 && e.ssn == 0x123 && e.dialog == 7 &&
+          !e.tid);
+    CHECK(next_ba_event(body.data(), body.size(), at, e));
+    CHECK(e.news == BaNews::kRxDelete && e.wlan == 1 && e.tid == 6);
+    CHECK(next_ba_event(body.data(), body.size(), at, e));
+    CHECK(e.news == BaNews::kTxAdd && e.window == 32 && e.ssn == 0x345 && e.tid == 5);
+    CHECK(!next_ba_event(body.data(), body.size(), at, e));
+    for (size_t n = 0; n <= body.size(); ++n) { /* cut anywhere: only whole tags */
+        const std::vector<uint8_t> part(body.begin(), body.begin() + n);
+        uint32_t k = 0, found = 0;
+        while (next_ba_event(part.data(), n, k, e))
+            ++found;
+        CHECK(found == (n >= body.size() ? 3u : n >= 32 ? 2u : n >= 20 ? 1u : 0u));
+    }
+    for (const uint8_t length : {0, 3, 13, 200}) { /* a length that cannot be, or too short for its tag */
+        std::vector<uint8_t> bad(body.begin(), body.begin() + 20);
+        bad[6] = length;
+        uint32_t k = 0;
+        CHECK(!next_ba_event(bad.data(), bad.size(), k, e));
+    }
+}
+
 /* What the worker reports: frames that had to wait, repetitions, numbers given up. */
 void counters() {
     auto r = std::make_unique<Reorder>();
@@ -216,6 +249,7 @@ int main() {
     frames();
     originator();
     wide_window();
+    offload();
     std::puts("mt7925 ba: OK");
     return 0;
 }

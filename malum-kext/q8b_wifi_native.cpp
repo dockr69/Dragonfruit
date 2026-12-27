@@ -127,8 +127,11 @@ void worker(void *context) noexcept {
     for (unsigned i = 0; i < 6u; ++i)
         station->radio_address[i] = n.link.own[i] = station->address[i];
     wait_for_bluetooth();
-    int ht = 0; /* malum_q8b_wifi_ht=1: 802.11n with block acks, and larger rings if the loader has room */
-    const bool want_ht = kpi_PE_parse_boot_argn("malum_q8b_wifi_ht", &ht, sizeof(ht)) && ht == 1;
+    /* malum_q8b_wifi_ht=1: 802.11n with block acks, and larger rings if the loader has room; 2: also ask for a
+     * block-ack session of our own */
+    int ht = 0;
+    const bool want_ht = kpi_PE_parse_boot_argn("malum_q8b_wifi_ht", &ht, sizeof(ht)) && (ht == 1 || ht == 2);
+    n.link.own_tx_ba = want_ht && ht == 2;
     bool up = !stop_requested(n) && open_radio(n, want_ht);
     if (!up) {
         klog("[Q8B-WIFI-NATIVE] the card did not come up; nothing is published\n");

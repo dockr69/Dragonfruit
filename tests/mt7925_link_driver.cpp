@@ -36,7 +36,9 @@ struct World {
     std::vector<Bytes> eapol, data;
     uint16_t auth_status = 0, assoc_status = 0;
     bool silent = false, no_grant = false, no_tx_done = false;
-    Bytes air, assoc_extra; /* elements the association answer ends with */
+    uint32_t token = 0;       /* of the last frame sent */
+    std::vector<Bytes> ahead; /* what the card puts before the answer to the next command */
+    Bytes air, assoc_extra;   /* elements the association answer ends with */
 
     World() {
         f.on_uni = [this](const Bytes &m) { command(m); };
@@ -47,6 +49,9 @@ struct World {
         const uint16_t cid = static_cast<uint16_t>(m[34] | m[35] << 8);
         const Bytes p(m.begin() + kUniHeader, m.end());
         uni.push_back({cid, p});
+        for (const Bytes &b : ahead)
+            CHECK(f.receive(kRxqMcu, b));
+        ahead.clear();
         f.event(m[39], {static_cast<uint8_t>(cid), 0, 0, 0, 0, 0, 0, 0});
         if (cid == kUniScan) {
             bool five = false;
@@ -72,6 +77,7 @@ struct World {
         sent.emplace_back(p, p + len);
         txwi.emplace_back(d.begin(), d.begin() + 32);
         CHECK((Fake::le32(&d[0]) & 0xffff) == len + 32);
+        token = static_cast<uint32_t>(d[32] | (d[33] & 0x7f) << 8);
         if (!no_tx_done) { /* "that one is done" */
             Bytes n;
             word(n, 12 | 1u << 16 | 6u << 27), word(n, 4u << 16);
@@ -236,9 +242,9 @@ int main(int argc, char **argv) {
     } else if (s == "counters") {
         join_net(l);
         up(l, true);
-        l.addba = {true, 1, 0, 1, 16};
+        l.ask[0] = {true, 1, 1, 16};
         poll(l, 1);
-        l.addba = {true, 2, 5, 0, 0};
+        l.ask[5] = {true, 2, 0, 0};
         poll(l, 1);
         CHECK(l.addba_taken == 1 && l.addba_declined == 1 && !l.addba_failed);
         w.qos(eth(0x0800, kOwn, 1), 1, 1), w.qos(eth(0x0800, kOwn, 3), 3, 3),
@@ -299,10 +305,10 @@ int main(int argc, char **argv) {
         const Bytes ask = rx_buffer(mgmt(0xd0, {3, 0, 1, 2, 0x10, 0, 0, 0x10, 0}), 36, -50);
         l.ht = false, l.state = LinkState::kJoining;
         receive(l, ask.data(), ask.size());
-        CHECK(l.addba.pending);
-        l.addba.pending = false, l.state = LinkState::kUp;
+        CHECK(l.ask[0].pending);
+        l.ask[0].pending = false, l.state = LinkState::kUp;
         receive(l, ask.data(), ask.size()); /* a legacy station keeps no such request */
-        CHECK(!l.addba.pending);
+        CHECK(!l.ask[0].pending);
     } else if (s == "qos_data") {
         join_net(l);
         up(l, false);
@@ -435,30 +441,12 @@ int main(int argc, char **argv) {
         buffer(other);
         CHECK(d.tx_status == 3 && d.tx_unmatched == 1 && d.raw[6] == 9u << 16);
         CHECK(d.event[0].eid == kEventTxDone && d.event[0].count == 1 && !d.event_more);
-        /* an event no source names: its first bytes, without our or the access point's address */
-        const uint8_t me[6] = {0x02, 0, 0, 0, 0, 0x55};
-        Bytes odd(kEventHeader, 0);
-        odd[3] = 7u << 3, odd[kEventEid] = 0x2c;
-        odd.insert(odd.end(), {1, 2});
-        odd.insert(odd.end(), ap, ap + 6);
-        odd.insert(odd.end(), {3, 4});
-        odd.insert(odd.end(), me, me + 6);
-        odd.insert(odd.end(), {5, 6, 7, 8});
-        odd.insert(odd.end(), ap, ap + 6); /* cut by the 24 bytes kept */
-        diag_buffer(d, false, odd.data(), odd.size(), ap, me);
-        CHECK(d.odd[0].len == odd.size() && !d.odd[1].len);
-        const uint8_t kept[kOddBytes] = {1,   2,   'x', 'x', 'x', 'x', 'x', 'x', 3,   4,   'x', 'x',
-                                         'x', 'x', 'x', 'x', 5,   6,   7,   8,   'x', 'x', 'x', 'x'};
-        for (uint32_t i = 0; i < kOddBytes; ++i)
-            CHECK(d.odd[0].bytes[i] == (kept[i] == 'x' ? 0 : kept[i]));
-        odd[kEventEid] = 0x29;
-        diag_buffer(d, false, odd.data(), kEventHeader + 2, ap, me);
-        CHECK(d.odd[1].len == kEventHeader + 2 && d.odd[1].bytes[1] == 2 && !d.odd[1].bytes[2]);
         for (size_t n = 0; n < own.size(); ++n) /* cut short: no reading past the end */
             buffer(Bytes(own.begin(), own.begin() + n));
     } else if (s == "tx_ba") {
         join_net(l);
         up(l, true);
+        l.own_tx_ba = true;
         const Bytes ip = eth(0x0800);
         const auto txd = [&](size_t back, int i) {
             return Fake::le32(&w.txwi[w.txwi.size() - 1 - back][4 * i]);
@@ -553,6 +541,7 @@ int main(int argc, char **argv) {
     } else if (s == "tx_ba_refused") {
         join_net(l);
         up(l, true);
+        l.own_tx_ba = true;
         const Bytes ip = eth(0x0800);
         const auto pump = [&](uint32_t ms) { l.quiet_ms = 0, poll(l, ms); };
         uint32_t requests = 0, refusals = 0;
@@ -587,6 +576,18 @@ int main(int argc, char **argv) {
         CHECK(requests == kTxBaTries && l.tx_ba.refused == refusals && l.tx_ba.timeouts == kTxBaTries - 1);
         for (const auto &u : w.uni)
             CHECK(!(u.first == kUniStaRec && u.second.size() == 24 && u.second[8] == 6));
+        /* without the switch nothing is asked for */
+        leave(l);
+        w.sent.clear();
+        join_net(l);
+        up(l, true);
+        l.own_tx_ba = false;
+        for (int i = 0; i < 100; ++i) {
+            CHECK(send(l, ip.data(), ip.size()) == Err::kOk && !w.txwi.back()[20]);
+            pump(1);
+        }
+        CHECK(l.tx_ba.state == TxBa::kIdle);
+        l.own_tx_ba = true;
         /* a legacy station never asks */
         leave(l);
         w.sent.clear();
@@ -605,7 +606,7 @@ int main(int argc, char **argv) {
         CHECK(dma_start(d) == Err::kOk);
         join_net(l);
         up(l, true);
-        l.addba = {true, 1, 0, 1, 64};
+        l.ask[0] = {true, 1, 1, 64};
         poll(l, 1);
         CHECK(l.reorder->window == kBaSlots);
         for (uint16_t i = 0; i < 64; ++i) /* all behind a gap: held, none given up */
@@ -618,6 +619,100 @@ int main(int argc, char **argv) {
         for (uint32_t i = 0; i < kTxFramesMax; ++i)
             CHECK(send(l, ip.data(), ip.size()) == Err::kOk);
         CHECK(send(l, ip.data(), ip.size()) == Err::kNoBuffer && l.tx.most_busy == kTxFramesMax);
+    } else if (s == "fw_ba") {
+        /* the firmware keeps the block-ack frames to itself and reports them by event */
+        join_net(l);
+        up(l, true);
+        reorder_stop(*l.reorder, nullptr, nullptr);
+        const auto event = [](std::initializer_list<Bytes> tags) {
+            Bytes b(kEventHeader, 0);
+            b[3] = 7u << 3, b[kEventEid] = 0x2c;
+            b.insert(b.end(), 4, 0);
+            for (const Bytes &t : tags)
+                b.insert(b.end(), t.begin(), t.end());
+            return b;
+        };
+        const auto add = [](uint8_t tid, uint8_t dialog, uint16_t ssn, uint8_t wlan = kWlanPeer) {
+            return Bytes{0,
+                         0,
+                         16,
+                         0,
+                         wlan,
+                         0,
+                         64,
+                         0,
+                         0,
+                         0,
+                         static_cast<uint8_t>(ssn << 4),
+                         static_cast<uint8_t>(ssn >> 4),
+                         dialog,
+                         tid,
+                         0,
+                         0};
+        };
+        const auto del = [](uint8_t tid) { return Bytes{1, 0, 8, 0, kWlanPeer, 0, tid, 0}; };
+        const auto answers = [&] { /* dialog, status, tid of each ADDBA response */
+                                   std::vector<std::array<int, 3>> v;
+                                   for (const Bytes &m : w.sent)
+                                       if (m.size() == 33 && m[0] == 0xd0 && m[24] == 3 && m[25] == 1)
+                                           v.push_back({m[26], m[27] | m[28] << 8, (m[29] >> 2) & 0xf});
+                                   return v;
+        };
+        /* several in one event, one of them another station's */
+        CHECK(w.f.receive(kRxqMcu, event({add(0, 1, 7), add(6, 2, 0), add(5, 9, 0, 3)})));
+        /* and more while the card is being told about the first */
+        w.ahead = {event({add(7, 3, 0)})};
+        poll(l, 1);
+        poll(l, 1);
+        CHECK(l.addba_taken == 1 && l.addba_declined == 2 && l.fw_rx_add == 3);
+        CHECK((answers() == std::vector<std::array<int, 3>>{{1, 0, 0}, {2, 37, 6}, {3, 37, 7}}));
+        CHECK(l.reorder->active && l.reorder->head == 7 && l.reorder->window == kBaWindow);
+        /* a notice of frames done that a command overtakes is not lost */
+        const Bytes ip = eth(0x0800);
+        w.no_tx_done = true;
+        CHECK(send(l, ip.data(), ip.size()) == Err::kOk && l.tx.in_card == 1);
+        Bytes done;
+        word(done, 12 | 1u << 16 | 6u << 27), word(done, 4u << 16);
+        word(done, w.token | 0x7fffu << 15);
+        w.ahead = {done};
+        w.no_tx_done = false;
+        CHECK(w.f.receive(kRxqMcu, event({add(0, 4, 100)})));
+        poll(l, 1);
+        poll(l, 1); /* the answer we sent is done by now, too */
+        CHECK(!l.tx.in_card && l.reorder->head == 100);
+        /* the end of a session */
+        CHECK(w.f.receive(kRxqMcu, event({del(6)})));
+        poll(l, 1);
+        CHECK(l.reorder->active && l.fw_rx_delete == 1);
+        CHECK(w.f.receive(kRxqMcu, event({del(0)})));
+        poll(l, 1);
+        CHECK(!l.reorder->active && l.fw_rx_delete == 2);
+        /* what the firmware agreed for our own frames is counted */
+        CHECK(w.f.receive(kRxqMcu, event({{2, 0, 12, 0, kWlanPeer, 0, 32, 0, 5, 0, 0, 0}})));
+        poll(l, 1);
+        CHECK(l.fw_tx_add == 1 && l.fw_tx_window == 32);
+        /* not as a legacy station, and not after the link */
+        const uint32_t heard = l.fw_rx_add;
+        l.ht = false;
+        CHECK(w.f.receive(kRxqMcu, event({add(0, 5, 1)})));
+        poll(l, 1);
+        CHECK(l.fw_rx_add == heard && !l.ask[0].pending);
+        l.ht = true;
+        leave(l);
+        CHECK(w.f.receive(kRxqMcu, event({add(0, 6, 1)})));
+        poll(l, 1);
+        CHECK(l.fw_rx_add == heard && !l.ask[0].pending);
+    } else if (s == "repeats") {
+        /* a frame the access point sends again after we had it: refused by its number, and counted as such */
+        join_net(l);
+        up(l, true);
+        for (uint16_t sn = 1; sn <= 3; ++sn)
+            w.qos(eth(0x0800, kOwn, static_cast<uint8_t>(sn)), sn, sn);
+        poll(l, 1);
+        w.qos(eth(0x0800, kOwn, 2), 2, 2, 0, 0, true, true);
+        w.qos(eth(0x0800, kOwn, 2), 2, 2);
+        poll(l, 1);
+        CHECK(w.data.size() == 3 && l.replayed == 2 && l.repeats == 1 && !l.reorder->stale);
     } else if (s == "number_before_address") {
         join_net(l);
         up(l, false);

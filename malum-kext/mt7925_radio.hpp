@@ -11,7 +11,7 @@ namespace malum::mt7925 {
 inline constexpr uint16_t kUniDevInfo = 0x01, kUniBssInfo = 0x02, kUniStaRec = 0x03, kUniBandConfig = 0x08,
                           kUniSetDomain = 0x15, kUniScan = 0x16, kUniEdca = 0x04, kUniPowerLimit = 0x2c,
                           kUniEfuse = 0x2d;
-inline constexpr uint8_t kEventScanDone = 0x0e, kEventBeaconLoss = 0x0c;
+inline constexpr uint8_t kEventScanDone = 0x0e, kEventBeaconLoss = 0x0c, kEventBa = 0x2c;
 inline constexpr uint32_t kEventEid = 36;
 /* The one interface and its station entries, as Linux numbers them */
 inline constexpr uint8_t kBssIndex = 0, kWlanSelf = 19, kWlanPeer = 1;
