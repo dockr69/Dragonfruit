@@ -135,7 +135,7 @@ void worker(void *context) noexcept {
         wire_link(n);
         int ht = 0; /* malum_q8b_wifi_ht=1: 802.11n with block acks from the access point */
         if (kpi_PE_parse_boot_argn("malum_q8b_wifi_ht", &ht, sizeof(ht)) && ht == 1) {
-            n.link.reorder = kheap::array<mt7925::Reorder>(1); /* no memory: legacy */
+            n.link.reorder = kheap::array<mt7925::Reorder>(1);                 /* no memory: legacy */
             if (n.link.reorder) n.link.diag = kheap::array<mt7925::RxDiag>(1); /* no memory: no counts */
         }
         fill_channels(station->channels, n.cap.has_5ghz);

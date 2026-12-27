@@ -47,7 +47,7 @@ void reorder_push(Reorder &r, uint16_t sn, const RxFrame &rx, ReorderSink sink, 
         ++r.stale;
         return;
     }
-    if (d >= kBaWindow) {     /* past it: the window ends at this frame */
+    if (d >= kBaWindow) { /* past it: the window ends at this frame */
         const uint16_t start = static_cast<uint16_t>((sn - kBaWindow + 1u) & kSnMask);
         for (uint32_t i = 0; i < kBaWindow && r.held && r.head != start; ++i)
             advance(r, sink, context);
