@@ -4,6 +4,7 @@
  *   mvk_device.c    the Vulkan device, buffers, memory for a pass's uploads, command buffers
  *   mvk_format.c    pixel formats, vertex formats
  *   mvk_texture.c   textures and samplers
+ *   mvk_samples.c   textures with four samples per pixel
  *   mvk_pipeline.c  render pipelines and their variants
  *   mvk_bind.c      a stage's resources as a descriptor set
  *   mvk_pass.c      render passes and draws
@@ -38,7 +39,7 @@
 #define MVK_FUNCTIONS(F)                                                                                    \
     F(AllocateCommandBuffers) F(AllocateDescriptorSets) F(AllocateMemory) F(BeginCommandBuffer)             \
     F(BindBufferMemory) F(BindImageMemory) F(CmdBeginQuery) F(CmdBeginRendering) F(CmdBindDescriptorSets)   \
-    F(CmdBindIndexBuffer) F(CmdBindPipeline) F(CmdBlitImage) F(CmdFillBuffer) F(CmdBindVertexBuffers2) F(CmdCopyBuffer) F(CmdCopyBufferToImage) \
+    F(CmdBindIndexBuffer) F(CmdBindPipeline) F(CmdBlitImage) F(CmdClearColorImage) F(CmdClearDepthStencilImage) F(CmdCopyImage) F(CmdResolveImage) F(CmdFillBuffer) F(CmdBindVertexBuffers2) F(CmdCopyBuffer) F(CmdCopyBufferToImage) \
     F(CmdCopyImageToBuffer) F(CmdDispatch) F(CmdDraw) F(CmdDrawIndexed) F(CmdEndQuery) F(CmdEndRendering)   \
     F(CmdPipelineBarrier2) F(CmdPushConstants) F(CmdResetQueryPool) F(CmdSetBlendConstants)                 \
     F(CmdSetCullMode) F(CmdSetDepthBias) F(CmdSetDepthBiasEnable) F(CmdSetDepthBounds)                      \
@@ -76,6 +77,7 @@ extern struct mvk_gpu gpu;
 bool mvk_open(char *err, size_t err_size);
 bool mvk_format_supported(VkFormat f, VkFormatFeatureFlags2 needs);
 bool mvk_format_linear(VkFormat f, VkFormatFeatureFlags2 needs); /* the same for linear images */
+bool mvk_format_samples(VkFormat f, VkImageUsageFlags usage); /* four per pixel */
 bool mvk_format_fetched(VkFormat f); /* as a vertex attribute */
 /* 0 and a message in err */
 int mvk_fail(char *err, size_t err_size, const char *format, ...) __attribute__((format(printf, 3, 4)));
@@ -330,6 +332,17 @@ bool mvk_ycc(const struct mfcs_texture *t); /* Y'CbCr in two planes */
 struct mvk_image *mvk_ycc_image(struct mvk_images *l, struct mvk_use *u, VkCommandBuffer copy,
                                 const struct mfcs_texture *t, const struct mvk_bo *bo, VkImageUsageFlags usage,
                                 char *err, size_t err_size);
+
+/* All of it from UNDEFINED to GENERAL */
+void mvk_image_begin(VkCommandBuffer cb, VkImage image, VkImageAspectFlags aspect);
+
+/* --- mvk_samples.c -------------------------------------------------------- */
+/* The image with the four samples per pixel of 't' (MFCS_TEX_2D_MS), an attachment or a texture to read. It is not a
+ * copy of the texture's memory, which stays unused, but lasts as long as that; before anything was drawn it is 0. */
+struct mvk_image *mvk_samples_get(struct mvk_images *l, struct mvk_use *u, VkCommandBuffer copy,
+                                  const struct mfcs_texture *t, const struct mvk_bo *bo, char *err, size_t err_size);
+void mvk_samples_drawn(VkImage image);     /* a job that prepared it has run */
+void mvk_samples_forget(uint64_t address); /* the buffer with this address is gone, and no job uses it */
 
 /* --- mvk_batch.c ---------------------------------------------------------- */
 enum { MVK_MAX_SEGMENTS = 32, MVK_PASS_CBS = 2 * MVK_MAX_SEGMENTS };

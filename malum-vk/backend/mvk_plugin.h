@@ -61,6 +61,11 @@ struct mvk_screen_part {
 };
 void mvk_plugin_screen_read(const struct mvk_screen_part *part);
 
+/* The box of two textures with four samples per pixel (mvk_samples.c), w x h pixels, in a job of its own */
+struct mfcs_texture;
+bool mvk_samples_copy(const struct mfcs_texture *from, uint32_t x, uint32_t y, const struct mfcs_texture *to,
+                      uint32_t to_x, uint32_t to_y, uint32_t w, uint32_t h, char *err, unsigned long err_size);
+
 /* What the plug-in does on the CPU, counted with the back end's work (mvk_stats.c). The time in ns, or 0 while the
  * counters are off: then there is nothing to measure. */
 uint64_t mvk_plugin_clock(void);

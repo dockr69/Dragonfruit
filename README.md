@@ -26,7 +26,7 @@ in macOS.
 |---|---|---|
 | **Desktop** | Works | 3840x2160, drawn by the GPU. About 54 frames a second in our measurement |
 | **Metal** | Partly | Through Vulkan, on Mesa's Turnip driver. [What is missing](#what-does-not-work-yet) |
-| **Safari** | Partly | Pages, drawn by the GPU, and YouTube at 1080p60. WebGL only without antialiasing |
+| **Safari** | Partly | Pages, drawn by the GPU, and YouTube at 1080p60. WebGL 1 and 2, with antialiasing |
 | **AirPlay** | Partly | Sound, and videos sent to the board. Mirroring has no picture |
 | **HDMI sound** | Works | Through the audio DSP |
 | **NVMe** | Works | As the system disk |
@@ -38,11 +38,11 @@ in macOS.
 
 ## What does not work yet
 
-- **WebGL with antialiasing**, which is what pages ask for by default, draws nothing: it needs multisampling, see below.
+- **WebGL right after login:** a page opened before the Metal plug-in is in place gets no WebGL until its browser restarts.
 - **Video is decoded by the processor.** 4K at 60 frames a second drops frames.
 - **AirPlay mirroring** shows no picture, because macOS asks for Apple's video decoder.
 - **Sleep** does not work. Shutting down has hung or restarted the board.
-- **In Metal:** multisampling, layered rendering, and depth and stencil in separate textures.
+- **In Metal:** layered rendering, resolving multisampled depth, and depth and stencil in separate textures.
 - **Protected video.** We do not work around copy protection.
 
 ## How it works

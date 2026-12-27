@@ -24,3 +24,12 @@ fragment float4 quad_fragment(Out in [[stage_in]], texture2d<float> t [[texture(
                               constant float4 &tint [[buffer(0)]]) {
     return t.sample(s, in.uv) * tint;
 }
+
+/* a triangle without upright or level edges but one, mirrored and at the depth that 'where' says */
+vertex float4 slanted_vertex(uint i [[vertex_id]], constant float4 &where [[buffer(0)]]) {
+    const float2 p[3] = {{-0.9, -0.8}, {0.7, -0.55}, {-0.15, 0.93}};
+    return float4(p[i] * where.xy, where.z, 1);
+}
+fragment float4 flat_fragment(constant float4 &tint [[buffer(0)]]) {
+    return tint;
+}

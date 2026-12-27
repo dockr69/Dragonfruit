@@ -186,11 +186,20 @@ MALUM_COMMAND_ERRORS("blit command encoder")
                rv_tex_region_why(dst, ds, dl, do_, sz, "destination", why, sizeof(why))) {
         /* why says */
     } else if (src->_rvKind == RV_TEX_2D_MS) {
+        mfws_flush();
+#ifdef MALUM_GPU_VULKAN
+        /* the samples are in the back end's images (mvk_samples.c), not in the textures' memory */
+        struct mfcs_texture from, to;
+        rv_app_tex(&from, src, NULL);
+        rv_app_tex(&to, dst, NULL);
+        (void)mvk_samples_copy(&from, (uint32_t)so.x, (uint32_t)so.y, &to, (uint32_t)do_.x, (uint32_t)do_.y,
+                               (uint32_t)sz.width, (uint32_t)sz.height, why, sizeof(why));
+#else
         /* 4x to 4x: a pixel's samples are a 2x2 block of the stored rows (_rvKind), so the
          * region's samples are the rows of the region scaled by 2 */
-        mfws_flush();
         (void)rv_blit_tex_rows(_cb, src, 0, 2 * so.x, 2 * so.y, dst, 0, 2 * do_.x, 2 * do_.y, 2 * sz.width,
                                2 * sz.height, why, sizeof(why));
+#endif
     } else if (sl == 0 && dl == 0 && rv_img0(src, ss, so, sz) && rv_img0(dst, ds, do_, sz) &&
                gIsWindowServer && rv_gpu_blit_tex(src, so.x, so.y, sz.width, sz.height, dst, do_.x, do_.y)) {
         dst->_srcKind |= 4;

@@ -296,3 +296,23 @@ kernel void k_imageblock(imageblock<Pixel> b, texture2d<half, access::write> out
     threadgroup_barrier(mem_flags::mem_threadgroup_imageblock);
     if (all(l == 0)) out.write(b.slice(b.data(l)->color), t * 16);
 }
+
+/* four samples per pixel (scenes_samples.c) */
+fragment float4 f_sample_id(Varying in [[stage_in]], uint id [[sample_id]]) {
+    return float4(in.color.rgb * (float(id) + 1) / 4, 1);
+}
+struct Covered {
+    float4 color [[color(0)]];
+    uint mask [[sample_mask]];
+};
+fragment Covered f_sample_mask(Varying in [[stage_in]]) {
+    return {in.color, uint(in.position.x) & 15};
+}
+fragment float4 f_read_samples(Varying in [[stage_in]], texture2d_ms<float> t [[texture(0)]]) {
+    const uint2 at = uint2(in.position.xy);
+    return t.read(at, 0) * 0.1 + t.read(at, 1) * 0.2 + t.read(at, 2) * 0.3 + t.read(at, 3) * 0.4;
+}
+fragment float4 f_read_depth_samples(Varying in [[stage_in]], depth2d_ms<float> t [[texture(0)]]) {
+    const uint2 at = uint2(in.position.xy);
+    return float4(t.read(at, 0), t.read(at, 1), t.read(at, 2), t.read(at, 3));
+}

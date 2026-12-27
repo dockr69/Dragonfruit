@@ -612,6 +612,74 @@ static void recorded(void) {
            freed ? "free" : "still there");
 }
 
+/* Four samples per pixel, as WebGL draws: stored by one pass, copied, loaded by the next one and resolved */
+static id<MTLTexture> samples(MTLPixelFormat f) {
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:f width:64 height:64 mipmapped:NO];
+    d.textureType = MTLTextureType2DMultisample;
+    d.sampleCount = 4;
+    d.usage = MTLTextureUsageRenderTarget;
+    d.storageMode = MTLStorageModePrivate;
+    id<MTLTexture> t = [dev newTextureWithDescriptor:d];
+    need(t, @"texture with four samples", nil);
+    return t;
+}
+static void four_samples(void) {
+    MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+    d.vertexFunction = [lib newFunctionWithName:@"slanted_vertex"];
+    d.fragmentFunction = [lib newFunctionWithName:@"flat_fragment"];
+    d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    d.depthAttachmentPixelFormat = d.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+    d.rasterSampleCount = 4;
+    NSError *e = nil;
+    id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+    MTLDepthStencilDescriptor *zd = [MTLDepthStencilDescriptor new];
+    zd.depthCompareFunction = MTLCompareFunctionLess;
+    zd.depthWriteEnabled = YES;
+    id<MTLDepthStencilState> nearest = [dev newDepthStencilStateWithDescriptor:zd];
+    id<MTLTexture> first = samples(MTLPixelFormatBGRA8Unorm), second = samples(MTLPixelFormatBGRA8Unorm),
+                   z = samples(MTLPixelFormatDepth32Float_Stencil8);
+    id<MTLTexture> to[2];
+    for (int i = 0; i < 2; i++)
+        to[i] = texture(MTLPixelFormatBGRA8Unorm, 64, 64, false, MTLStorageModeShared);
+    if (!need(p, @"pipeline with four samples", e) || problem) return;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    for (int i = 0; i < 2; i++) {
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = i ? second : first;
+        rp.colorAttachments[0].resolveTexture = to[i];
+        rp.colorAttachments[0].loadAction = i ? MTLLoadActionLoad : MTLLoadActionClear;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStoreAndMultisampleResolve;
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(0.2, 0.4, 0.6, 1);
+        rp.depthAttachment.texture = rp.stencilAttachment.texture = z;
+        rp.depthAttachment.loadAction = rp.stencilAttachment.loadAction = i ? MTLLoadActionLoad : MTLLoadActionClear;
+        rp.depthAttachment.storeAction = rp.stencilAttachment.storeAction = MTLStoreActionStore;
+        rp.depthAttachment.clearDepth = 1;
+        id<MTLRenderCommandEncoder> r = [cb renderCommandEncoderWithDescriptor:rp];
+        const float where[4] = {i ? -1 : 1, 1, i ? 0.5f : 0.25f, 0}, tint[4] = {i, 1, 1 - i, 1};
+        [r setRenderPipelineState:p];
+        [r setDepthStencilState:nearest];
+        [r setVertexBytes:where length:16 atIndex:0];
+        [r setFragmentBytes:tint length:16 atIndex:0];
+        [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [r endEncoding];
+        if (i) break;
+        id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+        [b copyFromTexture:first
+                 sourceSlice:0
+                 sourceLevel:0
+                sourceOrigin:MTLOriginMake(0, 0, 0)
+                  sourceSize:MTLSizeMake(64, 64, 1)
+                   toTexture:second
+            destinationSlice:0
+            destinationLevel:0
+           destinationOrigin:MTLOriginMake(0, 0, 0)];
+        [b endEncoding];
+    }
+    run(cb);
+    keep_texture(to[0], 0);
+    keep_texture(to[1], 0);
+}
+
 /* Without a GPU: memory works, a copy and a pipeline are refused with a reason */
 static void without(void) {
     const bool mac = [[(id)dev vendorName] hasPrefix:@"Apple"];
@@ -649,6 +717,7 @@ static const struct {
              {"seeds", seeds, 0},
              {"archive_miss", archive_miss, 0},
              {"recorded", recorded, 0},
+             {"four_samples", four_samples, 1},
              {"without", without, 0}};
 
 static NSData *result(id<MTLDevice> d, NSString *source, unsigned i) {

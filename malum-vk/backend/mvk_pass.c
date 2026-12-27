@@ -6,7 +6,10 @@
  *
  * A target that is loaded is copied only in the box around the pass's scissors, both ways: no draw reaches further,
  * and its memory outside stays as it is. The box is known when the pass ends, so the copy in is recorded then, into
- * the first 'copy', which runs before all draws. */
+ * the first 'copy', which runs before all draws.
+ *
+ * With four samples per pixel the targets are images that stay (mvk_samples.c), and nothing is copied. Colours are
+ * resolved when the pass ends: until then the store action may change. */
 #include "mvk.h"
 #include <time.h>
 
@@ -22,7 +25,7 @@ struct mfrp_pass {
     struct mfrp_pass_desc d;
     uint32_t width, height;
     struct mvk_images targets, textures;
-    struct mvk_image *color[MFRP_MAX_RTS], *zs;
+    struct mvk_image *color[MFRP_MAX_RTS], *zs, *resolved[MFRP_MAX_RTS];
     bool boxed_color[MFRP_MAX_RTS], boxed_zs; /* copied in the box only */
     uint32_t box[4];                          /* x0, y0, x1, y1 around the draws' scissors, empty before any */
     VkImageView view[MFRP_MAX_RTS], zs_view;
@@ -119,6 +122,33 @@ struct reading {
     size_t err_size;
     bool ok;
 };
+/* What colour attachment i is resolved to. */
+static bool begin_resolve(struct mfrp_pass *p, VkCommandBuffer copy, unsigned i, char *err, size_t err_size) {
+    const struct mfrp_attachment *a = &p->d.color[i];
+    const struct mvk_format *f = mvk_format(a->pixel_format);
+    if (!f || f->type != MVK_FLOAT)
+        return mvk_fail(err, err_size, "colour attachment %u: format %u cannot be resolved", i, a->pixel_format);
+    const struct mfcs_texture t = {.handle = a->resolve_handle, .va = a->resolve_va, .offset = a->resolve_offset,
+                                   .width = a->width, .height = a->height, .pitch = a->resolve_pitch,
+                                   .pixel_format = a->pixel_format};
+    p->resolved[i] = mvk_image_get(&p->targets, &p->use, copy, &t, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                                   a->width > p->width || a->height > p->height, err, err_size);
+    return p->resolved[i] != NULL;
+}
+static void end_resolve(struct mfrp_pass *p, VkCommandBuffer cb) {
+    const VkImageSubresourceLayers all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    const VkImageResolve r = {.srcSubresource = all, .dstSubresource = all, .extent = {p->width, p->height, 1}};
+    for (unsigned i = 0; i < MFRP_MAX_RTS; i++)
+        if (p->resolved[i] && p->d.color[i].resolve)
+            vk.CmdResolveImage(cb, p->color[i]->image, VK_IMAGE_LAYOUT_GENERAL, p->resolved[i]->image,
+                               VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+    mvk_barrier(cb);
+    for (unsigned i = 0; i < MFRP_MAX_RTS; i++)
+        if (p->resolved[i] && p->d.color[i].resolve) {
+            mvk_use_rows(&p->use, p->resolved[i], NULL, true);
+            MVK_COUNT(target_out, mvk_image_store(cb, p->resolved[i], NULL));
+        }
+}
 /* "picture 7: 1920x1080 c0 fmt 80 load 1 store 1 surface, 12 draws of v+f, batched" */
 static void log_pass(const struct mfrp_pass *p) {
     char line[320];
@@ -143,7 +173,7 @@ static void count_after(void *arg) {
 }
 static bool begin_segment(struct mfrp_pass *p, char *err, size_t err_size) {
     if (p->segments == MVK_MAX_SEGMENTS) return mvk_fail(err, err_size, "too many barriers in one pass");
-    const bool first = !p->segments;
+    const bool first = !p->segments, samples = p->d.samples > 1;
     VkCommandBuffer copy = mvk_use_commands(&p->use), draw = mvk_use_commands(&p->use);
     if (!copy || !draw) return mvk_fail(err, err_size, "no memory for commands");
     p->cb[2 * p->segments] = copy;
@@ -160,6 +190,7 @@ static bool begin_segment(struct mfrp_pass *p, char *err, size_t err_size) {
         if (!a->pixel_format || !a->handle) continue;
         if (first) {
             const struct mfcs_texture t = {.handle = a->handle,
+                                           .kind = samples ? MFCS_TEX_2D_MS : MFCS_TEX_2D,
                                            .va = a->va,
                                            .offset = a->offset,
                                            .width = a->width,
@@ -167,7 +198,7 @@ static bool begin_segment(struct mfrp_pass *p, char *err, size_t err_size) {
                                            .pitch = a->pitch,
                                            .pixel_format = a->pixel_format};
             const bool whole = a->width <= p->width && a->height <= p->height;
-            p->boxed_color[i] = a->load == 1 && whole && (p->batched || !mvk_copies_whole());
+            p->boxed_color[i] = !samples && a->load == 1 && whole && (p->batched || !mvk_copies_whole());
             if (p->batched) {
                 /* later passes of the batch may sample the image itself */
                 p->kept[i] =
@@ -183,10 +214,14 @@ static bool begin_segment(struct mfrp_pass *p, char *err, size_t err_size) {
                                   VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT,
                                   (a->load == 1 && !p->boxed_color[i]) || !whole, err, err_size);
             if (!p->color[i]) return false;
-            struct mvk_drawn *drawn = &p->textures.drawn[p->textures.ndrawn++];
-            drawn->buffer = p->color[i]->buffer;
-            drawn->lo = p->color[i]->base + a->offset;
-            drawn->hi = drawn->lo + (uint64_t)a->pitch * a->height;
+            if (samples && a->resolve_handle && !begin_resolve(p, copy, i, err, err_size)) return false;
+            const struct mvk_image *memory = samples ? p->resolved[i] : p->color[i];
+            if (memory) {
+                struct mvk_drawn *drawn = &p->textures.drawn[p->textures.ndrawn++];
+                drawn->buffer = memory->buffer;
+                drawn->lo = memory->base + memory->t.offset;
+                drawn->hi = drawn->lo + (uint64_t)memory->t.pitch * a->height;
+            }
             p->view[i] = mvk_image_view(&p->use, p->color[i], MF_AIR_TEX_2D, 0);
             if (!p->view[i]) return mvk_fail(err, err_size, "no memory for colour attachment %u", i);
         }
@@ -204,6 +239,7 @@ static bool begin_segment(struct mfrp_pass *p, char *err, size_t err_size) {
             return mvk_fail(err, err_size, "depth and stencil in different textures are not supported");
         if (first) {
             const struct mfcs_texture t = {.handle = a->handle,
+                                           .kind = samples ? MFCS_TEX_2D_MS : MFCS_TEX_2D,
                                            .va = a->va,
                                            .offset = a->offset,
                                            .width = a->width,
@@ -215,13 +251,13 @@ static bool begin_segment(struct mfrp_pass *p, char *err, size_t err_size) {
                               a->width > p->width || a->height > p->height ||
                               (a->pixel_format == 260 && z != s);
             /* every plane loaded, and none that the pass does not have */
-            p->boxed_zs = keep && (!z || d->depth.load == 1) && (!s || d->stencil.load == 1) &&
+            p->boxed_zs = !samples && keep && (!z || d->depth.load == 1) && (!s || d->stencil.load == 1) &&
                           !(a->pixel_format == 260 && z != s) && a->width <= p->width && a->height <= p->height &&
                           !mvk_copies_whole();
             p->zs = mvk_image_get(&p->targets, &p->use, copy, &t, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
                                   keep && !p->boxed_zs, err, err_size);
             if (!p->zs) return false;
-            mvk_use_range(&p->use, p->zs->buffer, 0, UINT64_MAX, true);
+            if (!samples) mvk_use_range(&p->use, p->zs->buffer, 0, UINT64_MAX, true);
             p->zs_view = mvk_image_view(&p->use, p->zs, MF_AIR_TEX_2D, 0);
             if (!p->zs_view) return mvk_fail(err, err_size, "no memory for the depth attachment");
         }
@@ -253,7 +289,8 @@ static void end_segment(struct mfrp_pass *p, bool last) {
     p->open = false;
     mvk_barrier(copy);
     mvk_barrier(draw);
-    for (unsigned i = 0; i < MFRP_MAX_RTS; i++)
+    if (d->samples > 1 && last) end_resolve(p, draw);
+    for (unsigned i = 0; i < MFRP_MAX_RTS && d->samples <= 1; i++)
         if (p->color[i] && p->batched) {
             /* kept in the image, whatever the store action says: more stored than asked is allowed */
             const uint32_t *box = p->boxed_color[i] ? p->box : NULL;
@@ -298,7 +335,8 @@ void mfrp_pass_abort(struct mfrp_pass *p) {
     free(p);
 }
 struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, size_t err_size) {
-    if (d->samples > 1) return mvk_fail(err, err_size, "multisampling is not supported yet"), NULL;
+    if (d->samples > 1 && d->samples != 4)
+        return mvk_fail(err, err_size, "%u samples per pixel are not supported, only 4", d->samples), NULL;
     if (d->layers > 1) return mvk_fail(err, err_size, "layered rendering is not supported yet"), NULL;
     struct mfrp_pass *p = calloc(1, sizeof *p);
     if (!p) return mvk_fail(err, err_size, "no memory"), NULL;
@@ -317,7 +355,7 @@ struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, siz
         if (!p->height || all[i]->height < p->height) p->height = all[i]->height;
     }
     /* Batched: colour targets the size of the pass, and one pass at a time */
-    bool batched = mvk_batch_on() && !d->depth.handle && !d->stencil.handle;
+    bool batched = mvk_batch_on() && d->samples <= 1 && !d->depth.handle && !d->stencil.handle;
     for (unsigned i = 0; batched && i < MFRP_MAX_RTS; i++)
         if (d->color[i].pixel_format && d->color[i].handle)
             batched = d->color[i].width == p->width && d->color[i].height == p->height;
@@ -369,6 +407,11 @@ int mfrp_pass_end(struct mfrp_pass *p, uint64_t *gpu_us, char *err, size_t err_s
         mvk_batch_hold(false);
     } else
         ok = ok && mvk_run(&p->use, p->cb, 2 * p->segments, err, err_size) && read_counts(p, err, err_size);
+    if (ok && p->d.samples > 1) {
+        for (unsigned i = 0; i < MFRP_MAX_RTS; i++)
+            if (p->color[i]) mvk_samples_drawn(p->color[i]->image);
+        if (p->zs) mvk_samples_drawn(p->zs->image);
+    }
     clock_gettime(CLOCK_MONOTONIC, &b);
     if (gpu_us) *gpu_us = (uint64_t)((b.tv_sec - a.tv_sec) * 1000000 + (b.tv_nsec - a.tv_nsec) / 1000);
     if (p->output.mark) {
@@ -395,8 +438,10 @@ int mfrp_pass_set_color_store(struct mfrp_pass *p, unsigned index, uint8_t store
                               size_t err_size) {
     if (index >= MFRP_MAX_RTS || !p->color[index])
         return mvk_fail(err, err_size, "the pass has no colour attachment %u", index);
-    if (resolve) return mvk_fail(err, err_size, "colour attachment %u has no resolve texture", index);
+    if (resolve && !p->resolved[index])
+        return mvk_fail(err, err_size, "colour attachment %u has no resolve texture", index);
     p->d.color[index].store = store;
+    p->d.color[index].resolve = resolve;
     return 1;
 }
 int mfrp_pass_set_zs_store(struct mfrp_pass *p, uint8_t stencil, uint8_t store) {
@@ -424,6 +469,9 @@ static struct mvk_variant_key variant_key(const struct mfrp_draw_state *st, uint
 }
 static bool matches(const struct mfrp_pass *p, const struct mfrp_pipeline_desc *d, char *err,
                     size_t err_size) {
+    const uint32_t samples = d->sample_count > 1 ? d->sample_count : 1, has = p->d.samples > 1 ? p->d.samples : 1;
+    if (samples != has)
+        return mvk_fail(err, err_size, "the pipeline has %u samples per pixel, the pass %u", samples, has);
     for (unsigned i = 0; i < MFRP_MAX_RTS; i++)
         if (d->color[i].pixel_format != (p->color[i] ? p->d.color[i].pixel_format : 0))
             return mvk_fail(err, err_size, "colour attachment %u: the pipeline has format %u, the pass %u", i,

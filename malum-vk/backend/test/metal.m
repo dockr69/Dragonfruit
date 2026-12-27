@@ -109,6 +109,7 @@ static id<MTLTexture> texture(id<MTLCommandBuffer> cb, const struct mfcs_texture
         MTLTextureDescriptor *d = [MTLTextureDescriptor new];
         d.textureType = type_of(t);
         d.pixelFormat = t->pixel_format;
+        if (t->kind == MFCS_TEX_2D_MS) d.sampleCount = 4;
         d.width = t->width;
         d.height = t->height;
         const unsigned layers = MAX(t->layers, 1u);
@@ -121,6 +122,10 @@ static id<MTLTexture> texture(id<MTLCommandBuffer> cb, const struct mfcs_texture
         d.mipmapLevelCount = MAX(t->levels, 1u);
         d.storageMode = MTLStorageModePrivate;
         d.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
+        if (t->kind == MFCS_TEX_2D_MS) { /* no memory to copy from */
+            d.usage |= MTLTextureUsageRenderTarget;
+            return textures[key] = [dev newTextureWithDescriptor:d];
+        }
         for (unsigned i = 0; i < s.textures; i++)
             if (s.written[i].handle == t->handle)
                 d.usage |= t->pixel_format == 71 || t->pixel_format == 81 || t->pixel_format == 11 ||
@@ -160,6 +165,7 @@ static id<MTLRenderPipelineState> pipeline(const struct mfrp_pipeline_desc *p, N
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
     d.vertexFunction = [library newFunctionWithName:@(p->vs_name)];
     if (p->fs_name) d.fragmentFunction = [library newFunctionWithName:@(p->fs_name)];
+    d.rasterSampleCount = MAX(p->sample_count, 1u);
     d.rasterizationEnabled = p->rasterization_enabled;
     d.alphaToCoverageEnabled = p->alpha_to_coverage;
     d.alphaToOneEnabled = p->alpha_to_one;
@@ -206,8 +212,9 @@ static MTLStencilDescriptor *face(const struct mfrp_stencil_face *f) {
     d.writeMask = f->write_mask;
     return d;
 }
-static struct mfcs_texture attached(const struct mfrp_attachment *a) {
+static struct mfcs_texture attached(const struct mfrp_pass_desc *p, const struct mfrp_attachment *a) {
     return (struct mfcs_texture){.handle = a->handle,
+                                 .kind = p->samples > 1 ? MFCS_TEX_2D_MS : MFCS_TEX_2D,
                                  .offset = a->offset,
                                  .width = a->width,
                                  .height = a->height,
@@ -246,35 +253,48 @@ static bool kernel(id<MTLCommandBuffer> cb, char *why, size_t why_size) {
     [c endEncoding];
     return true;
 }
-static id<MTLRenderCommandEncoder> begin(id<MTLCommandBuffer> cb, bool first, bool last) {
+static id<MTLRenderCommandEncoder> begin(id<MTLCommandBuffer> cb, const struct mfrp_pass_desc *p, bool first,
+                                          bool last) {
     MTLRenderPassDescriptor *d = [MTLRenderPassDescriptor renderPassDescriptor];
     for (unsigned i = 0; i < MFRP_MAX_RTS; i++) {
-        const struct mfrp_attachment *a = &s.pass.color[i];
+        const struct mfrp_attachment *a = &p->color[i];
         if (!a->handle) continue;
-        const struct mfcs_texture t = attached(a);
+        const struct mfcs_texture t = attached(p, a);
         d.colorAttachments[i].texture = texture(cb, &t);
         d.colorAttachments[i].loadAction = first ? a->load : MTLLoadActionLoad;
         d.colorAttachments[i].storeAction = a->store || !last ? MTLStoreActionStore : MTLStoreActionDontCare;
+        if (a->resolve_handle) {
+            const struct mfcs_texture to = {.handle = a->resolve_handle,
+                                            .offset = a->resolve_offset,
+                                            .width = a->width,
+                                            .height = a->height,
+                                            .pitch = a->resolve_pitch,
+                                            .pixel_format = a->pixel_format};
+            d.colorAttachments[i].resolveTexture = texture(cb, &to);
+            if (last && a->resolve)
+                d.colorAttachments[i].storeAction = a->store ? MTLStoreActionStoreAndMultisampleResolve
+                                                             : MTLStoreActionMultisampleResolve;
+        }
         d.colorAttachments[i].clearColor =
             MTLClearColorMake(a->clear[0], a->clear[1], a->clear[2], a->clear[3]);
     }
-    if (s.pass.depth.handle) {
-        const struct mfcs_texture t = attached(&s.pass.depth);
+    if (p->depth.handle) {
+        const struct mfcs_texture t = attached(p, &p->depth);
         d.depthAttachment.texture = texture(cb, &t);
-        d.depthAttachment.loadAction = first ? s.pass.depth.load : MTLLoadActionLoad;
+        d.depthAttachment.loadAction = first ? p->depth.load : MTLLoadActionLoad;
         d.depthAttachment.storeAction = MTLStoreActionStore;
-        d.depthAttachment.clearDepth = s.pass.depth.clear[0];
+        d.depthAttachment.clearDepth = p->depth.clear[0];
     }
-    if (s.pass.stencil.handle) {
-        const struct mfcs_texture t = attached(&s.pass.stencil);
+    if (p->stencil.handle) {
+        const struct mfcs_texture t = attached(p, &p->stencil);
         d.stencilAttachment.texture = texture(cb, &t);
-        d.stencilAttachment.loadAction = first ? s.pass.stencil.load : MTLLoadActionLoad;
+        d.stencilAttachment.loadAction = first ? p->stencil.load : MTLLoadActionLoad;
         d.stencilAttachment.storeAction = MTLStoreActionStore;
-        d.stencilAttachment.clearStencil = s.pass.stencil.clear[1];
+        d.stencilAttachment.clearStencil = p->stencil.clear[1];
     }
     if (s.counts) d.visibilityResultBuffer = buffers[s.counts];
-    d.renderTargetWidth = s.pass.width;
-    d.renderTargetHeight = s.pass.height;
+    d.renderTargetWidth = p->width;
+    d.renderTargetHeight = p->height;
     return [cb renderCommandEncoderWithDescriptor:d];
 }
 bool metal_run(struct memory *out, char *why, size_t why_size) {
@@ -302,11 +322,16 @@ bool metal_run(struct memory *out, char *why, size_t why_size) {
         unsigned last = 0;
         for (unsigned i = 0; i < s.draws; i++)
             if (s.draw[i].barrier) last = i;
-        id<MTLRenderCommandEncoder> r = s.kernel ? nil : begin(cb, true, last == 0);
+        const struct mfrp_pass_desc *pass = &s.pass;
+        id<MTLRenderCommandEncoder> r = s.kernel ? nil : begin(cb, pass, true, last == 0);
         for (unsigned i = 0; i < s.draws; i++) {
+            if (s.draw[i].next) {
+                [r endEncoding];
+                r = begin(cb, pass = &s.next, true, true);
+            }
             if (s.draw[i].barrier) {
                 [r endEncoding];
-                r = begin(cb, false, i == last);
+                r = begin(cb, pass, false, i == last);
             }
             const struct mfrp_draw_state *st = &s.draw[i].st;
             const struct mfrp_draw *d = &s.draw[i].d;
@@ -345,7 +370,7 @@ bool metal_run(struct memory *out, char *why, size_t why_size) {
                 [r setScissorRect:(MTLScissorRect){st->scissor[0], st->scissor[1], st->scissor[2],
                                                    st->scissor[3]}];
             else /* Metal keeps an earlier draw's */
-                [r setScissorRect:(MTLScissorRect){0, 0, s.pass.width, s.pass.height}];
+                [r setScissorRect:(MTLScissorRect){0, 0, pass->width, pass->height}];
             [r setCullMode:st->cull_mode];
             [r setFrontFacingWinding:st->winding];
             [r setTriangleFillMode:st->fill_lines];
@@ -355,7 +380,7 @@ bool metal_run(struct memory *out, char *why, size_t why_size) {
                           green:st->blend_color[1]
                            blue:st->blend_color[2]
                           alpha:st->blend_color[3]];
-            if (s.pass.depth.handle || s.pass.stencil.handle) {
+            if (pass->depth.handle || pass->stencil.handle) {
                 MTLDepthStencilDescriptor *z = [MTLDepthStencilDescriptor new];
                 z.depthCompareFunction = st->depth_compare;
                 z.depthWriteEnabled = st->depth_write;

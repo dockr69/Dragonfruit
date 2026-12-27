@@ -6,6 +6,7 @@ struct mvk_functions vk;
 struct mvk_gpu gpu = {.lock = PTHREAD_MUTEX_INITIALIZER};
 static VkPhysicalDevice pd;
 static PFN_vkGetPhysicalDeviceFormatProperties2 format_properties;
+static PFN_vkGetPhysicalDeviceImageFormatProperties image_properties;
 /* The driver is linked in; this is its only entry point. */
 PFN_vkVoidFunction vk_icdGetInstanceProcAddr(VkInstance, const char *);
 
@@ -39,6 +40,8 @@ static bool open_locked(char *err, size_t err_size) {
     INSTANCE(CreateDevice);
     format_properties = (PFN_vkGetPhysicalDeviceFormatProperties2)vk_icdGetInstanceProcAddr(
         inst, "vkGetPhysicalDeviceFormatProperties2");
+    image_properties = (PFN_vkGetPhysicalDeviceImageFormatProperties)vk_icdGetInstanceProcAddr(
+        inst, "vkGetPhysicalDeviceImageFormatProperties");
 #undef INSTANCE
     uint32_t n = 1;
     const VkResult found = EnumeratePhysicalDevices(inst, &n, &pd);
@@ -149,6 +152,11 @@ bool mvk_format_linear(VkFormat f, VkFormatFeatureFlags2 needs) {
     return (p3.linearTilingFeatures & needs) == needs;
 }
 
+bool mvk_format_samples(VkFormat f, VkImageUsageFlags use) {
+    VkImageFormatProperties p;
+    return image_properties(pd, f, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, use, 0, &p) == VK_SUCCESS &&
+           p.sampleCounts & VK_SAMPLE_COUNT_4_BIT;
+}
 bool mvk_format_fetched(VkFormat f) {
     VkFormatProperties2 p = {VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2};
     format_properties(pd, f, &p);
@@ -189,6 +197,7 @@ static bool allocate(uint64_t size, struct mvk_bo *bo) {
     return false;
 }
 static void destroy(struct mvk_shared *s) {
+    mvk_samples_forget(s->bo.address);
     vk.DestroyBuffer(gpu.dev, s->bo.buffer, NULL);
     vk.FreeMemory(gpu.dev, s->bo.memory, NULL);
     if (s->bo.surface) mvk_surface_close(s->bo.surface);

@@ -14,7 +14,7 @@ static struct {
 
 static bool in_batch; /* -b: the scenes that can be split, as queued passes of one submission */
 static bool splits(void) {
-    if (!s.draws || s.counts || s.pass.depth.handle || s.pass.stencil.handle) return false;
+    if (!s.draws || s.counts || s.pass.samples > 1 || s.pass.depth.handle || s.pass.stencil.handle) return false;
     for (unsigned k = 0; k < MFRP_MAX_RTS; k++)
         if (s.pass.color[k].handle && (!s.pass.color[k].store || s.pass.color[k].load == 0)) return false;
     for (unsigned i = 0; i < s.draws; i++)
@@ -69,6 +69,12 @@ bool backend_run(struct memory *out, char *why, size_t why_size) {
     if (!(pass = mfrp_pass_begin(&s.pass, why, why_size))) goto out;
     for (unsigned i = 0; i < s.draws; i++) {
         s.draw[i].st.pipeline = p[s.draw[i].pipeline];
+        if (s.draw[i].next) {
+            ok = mfrp_pass_end(pass, NULL, why, why_size);
+            pass = NULL;
+            if (!ok || !(pass = mfrp_pass_begin(&s.next, why, why_size))) goto out;
+            ok = false;
+        }
         if (s.draw[i].barrier && !mfrp_pass_barrier(pass, why, why_size)) goto out;
         if (s.counts && !mfrp_pass_count(pass, s.count[i] - 1)) goto out; /* 0: MFRP_NOT_COUNTED */
         if (!mfrp_draw(pass, &s.draw[i].st, &s.draw[i].d, why, why_size)) goto out;

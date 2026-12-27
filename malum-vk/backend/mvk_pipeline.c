@@ -71,7 +71,8 @@ static bool check(struct mfrp_pipeline *p, char *err, size_t err_size) {
     const struct mf_air_info *vs = &p->stage[0].info, *fs = &p->stage[1].info;
     if (vs->stage != MESA_SHADER_VERTEX || (p->stage[1].nir && fs->stage != MESA_SHADER_FRAGMENT))
         return mvk_fail(err, err_size, "not a vertex and a fragment function");
-    if (d->sample_count > 1) return mvk_fail(err, err_size, "multisampling is not supported yet");
+    if (d->sample_count > 1 && d->sample_count != 4)
+        return mvk_fail(err, err_size, "%u samples per pixel are not supported, only 4", d->sample_count);
     if (vs->writes_layer) return mvk_fail(err, err_size, "layered rendering is not supported yet");
     if (p->stage[0].nir->info.writes_memory && d->rasterization_enabled && vs->vs_output_mask)
         return mvk_fail(err, err_size,
@@ -258,7 +259,7 @@ static bool build(const struct mfrp_pipeline *p, struct mvk_variant *v, nir_shad
             struct air_vk_xr xr = p->xr;
             xr.read = xr.write = v->key.xr[i];
             air_vk_encode_xr(nir[i], &xr);
-            if (!air_vk_lower(nir[i], i, 1, v->key.storage[i], &v->set[i].layout))
+            if (!air_vk_lower(nir[i], i, d->sample_count, v->key.storage[i], &v->set[i].layout))
                 return mvk_fail(err, err_size, "%s", v->set[i].layout.unsupported);
             n = air_vk_bindings(&v->set[i].layout, stages[i], b);
             nc[count] = (VkPipelineShaderStageNirCreateInfoMESA){
@@ -321,7 +322,9 @@ static bool build(const struct mfrp_pipeline *p, struct mvk_variant *v, nir_shad
         .rasterizerDiscardEnable = !d->rasterization_enabled,
         .polygonMode = v->key.lines ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL, .lineWidth = 1};
     const VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-                                                     .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+                                                     .rasterizationSamples = d->sample_count > 1
+                                                                                 ? VK_SAMPLE_COUNT_4_BIT
+                                                                                 : VK_SAMPLE_COUNT_1_BIT,
                                                      .alphaToCoverageEnable = d->alpha_to_coverage,
                                                      .alphaToOneEnable = d->alpha_to_one};
     const VkPipelineDepthStencilStateCreateInfo ds = {

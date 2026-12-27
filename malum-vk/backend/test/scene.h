@@ -16,12 +16,13 @@ struct scene {
     struct memory memory[MEMORIES + 1]; /* by handle, from 1 on */
     unsigned memories;
     struct mfrp_pipeline_desc pipeline[PIPELINES]; /* vs_name, fs_name: functions of shaders.metal */
-    struct mfrp_pass_desc pass;
+    struct mfrp_pass_desc pass, next;
     struct {
         struct mfrp_draw_state st; /* pipeline: unused */
         struct mfrp_draw d;
         unsigned pipeline;
         bool barrier; /* before the draw */
+        bool next;    /* before the draw the pass ends and 'next' begins */
     } draw[DRAWS];
     unsigned draws;
     unsigned count[DRAWS]; /* 1 + the entry the draw's samples are counted for, 0: none */

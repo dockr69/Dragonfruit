@@ -157,7 +157,7 @@ static int direct_forced = -1;
 void mvk_direct_force(int on) {
     direct_forced = on;
 }
-static void transition(VkCommandBuffer cb, VkImage image, VkImageAspectFlags aspect) {
+void mvk_image_begin(VkCommandBuffer cb, VkImage image, VkImageAspectFlags aspect) {
     const VkImageMemoryBarrier2 b = {
         VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
         .srcStageMask = VK_PIPELINE_STAGE_2_NONE,
@@ -206,7 +206,7 @@ bool mvk_image_make(const VkImageCreateInfo *ci, VkImageAspectFlags aspect, VkCo
         r.memoryTypeBits >> gpu.memory_type & 1 ? gpu.memory_type : (uint32_t)__builtin_ctz(r.memoryTypeBits);
     o->memory = mvk_memory_get(&o->size, o->type);
     if (!o->memory || vk.BindImageMemory(gpu.dev, o->image, o->memory, 0) != VK_SUCCESS) return false;
-    transition(cb, o->image, aspect);
+    mvk_image_begin(cb, o->image, aspect);
     return true;
 }
 /* A linear image on the surface's memory, when it can be one that has the texture's rows. false: copy. A linear image
@@ -264,7 +264,7 @@ struct mvk_image *mvk_image_get(struct mvk_images *list, struct mvk_use *u, VkCo
     if (mvk_ycc(t)) return mvk_ycc_image(list, u, copy, t, &bo, usage, err, err_size);
     const struct mvk_format *f = mvk_format(t->pixel_format);
     if (!f) FAIL("pixel format %u is not supported", t->pixel_format);
-    if (t->kind == MFCS_TEX_2D_MS) FAIL("multisample textures are not supported yet");
+    if (t->kind == MFCS_TEX_2D_MS) return mvk_samples_get(list, u, copy, t, &bo, err, err_size);
     VkFormatFeatureFlags2 needs = 0;
     if (usage & VK_IMAGE_USAGE_SAMPLED_BIT) needs |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT;
 
@@ -308,7 +308,7 @@ struct mvk_image *mvk_image_get(struct mvk_images *list, struct mvk_use *u, VkCo
     if (!storage && !list->tiled && direct(list, t, f, usage, &bo, base, o)) {
         *i = (struct mvk_image){list->first, *t, f, usage, o->image, bo.buffer, base, false, true};
         list->first = i;
-        transition(copy, o->image, f->aspect);
+        mvk_image_begin(copy, o->image, f->aspect);
         return i;
     }
     const VkImageCreateInfo ci = {
