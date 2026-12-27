@@ -5,6 +5,7 @@
  *   mvk_format.c    pixel formats, vertex formats
  *   mvk_texture.c   textures and samplers
  *   mvk_samples.c   textures with four samples per pixel
+ *   mvk_planes.c    depth and stencil that the image holds together and the memory apart
  *   mvk_pipeline.c  render pipelines and their variants
  *   mvk_bind.c      a stage's resources as a descriptor set
  *   mvk_pass.c      render passes and draws
@@ -344,6 +345,27 @@ struct mvk_image *mvk_samples_get(struct mvk_images *l, struct mvk_use *u, VkCom
 void mvk_samples_drawn(VkImage image);     /* a job that prepared it has run */
 void mvk_samples_forget(uint64_t address); /* the buffer with this address is gone, and no job uses it */
 
+/* --- mvk_planes.c --------------------------------------------------------- */
+/* A plane of a depth and stencil image, in memory of its own */
+struct mvk_plane {
+    VkImageAspectFlags aspect;            /* 0: the pass does not have it */
+    VkBuffer buffer;                      /* which the mvk_use holds */
+    uint64_t offset, apart;               /* of the first layer, and from one layer to the next */
+    uint32_t pitch, width, height, bytes; /* per pixel */
+    bool boxed;                           /* loaded and copied in the box only */
+};
+struct mvk_planes {
+    struct mvk_image image;    /* for its view; nothing else copies it */
+    struct mvk_plane plane[2]; /* depth, stencil */
+    uint32_t layers;
+};
+/* The pass's image, and in 'copy' the planes that are loaded whole. width, height: the pass's. */
+bool mvk_planes_make(struct mvk_planes *z, struct mvk_use *u, VkCommandBuffer copy,
+                     const struct mfrp_pass_desc *d, uint32_t width, uint32_t height, char *err,
+                     size_t err_size);
+void mvk_planes_load_box(VkCommandBuffer cb, const struct mvk_planes *z, const uint32_t box[4]);
+void mvk_planes_store(VkCommandBuffer cb, const struct mvk_planes *z, bool depth, bool stencil,
+                      const uint32_t box[4]);
 /* --- mvk_batch.c ---------------------------------------------------------- */
 enum { MVK_MAX_SEGMENTS = 32, MVK_PASS_CBS = 2 * MVK_MAX_SEGMENTS };
 /* why a batch was submitted (mvk_stats.ended) */

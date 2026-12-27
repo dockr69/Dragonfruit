@@ -680,6 +680,88 @@ static void four_samples(void) {
     keep_texture(to[1], 0);
 }
 
+/* Layers of an array, with depth and stencil in two textures: cleared and drawn by one pass, loaded by the next */
+static void layered_two_textures(void) {
+    MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+    d.vertexFunction = [lib newFunctionWithName:@"layered_vertex"];
+    d.fragmentFunction = [lib newFunctionWithName:@"flat_fragment"];
+    d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    d.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
+    d.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;
+    NSError *e = nil;
+    id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+    MTLDepthStencilDescriptor *zd = [MTLDepthStencilDescriptor new];
+    zd.depthCompareFunction = MTLCompareFunctionLess;
+    zd.depthWriteEnabled = YES;
+    zd.frontFaceStencil.depthStencilPassOperation = zd.backFaceStencil.depthStencilPassOperation =
+        MTLStencilOperationIncrementClamp;
+    id<MTLDepthStencilState> nearest = [dev newDepthStencilStateWithDescriptor:zd];
+    id<MTLTexture> t[3];
+    static const MTLPixelFormat formats[3] = {MTLPixelFormatBGRA8Unorm, MTLPixelFormatDepth32Float,
+                                              MTLPixelFormatStencil8};
+    for (int i = 0; i < 3; i++) {
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:formats[i]
+                                                                                      width:64
+                                                                                     height:64
+                                                                                  mipmapped:NO];
+        td.textureType = MTLTextureType2DArray;
+        td.arrayLength = 3;
+        td.usage = MTLTextureUsageRenderTarget;
+        td.storageMode = i ? MTLStorageModePrivate : MTLStorageModeShared;
+        t[i] = [dev newTextureWithDescriptor:td];
+        need(t[i], @"array texture", nil);
+    }
+    if (!need(p, @"layered pipeline", e) || problem) return;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    for (int pass = 0; pass < 2; pass++) {
+        MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
+        r.renderTargetArrayLength = 3;
+        r.colorAttachments[0].texture = t[0];
+        r.depthAttachment.texture = t[1];
+        r.stencilAttachment.texture = t[2];
+        r.colorAttachments[0].loadAction = r.depthAttachment.loadAction = r.stencilAttachment.loadAction =
+            pass ? MTLLoadActionLoad : MTLLoadActionClear;
+        r.colorAttachments[0].storeAction = r.depthAttachment.storeAction = r.stencilAttachment.storeAction =
+            MTLStoreActionStore;
+        r.colorAttachments[0].clearColor = MTLClearColorMake(0.2, 0.4, 0.6, 1);
+        r.depthAttachment.clearDepth = 0.47;
+        r.stencilAttachment.clearStencil = 7;
+        id<MTLRenderCommandEncoder> c = [cb renderCommandEncoderWithDescriptor:r];
+        const float tint[4] = {pass, 1, 1 - pass, 1};
+        [c setRenderPipelineState:p];
+        [c setDepthStencilState:nearest];
+        [c setFragmentBytes:tint length:16 atIndex:0];
+        [c drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3 instanceCount:3];
+        [c endEncoding];
+    }
+    id<MTLBuffer> stencil = [dev newBufferWithLength:3 * 64 * 64 options:0];
+    id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+    for (int k = 0; k < 3; k++)
+        [b copyFromTexture:t[2]
+                         sourceSlice:k
+                         sourceLevel:0
+                        sourceOrigin:MTLOriginMake(0, 0, 0)
+                          sourceSize:MTLSizeMake(64, 64, 1)
+                            toBuffer:stencil
+                   destinationOffset:k * 64 * 64
+              destinationBytesPerRow:64
+            destinationBytesPerImage:0];
+    [b endEncoding];
+    run(cb);
+    for (int k = 0; k < 3; k++) {
+        NSMutableData *px = [NSMutableData dataWithLength:64 * 64 * 4];
+        [t[0] getBytes:px.mutableBytes
+              bytesPerRow:256
+            bytesPerImage:0
+               fromRegion:MTLRegionMake2D(0, 0, 64, 64)
+              mipmapLevel:0
+                    slice:k];
+        [left appendData:px];
+    }
+    keep(stencil.contents, stencil.length);
+}
+
 /* Without a GPU: memory works, a copy and a pipeline are refused with a reason */
 static void without(void) {
     const bool mac = [[(id)dev vendorName] hasPrefix:@"Apple"];
@@ -718,6 +800,7 @@ static const struct {
              {"archive_miss", archive_miss, 0},
              {"recorded", recorded, 0},
              {"four_samples", four_samples, 1},
+             {"layered_two_textures", layered_two_textures, 1},
              {"without", without, 0}};
 
 static NSData *result(id<MTLDevice> d, NSString *source, unsigned i) {

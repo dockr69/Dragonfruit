@@ -22,4 +22,5 @@ void checks_screen(void); /* checks_screen.c */
 void checks_stays(void); /* checks_stays.c */
 void checks_ycc(void); /* checks_ycc.c */
 void checks_samples(void); /* checks_samples.c */
+void checks_layers(void);  /* checks_layers.c */
 const uint32_t *test_screen_memory(void); /* surface_host.c */

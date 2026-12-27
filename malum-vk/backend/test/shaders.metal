@@ -170,6 +170,35 @@ fragment float4 f_facing(Varying in [[stage_in]], bool front [[front_facing]]) {
     return front ? float4(1, 0, 0, 1) : float4(0, 1, 0, 1);
 }
 
+/* Layered rendering: the vertex function picks the slice */
+struct Layered {
+    float4 position [[position]];
+    float4 color;
+    float2 uv;
+    uint layer [[render_target_array_index]];
+};
+/* one slice per instance */
+vertex Layered v_layer_instance(Vertex in [[stage_in]], uint i [[instance_id]]) {
+    return {in.position + float4(float(i) / 16, 0, float(i) / 32, 0), in.color * float(8 - i) / 8,
+            in.position.xy * 0.5 + 0.5, i};
+}
+vertex Layered v_layer(Vertex in [[stage_in]], constant uint &layer [[buffer(5)]]) {
+    return {in.position, in.color, in.position.xy * 0.5 + 0.5, layer};
+}
+struct ShortLayered {
+    float4 position [[position]];
+    float4 color;
+    float2 uv;
+    ushort layer [[render_target_array_index]];
+};
+vertex ShortLayered v_layer_short(Vertex in [[stage_in]], constant uint &layer [[buffer(5)]]) {
+    return {in.position, in.color, in.position.xy * 0.5 + 0.5, ushort(layer)};
+}
+/* the function reads which slice it draws into */
+fragment float4 f_layer(float4 p [[position]], uint layer [[render_target_array_index]]) {
+    return float4(float(layer & 255) / 255, p.x / 32, p.y / 32, 1);
+}
+
 /* a big triangle without vertex buffers */
 vertex Varying v_full(uint i [[vertex_id]]) {
     const float2 p = float2(i == 1 ? 3 : -1, i == 2 ? 3 : -1);

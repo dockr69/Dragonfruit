@@ -5,7 +5,7 @@
 #include <stdatomic.h>
 #include <time.h>
 #include "vk_internal_exts.h"
-#include "compiler/nir/nir.h"
+#include "compiler/nir/nir_builder.h"
 
 /* Variants are compiled when their pipeline is made, by the thread that makes it or a worker, as an application
  * expects of Metal; no lock is held meanwhile. The translator, NIR and Turnip's compiler keep their state per call. */
@@ -28,6 +28,19 @@ static const struct mf_air_constants *constants(const struct mfcs_constants *in,
         if (in->set[i / 64] >> i % 64 & 1) mf_air_constant_set(out, i, in->bytes[i], MF_AIR_FC_BYTES);
     return out;
 }
+/* Metal draws what names a layer past the pass's last into layer 0; in Vulkan that is undefined. */
+static bool limit_layer(nir_builder *b, nir_intrinsic_instr *i, void *data) {
+    (void)data;
+    if (i->intrinsic != nir_intrinsic_store_deref) return false;
+    const nir_variable *v = nir_intrinsic_get_var(i, 0);
+    if (!v || v->data.mode != nir_var_shader_out || v->data.location != VARYING_SLOT_LAYER) return false;
+    b->cursor = nir_before_instr(&i->instr);
+    nir_def *layer = i->src[1].ssa,
+            *layers = nir_load_push_constant(b, 1, 32, nir_imm_int(b, 0), .base = 0, .range = 4);
+    nir_src_rewrite(&i->src[1], nir_bcsel(b, nir_ult(b, nir_u2u32(b, layer), layers), layer,
+                                          nir_imm_intN_t(b, 0, layer->bit_size)));
+    return true;
+}
 static bool translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_desc *d, char *err,
                       size_t err_size) {
     struct mf_air_varyings *vary = calloc(1, sizeof *vary);
@@ -46,6 +59,8 @@ static bool translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_desc *
             mf_air_to_nir_linked(NULL, d->fs_bitcode, d->fs_size, d->fs_name, constants(d->fs_constants, &c),
                                  (const struct mf_air_linked_function *)d->fs_linked, d->fs_linked_count,
                                  vary, &p->stage[1].info, err, err_size);
+    if (p->stage[0].nir && p->stage[0].info.writes_layer)
+        nir_shader_intrinsics_pass(p->stage[0].nir, limit_layer, nir_metadata_control_flow, NULL);
     mvk_stage_scan(&p->stage[0]);
     mvk_stage_scan(&p->stage[1]);
     free(vary);
@@ -73,7 +88,6 @@ static bool check(struct mfrp_pipeline *p, char *err, size_t err_size) {
         return mvk_fail(err, err_size, "not a vertex and a fragment function");
     if (d->sample_count > 1 && d->sample_count != 4)
         return mvk_fail(err, err_size, "%u samples per pixel are not supported, only 4", d->sample_count);
-    if (vs->writes_layer) return mvk_fail(err, err_size, "layered rendering is not supported yet");
     if (p->stage[0].nir->info.writes_memory && d->rasterization_enabled && vs->vs_output_mask)
         return mvk_fail(err, err_size,
                         "a vertex function without a position can only be used with rasterization off");
@@ -92,7 +106,11 @@ static bool check(struct mfrp_pipeline *p, char *err, size_t err_size) {
     for (unsigned i = 0; i < 8; i++)
         if (fs->fb_fetch_mask >> i & 1 && (i >= MFRP_MAX_RTS || !d->color[i].pixel_format))
             return mvk_fail(err, err_size, "reads colour attachment %u, which the pipeline does not have", i);
-    if (d->depth_format && d->stencil_format && d->depth_format != d->stencil_format)
+    /* two textures: Metal takes no combined format beside another one */
+    if (d->depth_format == 250 && d->stencil_format == 253)
+        return mvk_fail(err, err_size, "16-bit depth with stencil in another texture is not supported");
+    if (d->depth_format && d->stencil_format && d->depth_format != d->stencil_format &&
+        !(d->depth_format == 252 && d->stencil_format == 253))
         return mvk_fail(err, err_size, "depth and stencil in different textures (%u, %u) are not supported",
                         d->depth_format, d->stencil_format);
     if (d->depth_format &&
@@ -281,12 +299,16 @@ static bool build(const struct mfrp_pipeline *p, struct mvk_variant *v, nir_shad
                 err, err_size);
     }
     const VkDescriptorSetLayout dsl[2] = {v->set[0].dsl, v->set[1].dsl};
-    MVK_TRY(
-        vk.CreatePipelineLayout(gpu.dev,
-                                &(VkPipelineLayoutCreateInfo){VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-                                                              .setLayoutCount = 2, .pSetLayouts = dsl},
-                                NULL, &v->layout),
-        err, err_size);
+    /* the number of layers of the pass, for a function that picks one (limit_layer) */
+    const VkPushConstantRange layers = {VK_SHADER_STAGE_VERTEX_BIT, 0, 4};
+    MVK_TRY(vk.CreatePipelineLayout(
+                gpu.dev,
+                &(VkPipelineLayoutCreateInfo){VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                                              .setLayoutCount = 2, .pSetLayouts = dsl,
+                                              .pushConstantRangeCount = p->stage[0].info.writes_layer ? 1 : 0,
+                                              .pPushConstantRanges = &layers},
+                NULL, &v->layout),
+            err, err_size);
 
     VkVertexInputAttributeDescription va[MFRP_MAX_ATTRS];
     VkVertexInputBindingDescription vb[MFCS_MAX_BUFFERS];
@@ -367,12 +389,12 @@ static bool build(const struct mfrp_pipeline *p, struct mvk_variant *v, nir_shad
                                                  .dynamicStateCount =
                                                      sizeof dynamic / sizeof *dynamic - (bindings ? 0 : 1),
                                                  .pDynamicStates = dynamic};
+    VkFormat zf = d->depth_format ? mvk_format(d->depth_format)->vk : VK_FORMAT_UNDEFINED,
+             sf = d->stencil_format ? mvk_format(d->stencil_format)->vk : VK_FORMAT_UNDEFINED;
+    if (zf && sf && zf != sf) zf = sf = VK_FORMAT_D32_SFLOAT_S8_UINT; /* one image (mvk_planes.c) */
     const VkPipelineRenderingCreateInfo rc = {
         VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = MFRP_MAX_RTS,
-        .pColorAttachmentFormats = cf,
-        .depthAttachmentFormat = d->depth_format ? mvk_format(d->depth_format)->vk : VK_FORMAT_UNDEFINED,
-        .stencilAttachmentFormat =
-            d->stencil_format ? mvk_format(d->stencil_format)->vk : VK_FORMAT_UNDEFINED};
+        .pColorAttachmentFormats = cf, .depthAttachmentFormat = zf, .stencilAttachmentFormat = sf};
     const VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
                                              &rc,
                                              .stageCount = count,

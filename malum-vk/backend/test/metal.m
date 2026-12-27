@@ -221,6 +221,23 @@ static struct mfcs_texture attached(const struct mfrp_pass_desc *p, const struct
                                  .pitch = a->pitch,
                                  .pixel_format = a->pixel_format};
 }
+/* The texture of an attachment and the slice (or depth plane) it begins at. An attachment of an array, a cube or a 3D
+ * texture is named by its memory: the written texture that holds it. */
+static id<MTLTexture> target(id<MTLCommandBuffer> cb, const struct mfrp_pass_desc *p, const struct mfrp_attachment *a,
+                             MTLRenderPassAttachmentDescriptor *d) {
+    for (unsigned i = 0; i < s.textures; i++) {
+        const struct mfcs_texture *w = &s.written[i];
+        if (w->handle != a->handle || w->layers < 2 || a->offset < w->offset) continue;
+        const unsigned k = (a->offset - w->offset) / (w->pitch * w->height);
+        if (w->kind == MFCS_TEX_3D)
+            d.depthPlane = k;
+        else
+            d.slice = k;
+        return texture(cb, w);
+    }
+    const struct mfcs_texture t = attached(p, a);
+    return texture(cb, &t);
+}
 static bool kernel(id<MTLCommandBuffer> cb, char *why, size_t why_size) {
     NSError *e = nil;
     id<MTLComputePipelineState> p =
@@ -259,8 +276,7 @@ static id<MTLRenderCommandEncoder> begin(id<MTLCommandBuffer> cb, const struct m
     for (unsigned i = 0; i < MFRP_MAX_RTS; i++) {
         const struct mfrp_attachment *a = &p->color[i];
         if (!a->handle) continue;
-        const struct mfcs_texture t = attached(p, a);
-        d.colorAttachments[i].texture = texture(cb, &t);
+        d.colorAttachments[i].texture = target(cb, p, a, d.colorAttachments[i]);
         d.colorAttachments[i].loadAction = first ? a->load : MTLLoadActionLoad;
         d.colorAttachments[i].storeAction = a->store || !last ? MTLStoreActionStore : MTLStoreActionDontCare;
         if (a->resolve_handle) {
@@ -279,20 +295,19 @@ static id<MTLRenderCommandEncoder> begin(id<MTLCommandBuffer> cb, const struct m
             MTLClearColorMake(a->clear[0], a->clear[1], a->clear[2], a->clear[3]);
     }
     if (p->depth.handle) {
-        const struct mfcs_texture t = attached(p, &p->depth);
-        d.depthAttachment.texture = texture(cb, &t);
+        d.depthAttachment.texture = target(cb, p, &p->depth, d.depthAttachment);
         d.depthAttachment.loadAction = first ? p->depth.load : MTLLoadActionLoad;
-        d.depthAttachment.storeAction = MTLStoreActionStore;
+        d.depthAttachment.storeAction = p->depth.store || !last ? MTLStoreActionStore : MTLStoreActionDontCare;
         d.depthAttachment.clearDepth = p->depth.clear[0];
     }
     if (p->stencil.handle) {
-        const struct mfcs_texture t = attached(p, &p->stencil);
-        d.stencilAttachment.texture = texture(cb, &t);
+        d.stencilAttachment.texture = target(cb, p, &p->stencil, d.stencilAttachment);
         d.stencilAttachment.loadAction = first ? p->stencil.load : MTLLoadActionLoad;
-        d.stencilAttachment.storeAction = MTLStoreActionStore;
+        d.stencilAttachment.storeAction = p->stencil.store || !last ? MTLStoreActionStore : MTLStoreActionDontCare;
         d.stencilAttachment.clearStencil = p->stencil.clear[1];
     }
     if (s.counts) d.visibilityResultBuffer = buffers[s.counts];
+    d.renderTargetArrayLength = p->layers > 1 ? p->layers : 0;
     d.renderTargetWidth = p->width;
     d.renderTargetHeight = p->height;
     return [cb renderCommandEncoderWithDescriptor:d];

@@ -30,6 +30,15 @@ vertex float4 slanted_vertex(uint i [[vertex_id]], constant float4 &where [[buff
     const float2 p[3] = {{-0.9, -0.8}, {0.7, -0.55}, {-0.15, 0.93}};
     return float4(p[i] * where.xy, where.z, 1);
 }
+/* one triangle per layer, each further right and deeper */
+struct Layered {
+    float4 position [[position]];
+    uint layer [[render_target_array_index]];
+};
+vertex Layered layered_vertex(uint i [[vertex_id]], uint k [[instance_id]]) {
+    const float2 p[3] = {{-0.9, -0.8}, {0.7, -0.55}, {-0.15, 0.93}};
+    return {float4(p[i] + float2(0.1 * k, 0), 0.2 + 0.2 * k, 1), k};
+}
 fragment float4 flat_fragment(constant float4 &tint [[buffer(0)]]) {
     return tint;
 }

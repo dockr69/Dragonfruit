@@ -100,6 +100,7 @@ static bool open_locked(char *err, size_t err_size) {
                  {f13.dynamicRendering, "dynamicRendering"},
                  {f13.synchronization2, "synchronization2"},
                  {f12.samplerMirrorClampToEdge, "samplerMirrorClampToEdge"},
+                 {f12.shaderOutputLayer, "shaderOutputLayer"},
                  {f.features.dualSrcBlend, "dualSrcBlend"},
                  {f.features.independentBlend, "independentBlend"}};
     for (unsigned i = 0; i < sizeof needs / sizeof *needs; i++)

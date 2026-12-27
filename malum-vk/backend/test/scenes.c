@@ -811,6 +811,7 @@ static void large(void) {
 }
 #include "scenes_pass.inc"
 #include "scenes_samples.inc"
+#include "scenes_layers.inc"
 static void kernel(const char *name, const char *function, const uint32_t groups[3], const uint32_t local[3],
                    const uint32_t grid[3]) {
     clear();
@@ -961,5 +962,7 @@ void scenes(void) {
     own_kernels();
     scenes_ycbcr();
     four_samples();
+    layers();
+    two_textures();
     clear();
 }

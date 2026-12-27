@@ -66,20 +66,31 @@ static uint32_t regions(const struct mvk_image *i, VkBufferImageCopy *r, const u
             w = box[2] - x, h = box[3] - y;
         }
         const VkImageSubresourceLayers all = {f->aspect, l, 0, is_3d(t) ? 1 : at_least_one(t->layers)};
+        /* 0: the layers follow each other as tightly as the copied rows do, which a box's do not */
+        const uint32_t apart = !box ? rows : all.layerCount > 1 ? whole : 0;
         const VkExtent3D size = {w, h, is_3d(t) ? level_size(at_least_one(t->layers), l) : 1};
         const VkOffset3D at = {(int32_t)x, (int32_t)y, 0};
         *bytes += (uint64_t)(w + f->block - 1) / f->block * ((h + f->block - 1) / f->block) * size.depth *
                   all.layerCount * (t->pixel_format == 260 ? 5 : f->bytes);
         if (t->pixel_format == 260) {
-            r[n++] = (VkBufferImageCopy){offset + (uint64_t)(pitch / 5 * 4) * y + 4ull * x, pitch / 5,
-                                         box ? 0 : rows, all, at, size};
+            r[n++] = (VkBufferImageCopy){
+                offset + (uint64_t)(pitch / 5 * 4) * y + 4ull * x, pitch / 5, apart, all, at, size};
             r[n - 1].imageSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-            r[n++] = (VkBufferImageCopy){offset + (uint64_t)(pitch / 5 * 4) * whole + (uint64_t)(pitch / 5) * y + x,
-                                         pitch / 5, box ? 0 : rows, all, at, size};
+            r[n++] = (VkBufferImageCopy){
+                offset + (uint64_t)(pitch / 5 * 4) * whole + (uint64_t)(pitch / 5) * y + x,
+                pitch / 5,
+                apart,
+                all,
+                at,
+                size};
             r[n - 1].imageSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
         } else
             r[n++] = (VkBufferImageCopy){offset + (box ? (uint64_t)pitch * y + (uint64_t)f->bytes * x : 0),
-                                         pitch / f->bytes * f->block, box ? 0 : rows, all, at, size};
+                                         pitch / f->bytes * f->block,
+                                         apart,
+                                         all,
+                                         at,
+                                         size};
     }
     return n;
 }
@@ -140,7 +151,10 @@ uint64_t mvk_box_bytes(const struct mvk_image *i, const uint32_t *box) {
 void mvk_use_rows(struct mvk_use *u, const struct mvk_image *i, const uint32_t *box, bool written) {
     const uint64_t first = i->base + i->t.offset, pitch = i->t.pitch;
     const uint32_t y0 = box ? box[1] : 0, y1 = box ? box[3] : i->t.height;
-    if (y0 < y1 && (!box || box[0] < box[2])) mvk_use_range(u, i->buffer, first + pitch * y0, first + pitch * y1, written);
+    /* up to the same row of the last layer */
+    const uint64_t last = is_3d(&i->t) ? 0 : pitch * i->t.height * (at_least_one(i->t.layers) - 1);
+    if (y0 < y1 && (!box || box[0] < box[2]))
+        mvk_use_range(u, i->buffer, first + pitch * y0, first + last + pitch * y1, written);
 }
 static bool same_memory(const struct mfcs_texture *a, const struct mfcs_texture *b) {
     return a->handle == b->handle && a->va == b->va && a->offset == b->offset &&

@@ -42,7 +42,10 @@ in macOS.
 - **Video is decoded by the processor.** 4K at 60 frames a second drops frames.
 - **AirPlay mirroring** shows no picture, because macOS asks for Apple's video decoder.
 - **Sleep** does not work. Shutting down has hung or restarted the board.
-- **In Metal:** layered rendering, resolving multisampled depth, and depth and stencil in separate textures.
+- **In Metal:** resolving multisampled depth; rendering into layers, or with depth and stencil in separate textures,
+  together with four samples per pixel; reading the colour target while rendering into layers; 16-bit depth beside a
+  separate stencil texture. Layers and separate textures themselves pass the tests on a Mac and have not been tried on
+  the board.
 - **Protected video.** We do not work around copy protection.
 
 ## How it works
