@@ -11,7 +11,8 @@ inline constexpr uint8_t kEventRoc = 0x27, kRocToken = 1;
 inline constexpr uint8_t kRateCck1 = 14, kRateOfdm6 = 18; /* entries of the card's fixed rate table */
 inline constexpr uint8_t kCipherCcmpMcu = 4;
 
-Err set_fixed_rates(const Io &io) noexcept; /* the two basic rates management frames go out with */
+/* The CCK and OFDM rates in the card's fixed rate table, as Linux fills it; management frames use two. */
+Err set_fixed_rates(const Io &io) noexcept;
 
 /* The BSS record: the network's address, channel and security; `connected` once associated. */
 Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connected,
@@ -21,6 +22,10 @@ Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bo
 /* The card acknowledges the access point's aggregates of `tid`, up to `window` frames from `ssn`. */
 Err sta_rx_ba(Dev &dev, uint8_t tid, uint16_t ssn, uint16_t window) noexcept;
 Err sta_remove(Dev &dev) noexcept;
+/* The access point's channel access parameters, after the association (mt7925_mcu_set_tx). */
+Err set_edca(Dev &dev, const wlan::Edca (&ac)[4]) noexcept;
+/* No power saving: the access point is not to hold frames back for us (mt7925_mcu_uni_bss_ps). */
+Err set_power_save_off(Dev &dev) noexcept;
 /* A CCMP key: the pairwise one for the access point, or the group key `index` 1..3. */
 Err set_key(Dev &dev, const uint8_t bssid[6], bool pairwise, uint8_t index, const uint8_t key[16],
             const uint8_t rsc[6]) noexcept;
@@ -33,6 +38,9 @@ struct Tx {
     uint32_t busy;               /* a bit per frame buffer */
     uint32_t age[kTxFrames];     /* ticks since it was queued */
     uint32_t sent, full, reclaimed;
+    /* for the report: how many ticks the card kept frames (0, 1-2, 3-9, 10-99, more), the most it had at once;
+     * status_every: every so many data frames ask what the card did with one (0: never) */
+    uint32_t done_ms[5], most_busy, status_every, data_frames;
 };
 /* An 802.11 management frame at the basic rate `rate`. */
 Err send_mgmt(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint8_t rate) noexcept;

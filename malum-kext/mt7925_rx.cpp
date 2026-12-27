@@ -72,6 +72,15 @@ bool parse_rx(const uint8_t *buf, uint32_t size, RxFrame &out) noexcept {
         for (int i = 0; i < 6; ++i)
             out.pn[i] = buf[g1 + 5 - i];
     }
+    if (g3) { /* the rate in the first and third word (mt7925_mac_fill_rx_rate) */
+        const uint32_t v0 = le32(buf + g3), v2 = le32(buf + g3 + 8);
+        out.has_rate = true;
+        out.rate_idx = static_cast<uint8_t>(v0 & 0x7fu);
+        out.nss = static_cast<uint8_t>(((v0 >> 7) & 0xfu) + 1u);
+        out.bw = static_cast<uint8_t>(v2 & 7u);
+        out.short_gi = v2 & (3u << 3);
+        out.rate_mode = static_cast<uint8_t>((v2 >> 11) & 0xfu);
+    }
     if (g3) { /* four RCPI bytes in the group's fourth word; dBm = (rcpi - 220) / 2 */
         const uint32_t v = le32(buf + g3 + 12);
         int best = -128;

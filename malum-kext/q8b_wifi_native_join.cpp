@@ -24,7 +24,7 @@ using malum::wifi_native::mac_tag;
 using malum::wifi_native::same_bytes;
 using malum::wifi_native::ScanBss;
 
-constexpr uint64_t kHandshakeUs = 8000000u, kReportUs = 5000000u, kStatsUs = 10000000u;
+constexpr uint64_t kHandshakeUs = 8000000u, kReportUs = 5000000u;
 constexpr uint16_t kReasonUnspecified = 1, kReasonHandshakeTimeout = 15; /* IEEE 802.11 reason codes */
 /* the most the association allows: legacy, or two streams of 802.11n in 20 MHz */
 constexpr uint32_t kLegacyMbps = 54, kHtMbps = 144;
@@ -68,15 +68,6 @@ void post_deauth(Native &n, uint16_t reason, const uint8_t *bssid) noexcept {
     write_deauth_disassoc_event(deauth, reason, bssid, true);
     post(n, kMessageDeauthDisassoc, deauth, sizeof(deauth));
     post_link_status(n, bssid, false, reason);
-}
-
-/* A new period of the 802.11n report. */
-void restart_stats(Native &n) noexcept {
-    n.stats_us = now_usec();
-    n.stats_rx = n.station.rx_packets;
-    n.stats_tx = n.station.tx_packets;
-    n.rounds = n.longest_gap_ms = n.scans = 0;
-    n.link.burst = 0;
 }
 
 /* ---- frames ---- */
@@ -316,8 +307,9 @@ void join(Native &n, const Join &j) noexcept {
     n.phase = Phase::kHandshake;
     n.deadline_us = now_usec() + kHandshakeUs;
     klog("[Q8B-WIFI-NATIVE] associated (bssid=%04x), waiting for the handshake\n", mac_tag(n.found.bssid));
-    klog("[Q8B-WIFI-NATIVE] link: band=%s GHz channel=%u ap_ht=%u ap_wmm=%u ht=%u\n",
-         n.found.band == wlan::kBand2g ? "2.4" : "5", n.found.channel, n.found.ht, n.found.wmm, n.link.ht);
+    klog("[Q8B-WIFI-NATIVE] link: band=%s GHz channel=%u ap_ht=%u ap_wmm=%u ht=%u edca=%u ps_off=%u\n",
+         n.found.band == wlan::kBand2g ? "2.4" : "5", n.found.channel, n.found.ht, n.found.wmm, n.link.ht,
+         n.link.edca_sent, n.link.ps_off);
     post_association(n, n.found.bssid, 0, 0);
     post_link_status(n, n.found.bssid, true, 0);
 }
@@ -509,6 +501,8 @@ void service_tx(Native &n) noexcept {
     for (unsigned i = 0; i < kTxPerPass; ++i) {
         kpi_IOLockLock(station.lock);
         auto *packet = station.tx_waiting.front();
+        if (i == 0 && station.tx_waiting.count() > n.most_waiting)
+            n.most_waiting = station.tx_waiting.count();
         kpi_IOLockUnlock(station.lock);
         if (!packet) return;
         const PacketTransmission done = transmit_skywalk_packet(*station.tx, *packet, send_from_macos, &n);
@@ -529,53 +523,6 @@ void deliver_received(Native &n) noexcept {
     n.station.rx_packets += count;
     kpi_IOLockUnlock(n.station.lock);
 }
-
-namespace {
-
-/* What arrived, by kind, and why frames went no further: to tell what the access point sends (RxDiag). */
-void report_kinds(const mt::RxDiag &d) noexcept {
-    const auto &e = d.types[0], &r = d.types[1];
-    klog("[Q8B-WIFI-NATIVE] ht types: event ring frame=%u tx=%u event=%u other=%u, data ring frame=%u tx=%u "
-         "event=%u other=%u\n",
-         e[mt::kDiagFrame], e[mt::kDiagTxNotice], e[mt::kDiagEvent], e[mt::kDiagOtherType], r[mt::kDiagFrame],
-         r[mt::kDiagTxNotice], r[mt::kDiagEvent], r[mt::kDiagOtherType]);
-    klog("[Q8B-WIFI-NATIVE] ht mgmt: assoc=%u probe=%u beacon=%u auth=%u deauth=%u disassoc=%u action=%u, "
-         "protected=%u htc=%u bar=%u control=%u\n",
-         d.mgmt[1], d.mgmt[5], d.mgmt[8], d.mgmt[11], d.mgmt[12], d.mgmt[10], d.mgmt[13], d.hidden, d.htc,
-         d.bar, d.control);
-    const auto *a = d.action;
-    klog("[Q8B-WIFI-NATIVE] ht action: %u/%u=%u %u/%u=%u %u/%u=%u %u/%u=%u more=%u\n", a[0].category,
-         a[0].code, a[0].count, a[1].category, a[1].code, a[1].count, a[2].category, a[2].code, a[2].count,
-         a[3].category, a[3].code, a[3].count, d.action_more);
-    klog("[Q8B-WIFI-NATIVE] ht bad: fcs=%u icv=%u mic=%u cipher=%u key=%u last_fc=0x%04x last_sec=%u, "
-         "unparsed=%u length=%u station=%u convert=%u, repeated=%u\n",
-         d.bad_fcs, d.bad_icv, d.bad_mic, d.bad_cipher, d.bad_key, d.bad_fc, d.bad_sec, d.unparsed, d.length,
-         d.station, d.convert, d.duplicates);
-}
-
-/* With malum_q8b_wifi_ht=1, every 10 s with traffic: what reception did with 802.11n. Counts since the driver
- * started, except the loop's, which are those of the period. */
-void report_reception(Native &n) noexcept {
-    if (!n.link.reorder || n.phase != Phase::kConnected || now_usec() - n.stats_us < kStatsUs) return;
-    const bool traffic = n.station.rx_packets != n.stats_rx || n.station.tx_packets != n.stats_tx;
-    if (traffic) {
-        const mt::Link &l = n.link;
-        const mt::Reorder &r = *l.reorder;
-        klog("[Q8B-WIFI-NATIVE] ht rx: addba accepted=%u declined=%u failed=%u, sn=%u no_sn=%u, reordered=%u "
-             "missed=%u\n",
-             l.addba_taken, l.addba_declined, l.addba_failed, l.numbered, l.unnumbered, r.reordered,
-             r.missed);
-        klog("[Q8B-WIFI-NATIVE] ht drops: replayed=%u old=%u unprotected=%u bad=%u no_pn=%u amsdu=%u\n",
-             l.replayed, r.stale, l.unprotected, l.bad, l.no_pn, l.amsdu);
-        klog("[Q8B-WIFI-NATIVE] ht loop: rounds=%u longest_gap_ms=%u most_per_round=%u ring_full=%u "
-             "scans=%u\n",
-             n.rounds, n.longest_gap_ms, l.burst, l.ring_full, n.scans);
-        if (l.diag) report_kinds(*l.diag);
-    }
-    restart_stats(n);
-}
-
-} // namespace
 
 void service_report(Native &n) noexcept {
     report_reception(n);

@@ -1,5 +1,6 @@
 /* See mt7925_sta.hpp. Payloads are built byte by byte (little endian). */
 #include "mt7925_sta.hpp"
+#include "mt7925_diag.hpp"
 
 namespace malum::mt7925 {
 
@@ -79,6 +80,10 @@ Err queue(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint32_t txwi[8]
     put16(desc + kTxwi + 12, len | 1u << 15); /* the last piece */
     tx.busy |= 1u << token;
     tx.age[token] = 0;
+    uint32_t busy = 0;
+    for (uint32_t i = 0; i < kTxFrames; ++i)
+        busy += (tx.busy >> i) & 1u;
+    if (busy > tx.most_busy) tx.most_busy = busy;
     const Err e = ring_send(dev, dev.data_tx, desc, sizeof(desc), nullptr, 0);
     if (e == Err::kOk) ++tx.sent;
     return e;
@@ -97,13 +102,13 @@ void txwi_common(uint32_t w[8], uint32_t len, uint32_t queue_idx, uint32_t wlan)
 } // namespace
 
 Err set_fixed_rates(const Io &io) noexcept {
-    const struct {
-        uint32_t entry, rate; /* mode << 6 | index */
-    } rates[] = {{kRateCck1, 0}, {kRateOfdm6, 1u << 6 | 11}};
-    for (const auto &r : rates) {
-        Err e = write32(io, kWtblItdr0, r.rate);
+    /* mode << 6 | index, in the order of mt76_rates: 1, 2, 5.5, 11 (CCK), then 6 to 54 (OFDM) */
+    static constexpr uint8_t kRates[] = {0, 1, 2, 3, 75, 79, 74, 78, 73, 77, 72, 76};
+    static_assert(kRates[0] == 0 && kRates[kRateOfdm6 - kRateCck1] == (1u << 6 | 11u));
+    for (uint32_t i = 0; i < sizeof(kRates); ++i) {
+        Err e = write32(io, kWtblItdr0, kRates[i]);
         if (e == Err::kOk) e = write32(io, kWtblItdr1, kSpeIdxSel);
-        if (e == Err::kOk) e = write32(io, kWtblItcr, kItcrWrite | kItcrExec | r.entry);
+        if (e == Err::kOk) e = write32(io, kWtblItcr, kItcrWrite | kItcrExec | (kRateCck1 + i));
         if (e != Err::kOk) return e;
     }
     return Err::kOk;
@@ -158,16 +163,16 @@ Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bo
         put16(p + 14, associated ? 1u : 3u); /* version, and new before association */
     }
     if (uint8_t *p = r.add(0x15, 8)) {
-        put16(p, g ? 0xfu : (1u << 6 | 1u << 8 | 1u << 10));
+        put16(p, g ? 0xfu : 0x15u); /* basic rates as places in the band's table: 6, 12 and 24 Mbit/s */
         p[2] = static_cast<uint8_t>((g ? 1 | 2 : 8) | (ht ? 16 : 0)); /* HR-DSSS and ERP, or OFDM; HT */
         if (ht) p[3] = bss.ht_ampdu & 0x1fu, p[6] = bss.ht_ampdu & 3u;
     }
+    if (ht)
+        if (uint8_t *p = r.add(9, 4)) put16(p, bss.ht_capability);
     if (uint8_t *p = r.add(1, 12)) {
         put16(p, g ? 0x3fcfu : 0x3fc0u); /* legacy rates */
         if (ht) p[2] = bss.ht_mcs[0], p[3] = bss.ht_mcs[1];
     }
-    if (ht)
-        if (uint8_t *p = r.add(9, 4)) put16(p, bss.ht_capability);
     if (uint8_t *p = r.add(7, 12)) p[0] = associated ? 2 : 0;
     if (associated)
         if (uint8_t *p = r.add(0x20, 24)) { /* one link */
@@ -191,6 +196,33 @@ Err sta_rx_ba(Dev &dev, uint8_t tid, uint16_t ssn, uint16_t window) noexcept {
         put16(p + 6, window);
     }
     return r.send(dev, kUniStaRec);
+}
+
+Err set_edca(Dev &dev, const wlan::Edca (&ac)[4]) noexcept {
+    uint8_t *const req = dev.work->cmd;
+    constexpr uint32_t kBytes = 4 + 4 * 12;
+    for (uint32_t i = 0; i < kBytes; ++i)
+        req[i] = 0;
+    req[0] = kBssIndex;
+    for (uint32_t q = 0; q < 4; ++q) {
+        uint8_t *const p = req + 4 + 12 * q;
+        put16(p + 2, 12);
+        p[4] = static_cast<uint8_t>(q);
+        p[5] = 0x0f; /* AIFS, both windows and the transmit opportunity are given */
+        p[6] = ac[q].cw_min ? ac[q].cw_min : 5;
+        p[7] = ac[q].cw_max ? ac[q].cw_max : 10;
+        put16(p + 8, ac[q].txop);
+        p[10] = ac[q].aifs;
+    }
+    return uni(dev, kUniEdca, req, kBytes);
+}
+
+Err set_power_save_off(Dev &dev) noexcept {
+    uint8_t req[12] = {};
+    req[0] = kBssIndex;
+    put16(req + 4, 21); /* UNI_BSS_INFO_PS; state 0: always awake */
+    put16(req + 6, 8);
+    return uni(dev, kUniBssInfo, req, sizeof(req));
 }
 
 Err sta_remove(Dev &dev) noexcept {
@@ -262,6 +294,10 @@ Err send_data(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, bool protect
     if ((uint32_t(frame[12]) << 8 | frame[13]) >= 0x600u) w[1] |= 1u << 20; /* Ethernet II */
     w[2] = 2u << 4 | (qos ? 8u : 0u); /* data, or QoS data of TID 0 (mt7925_mac_write_txwi_8023) */
     if (protect) w[3] |= 1u << 1;
+    if (tx.status_every && ++tx.data_frames % tx.status_every == 0) {
+        w[5] = kTxsPid | 1u << 10; /* MT_TXD5_TX_STATUS_HOST */
+        w[3] |= 1u << 28;          /* as Linux does for such a frame: not aggregated */
+    }
     return queue(dev, tx, frame, len, w);
 }
 
@@ -279,7 +315,11 @@ bool tx_done(Tx &tx, const uint8_t *buf, uint32_t len) noexcept {
             const uint32_t id = (info >> (15 * i)) & 0x7fffu;
             if (id == 0x7fffu || !left) continue;
             --left;
-            if (id < kTxFrames) tx.busy &= ~(1u << id);
+            if (id < kTxFrames && (tx.busy & (1u << id))) {
+                const uint32_t ms = tx.age[id];
+                ++tx.done_ms[ms == 0 ? 0 : ms < 3 ? 1 : ms < 10 ? 2 : ms < 100 ? 3 : 4];
+                tx.busy &= ~(1u << id);
+            }
         }
     }
     return true;

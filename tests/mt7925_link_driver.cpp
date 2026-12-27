@@ -36,7 +36,7 @@ struct World {
     std::vector<Bytes> eapol, data;
     uint16_t auth_status = 0, assoc_status = 0;
     bool silent = false, no_grant = false, no_tx_done = false;
-    Bytes air;
+    Bytes air, assoc_extra; /* elements the association answer ends with */
 
     World() {
         f.on_uni = [this](const Bytes &m) { command(m); };
@@ -81,8 +81,11 @@ struct World {
         if (silent || len < 24) return;
         const Bytes &s = sent.back();
         if (s[0] == 0xb0) f.receive(kRxqData, rx_buffer(mgmt(0xb0, {0, 0, 2, 0, static_cast<uint8_t>(auth_status), 0}), 36, -50));
-        if (s[0] == 0x00)
-            f.receive(kRxqData, rx_buffer(mgmt(0x10, {0x11, 0, static_cast<uint8_t>(assoc_status), 0, 3, 0xc0}), 36, -50));
+        if (s[0] == 0x00) {
+            Bytes answer = {0x11, 0, static_cast<uint8_t>(assoc_status), 0, 3, 0xc0};
+            answer.insert(answer.end(), assoc_extra.begin(), assoc_extra.end());
+            f.receive(kRxqData, rx_buffer(mgmt(0x10, answer), 36, -50));
+        }
     }
     static void on_eapol(void *ctx, const uint8_t *p, uint32_t n) { static_cast<World *>(ctx)->eapol.emplace_back(p, p + n); }
     static void on_data(void *ctx, const uint8_t *p, uint32_t n) { static_cast<World *>(ctx)->data.emplace_back(p, p + n); }
@@ -157,14 +160,17 @@ int main(int argc, char **argv) {
         std::vector<uint16_t> ids;
         for (const auto &u : w.uni)
             if (u.first != kUniScan) ids.push_back(u.first);
-        CHECK((ids == std::vector<uint16_t>{kUniBssInfo, kUniStaRec, kUniRoc, kUniStaRec, kUniBssInfo, kUniRoc}));
+        CHECK((ids == std::vector<uint16_t>{kUniBssInfo, kUniStaRec, kUniRoc, kUniBssInfo, kUniStaRec,
+                                            kUniBssInfo, kUniRoc}));
         for (const auto &u : w.uni)
             if (u.first == kUniBssInfo || u.first == kUniStaRec) {
                 const Bytes &p = u.second;
                 size_t at = u.first == kUniBssInfo ? 4 : 8, n = 0;
                 for (; at + 4 <= p.size(); at += p[at + 2] | p[at + 3] << 8, ++n)
                     CHECK((p[at + 2] | p[at + 3] << 8) >= 4);
-                CHECK(at == p.size() && p[2] == n);
+                CHECK(at == p.size());
+                /* the count, except in the power saving command, which Linux sends without */
+                CHECK(p[2] == n || (u.first == kUniBssInfo && p[4] == 21 && !p[2]));
             }
     } else if (s == "failures") {
         join(l, reinterpret_cast<const uint8_t *>("other"), 5, g_table);
@@ -305,6 +311,131 @@ int main(int argc, char **argv) {
         l.ht = true;
         CHECK(send(l, ip.data(), ip.size()) == Err::kOk && w.txwi.back()[8] == 0x28); /* QoS data */
         l.ht = false;
+    } else if (s == "assoc_commands") {
+        /* what Linux tells the card around an association, in its order */
+        Bytes ies = element(48, rsn_body({2})), caps(26, 0);
+        caps[0] = 0x2c, caps[3] = 0xff, caps[4] = 0xff;
+        const Bytes ht = element(45, caps),
+                    wmm = element(
+                        221, {0x00, 0x50, 0xf2, 2,    1,    1,    0,    0, /* parameters: BE, BK, VI, VO */
+                              0x03, 0xa4, 0x00, 0x00, 0x27, 0xa4, 0x00, 0x00,
+                              0x42, 0x43, 0x5e, 0x00, 0x62, 0x32, 0x2f, 0x00});
+        ies.insert(ies.end(), ht.begin(), ht.end());
+        ies.insert(ies.end(), wmm.begin(), wmm.end());
+        w.air = rx_buffer(beacon(1, "net", 36, true, ies), 36, -50);
+        w.assoc_extra = ht;
+        w.assoc_extra.insert(w.assoc_extra.end(), wmm.begin(), wmm.end());
+        l.reorder = &g_reorder;
+        join_net(l);
+        CHECK(l.state == LinkState::kAssociated && l.ht && l.edca_sent && l.ps_off);
+        int bss = -1, sta = -1, edca = -1, ps = -1;
+        const auto tag_at = [](const Bytes &p, size_t head, unsigned tag) -> int {
+            for (size_t at = head; at + 4 <= p.size();) {
+                const unsigned t = p[at] | p[at + 1] << 8, n = p[at + 2] | p[at + 3] << 8;
+                if (n < 4) break;
+                if (t == tag) return static_cast<int>(at + 4);
+                at += n;
+            }
+            return -1;
+        };
+        for (int i = 0; i < static_cast<int>(w.uni.size()); ++i) {
+            const auto &[cid, p] = w.uni[i];
+            if (cid == kUniBssInfo && tag_at(p, 4, 0) >= 0 && !p[tag_at(p, 4, 0) + 8]) bss = i;
+            if (cid == kUniStaRec && tag_at(p, 8, 0x20) >= 0) sta = i;
+            if (cid == kUniEdca) edca = i;
+            if (cid == kUniBssInfo && tag_at(p, 4, 21) >= 0) {
+                ps = i;
+                CHECK(p.size() == 12 && p[6] == 8 && !p[8]); /* off */
+            }
+        }
+        CHECK(bss >= 0 && sta > bss && edca > sta && ps > sta);
+        const Bytes &rec = w.uni[sta].second;
+        const int phy = tag_at(rec, 8, 0x15);
+        CHECK(phy > 0 && rec[phy] == 0x15 && !rec[phy + 1]); /* 6, 12 and 24 Mbit/s of the band's table */
+        CHECK(tag_at(rec, 8, 9) < tag_at(rec, 8, 1));        /* HT before the rate control */
+        Bytes want = {0, 0, 0, 0};
+        const uint8_t ac[4][5] = {{2, 3, 0x2f, 0, 2}, {3, 4, 0x5e, 0, 2}, {4, 10, 0, 0, 3}, {4, 10, 0, 0, 7}};
+        for (uint8_t q = 0; q < 4; ++q)
+            want.insert(want.end(),
+                        {0, 0, 12, 0, q, 0x0f, ac[q][0], ac[q][1], ac[q][2], ac[q][3], ac[q][4], 0});
+        CHECK(w.uni[edca].second == want);
+        /* every basic rate is in the fixed rate table: the last one is OFDM 54 Mbit/s */
+        bool last = false;
+        for (const auto &[off, v] : w.f.reg)
+            last = last || v == (1u << 31 | 1u << 16 | 25u);
+        CHECK(last);
+    } else if (s == "tx_status") {
+        join_net(l);
+        up(l, false);
+        const Bytes ip = eth(0x0800);
+        const auto txd = [&](size_t frame, int i) {
+            return Fake::le32(&w.txwi[w.txwi.size() - 4 + frame][4 * i]);
+        };
+        l.tx.status_every = 2;
+        for (int i = 0; i < 4; ++i)
+            CHECK(send(l, ip.data(), ip.size()) == Err::kOk);
+        for (size_t i = 0; i < 4; ++i) {
+            CHECK(txd(i, 5) == (i % 2 ? 0x400u | kTxsPid : 0u));
+            CHECK((txd(i, 3) >> 28 & 1u) == (i % 2));
+        }
+        /* how long the card keeps frames, and how many it has at once */
+        Tx t{};
+        t.busy = 7, t.age[0] = 0, t.age[1] = 5, t.age[2] = 200;
+        Bytes done;
+        word(done, 16 | 3u << 16 | 6u << 27), word(done, 4u << 16);
+        word(done, 0u | 1u << 15), word(done, 2u | 0x7fffu << 15);
+        CHECK(tx_done(t, done.data(), done.size()));
+        CHECK(!t.busy && t.done_ms[0] == 1 && t.done_ms[2] == 1 && t.done_ms[4] == 1);
+        CHECK(l.tx.most_busy >= 1);
+    } else if (s == "measure") {
+        static RxDiag d{};
+        const uint8_t ap[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 1};
+        const auto buffer = [&](const Bytes &b) { diag_buffer(d, true, b.data(), b.size(), ap); };
+        const auto rate = [&](uint32_t v0, uint32_t v2) {
+            Bytes b = rx_buffer(eth(0x0800), 36, -50, 0x5, 2, kWlanPeer, 4, true, 1);
+            for (int i = 0; i < 4; ++i) /* group 3 follows group 1 */
+                b[48 + i] = static_cast<uint8_t>(v0 >> (8 * i)),
+                       b[56 + i] = static_cast<uint8_t>(v2 >> (8 * i));
+            buffer(b);
+        };
+        rate(12 | 1u << 7, 2u << 11 | 1u << 3); /* HT, MCS 12, two streams, short guard interval */
+        rate(11, 1u << 11);                     /* OFDM 6 Mbit/s */
+        rate(9 | 1u << 7, 4u << 11 | 2u);       /* VHT MCS 9, two streams, 80 MHz */
+        const RateCount &r = d.rx_rate;
+        CHECK(r.mode[kRateHt] == 1 && r.mode[kRateOfdm] == 1 && r.mode[kRateVht] == 1);
+        CHECK(r.mcs[12] == 1 && r.mcs[9] == 1 && r.ofdm[0] == 1 && r.nss2 == 2 && r.bw80 == 1 && r.sgi == 1);
+
+        const auto status = [](Bytes &b, uint32_t t0, uint32_t wcid, uint32_t tries) {
+            const uint32_t t[8] = {t0, 17, wcid << 16, uint32_t{kTxsPid} << 24, 0, tries << 25, 0, 0};
+            for (uint32_t v : t)
+                word(b, v);
+        };
+        /* as a packet of its own: the records start at the fifth word, twelve words each */
+        Bytes own;
+        word(own, (16 + 48 + 48)), word(own, 0), word(own, 0), word(own, 0);
+        status(own, 7 | 2u << 6 | 1u << 10, kWlanPeer, 3);
+        own.resize(16 + 48, 0);
+        status(own, 11 | 1u << 6 | 1u << 16, kWlanPeer, 15);
+        own.resize(16 + 96, 0);
+        buffer(own);
+        CHECK(d.tx_status == 2 && !d.tx_unmatched && d.tx_failed == 1 && d.tx_tries == 18 && d.tx_dbm == 17);
+        CHECK(d.tx_rate.mode[kRateHt] == 1 && d.tx_rate.mcs[7] == 1 && d.tx_rate.nss2 == 1);
+        CHECK(d.tx_rate.mode[kRateOfdm] == 1 && d.tx_rate.ofdm[0] == 1);
+        /* inside an event: a tag, a length, a version word, the record */
+        Bytes event(kEventHeader + 4, 0);
+        event[3] = 7u << 3, event[kEventEid] = kEventTxDone;
+        event.insert(event.end(), {1, 0, 40, 0, 0, 0, 0, 0});
+        status(event, 5 | 2u << 6, kWlanPeer, 1);
+        buffer(event);
+        CHECK(d.tx_status == 3 && d.tx_rate.mcs[5] == 1);
+        Bytes other;
+        word(other, 48), word(other, 0), word(other, 0), word(other, 0);
+        status(other, 5, 9, 1); /* not the access point's */
+        buffer(other);
+        CHECK(d.tx_status == 3 && d.tx_unmatched == 1 && d.raw[6] == 9u << 16);
+        CHECK(d.event[0].eid == kEventTxDone && d.event[0].count == 1 && !d.event_more);
+        for (size_t n = 0; n < own.size(); ++n) /* cut short: no reading past the end */
+            buffer(Bytes(own.begin(), own.begin() + n));
     } else if (s == "number_before_address") {
         join_net(l);
         up(l, false);

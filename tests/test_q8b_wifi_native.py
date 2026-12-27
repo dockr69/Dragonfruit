@@ -14,6 +14,7 @@ KEXT = TESTS.parent / "malum-kext"
 
 # The worker, the card driver under it and the shared, chip-independent pieces it links against.
 WORKER_SOURCES = ("q8b_wifi_native.cpp", "q8b_wifi_native_scan.cpp", "q8b_wifi_native_join.cpp",
+                  "q8b_wifi_native_report.cpp",
                   "wifi_native_wpa2.cpp", "wifi_native_sae.cpp", "wifi_native_scan_events.cpp",
                   "wifi_native_wcl_scan.cpp", "wifi_native_wcl_join.cpp", "mt7925_core.cpp", "mt7925_dma.cpp",
                   "mt7925_mcu.cpp", "mt7925_radio.cpp", "mt7925_sta.cpp", "mt7925_link.cpp", "mt7925_rx.cpp", "mt7925_ba.cpp",

@@ -258,7 +258,7 @@ bool bring_up(mt::Dev &dev, mt::Io &io, mt::Capability &cap, const uint8_t *addr
          cap.mac[1], cap.mac[2], cap.nss, cap.has_5ghz, cap.has_6ghz, cap.he, cap.eht);
     if (!stage("radio setup", mt::radio_setup(dev)) ||
         !stage("interface", mt::add_interface(dev, address ? address : cap.mac)) ||
-        !stage("receive filter", mt::rx_filter(dev)))
+        !stage("receive filter", mt::rx_filter(dev)) || !stage("RTS threshold", mt::rts_threshold(dev)))
         return false;
     uint32_t rules = 0;
     const mt::Err clc = mt::load_clc(dev, fw.ram, fw.ram_size, rules);

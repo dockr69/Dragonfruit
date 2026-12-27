@@ -1,5 +1,6 @@
 /* See mt7925_diag.hpp. */
 #include "mt7925_diag.hpp"
+#include "mt7925_radio.hpp"
 
 namespace malum::mt7925 {
 
@@ -13,6 +14,85 @@ void count_action(RxDiag &d, uint8_t category, uint8_t code) noexcept {
             return;
         }
     ++d.action_more;
+}
+
+uint32_t word_at(const uint8_t *p) noexcept {
+    return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+}
+
+void count_rate(RateCount &c, uint8_t mode, uint8_t idx, uint8_t nss, uint8_t bw, bool sgi) noexcept {
+    const uint32_t m = mode == 0                 ? kRateCck
+                       : mode == 1               ? kRateOfdm
+                       : mode <= 3               ? kRateHt
+                       : mode == 4               ? kRateVht
+                       : mode >= 8 && mode <= 11 ? kRateHe
+                                                 : kRateOtherMode;
+    ++c.mode[m];
+    if (m == kRateOfdm) { /* the hardware's numbers of 6 to 54 Mbit/s */
+        static constexpr uint8_t kHw[8] = {11, 15, 10, 14, 9, 13, 8, 12};
+        for (uint32_t i = 0; i < 8; ++i)
+            c.ofdm[i] += (idx & 0xfu) == kHw[i];
+    } else if (m != kRateCck && m != kRateOtherMode) {
+        ++c.mcs[idx & 15u];
+        c.nss2 += nss >= 2 || (m == kRateHt && idx >= 8);
+    }
+    c.bw40 += bw == 1;
+    c.bw80 += bw == 2;
+    c.sgi += sgi;
+}
+
+/* One transmit status record of eight words (mt7925_mac_add_txs); false if it is not about our data frames. */
+bool tx_status(RxDiag &d, const uint8_t *t) noexcept {
+    const uint32_t t0 = word_at(t), t2 = word_at(t + 8), t3 = word_at(t + 12);
+    if (((t0 >> 23) & 3u) > 1u || (t3 >> 24) != kTxsPid || ((t2 >> 16) & 0xfffu) != kWlanPeer) return false;
+    ++d.tx_status;
+    d.tx_failed += (t0 & (7u << 16)) != 0; /* no acknowledgement, for any of three reasons */
+    d.tx_tries += (word_at(t + 20) >> 25) & 0x1fu;
+    d.tx_dbm = word_at(t + 4) & 0xffu;
+    uint8_t nss = static_cast<uint8_t>(((t0 >> 10) & 0xfu) + 1u);
+    if ((t3 & (1u << 7)) && nss > 1) nss /= 2; /* space-time block code */
+    count_rate(d.tx_rate, static_cast<uint8_t>((t0 >> 6) & 0xfu), static_cast<uint8_t>(t0 & 0x3fu), nss,
+               static_cast<uint8_t>(t0 >> 29), false);
+    return true;
+}
+
+/* The records of a status packet: from the fifth word, twelve words apart (mt7925_rx_check, the PCIe path) or
+ * from the third, eight apart (mt7925_queue_rx_skb). Which of the two this card does is not known. */
+void status_packet(RxDiag &d, const uint8_t *buf, uint32_t len) noexcept {
+    static constexpr uint32_t kStarts[] = {16u, 8u};
+    for (const uint32_t at : kStarts) {
+        const uint32_t step = at == 16u ? 48u : 32u;
+        bool any = false;
+        for (uint32_t i = at; i + 32u <= len; i += step)
+            any = tx_status(d, buf + i) || any;
+        if (any) return;
+    }
+    if (!d.tx_unmatched++)
+        for (uint32_t i = 0; i < 8 && 4 * i + 4 <= len; ++i)
+            d.raw[i] = word_at(buf + 4 * i);
+}
+
+/* An event: its number, and the transmit status it may carry as tags (mt7925_mcu_tx_done_event). */
+void event_packet(RxDiag &d, const uint8_t *buf, uint32_t len) noexcept {
+    if (len <= kEventEid) return;
+    const uint8_t eid = buf[kEventEid];
+    bool counted = false;
+    for (auto &e : d.event)
+        if (!counted && (!e.count || e.eid == eid)) {
+            e.eid = eid;
+            ++e.count;
+            counted = true;
+        }
+    d.event_more += !counted;
+    if (eid != kEventTxDone) return;
+    constexpr uint32_t kTags = 48; /* the event header and a version word */
+    for (uint32_t at = kTags; at + 4u <= len;) {
+        const uint32_t tag = buf[at] | uint32_t(buf[at + 1]) << 8, n = buf[at + 2] | uint32_t(buf[at + 3])
+                                                                                         << 8;
+        if (n < 4u || n > len - at) return;
+        if (tag == 1u && n >= 8u + 32u) (void)tx_status(d, buf + at + 8); /* after a version word */
+        at += n;
+    }
 }
 
 } // namespace
@@ -29,7 +109,19 @@ void diag_buffer(RxDiag &d, bool data_ring, const uint8_t *buf, uint32_t len,
                          : type == 6 ? kDiagTxNotice
                          : type == 7 ? kDiagEvent
                                      : kDiagOtherType];
-    if (!frame || rx.header_translated || rx.len < 16) return;
+    if (!frame) {
+        if (type == 7)
+            event_packet(d, buf, len);
+        else if (type == 0 && (d0 & 0xffffu) >= 48u && (d0 & 0xffffu) <= len)
+            status_packet(d, buf, d0 & 0xffffu);
+        return;
+    }
+    if (rx.header_translated) {
+        if (rx.has_rate && !(rx.data[0] & 1u) && rx.wlan_idx == kWlanPeer)
+            count_rate(d.rx_rate, rx.rate_mode, rx.rate_idx, rx.nss, rx.bw, rx.short_gi);
+        return;
+    }
+    if (rx.len < 16) return;
     const uint8_t fc = rx.data[0], flags = rx.data[1];
     if ((fc & 0x0cu) == 0x04u) {
         ++(fc == 0x84 ? d.bar : d.control);

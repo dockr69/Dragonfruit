@@ -9,7 +9,8 @@
 namespace malum::mt7925 {
 
 inline constexpr uint16_t kUniDevInfo = 0x01, kUniBssInfo = 0x02, kUniStaRec = 0x03, kUniBandConfig = 0x08,
-                          kUniSetDomain = 0x15, kUniScan = 0x16, kUniPowerLimit = 0x2c, kUniEfuse = 0x2d;
+                          kUniSetDomain = 0x15, kUniScan = 0x16, kUniEdca = 0x04, kUniPowerLimit = 0x2c,
+                          kUniEfuse = 0x2d;
 inline constexpr uint8_t kEventScanDone = 0x0e, kEventBeaconLoss = 0x0c;
 inline constexpr uint32_t kEventEid = 36;
 /* The one interface and its station entries, as Linux numbers them */
@@ -41,6 +42,10 @@ Err remove_interface(Dev &dev, const uint8_t mac[6]) noexcept;
 /* Lets the receiver pass frames to the host: without this the card scans and hands over none (Linux
  * mt7925_configure_filter, sent whenever an interface starts). */
 Err rx_filter(Dev &dev) noexcept;
+/* Long frames are announced with RTS/CTS, with Linux's thresholds (mt7925_mcu_set_rts_thresh). */
+Err rts_threshold(Dev &dev) noexcept;
+/* Forgets what the card holds about a station's admitted traffic (MT_WTBL_UPDATE_ADM_COUNT_CLEAR). */
+Err wtbl_clear(const Io &io, uint32_t wlan) noexcept;
 
 /* The CLC tables of the RAM code file for the world domain "00"; `sent` counts the rules given to the card. */
 Err load_clc(Dev &dev, const uint8_t *ram, size_t size, uint32_t &sent) noexcept;

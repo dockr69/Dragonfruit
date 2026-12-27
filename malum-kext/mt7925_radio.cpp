@@ -48,14 +48,8 @@ Err rmw(const Io &io, uint32_t addr, uint32_t clear, uint32_t set) noexcept {
 Err mac_setup(const Io &io) noexcept {
     Err e = rmw(io, kMdpDcr1, 0x1fffu << 3, kMaxRxLen << 3);
     if (e == Err::kOk) e = rmw(io, kMdpDcr0, 0, kDamsduEn);
-    for (uint32_t i = 0; e == Err::kOk && i < kWtblEntries; ++i) {
-        e = rmw(io, kWtblUpdate, 0xfffu, i | kAdmCountClear);
-        uint32_t v = kWtblBusy;
-        for (uint32_t tries = 0; e == Err::kOk && (v & kWtblBusy) && tries < 500; ++tries) {
-            e = read32(io, kWtblUpdate, v);
-            if (v & kWtblBusy) io.sleep_us(io.ctx, 10);
-        }
-    }
+    for (uint32_t i = 0; e == Err::kOk && i < kWtblEntries; ++i)
+        e = wtbl_clear(io, i);
     for (uint32_t band = 0; e == Err::kOk && band < 2; ++band) { /* mt792x_mac_init_band */
         const uint32_t s = band * kBandStep;
         e = rmw(io, kTmac + s + 0x0f4u, 0x3fu, 0x3fu | 1u << 17 | 1u << 18);
@@ -314,6 +308,25 @@ Err rx_filter(Dev &dev) noexcept {
     put16(req + 6, sizeof(req) - 4);
     put32(req + 12, 1u << 31); /* enable; no broken, control or foreign frames */
     return uni(dev, kUniBandConfig, req, sizeof(req));
+}
+
+Err rts_threshold(Dev &dev) noexcept {
+    uint8_t req[16] = {}; /* band 0 */
+    put16(req + 4, 0x08); /* UNI_BAND_CONFIG_RTS_THRESHOLD */
+    put16(req + 6, sizeof(req) - 4);
+    put32(req + 8, 0x92b); /* bytes */
+    put32(req + 12, 2);    /* packets */
+    return uni(dev, kUniBandConfig, req, sizeof(req));
+}
+
+Err wtbl_clear(const Io &io, uint32_t wlan) noexcept {
+    Err e = rmw(io, kWtblUpdate, 0xfffu, wlan | kAdmCountClear);
+    uint32_t v = kWtblBusy;
+    for (uint32_t tries = 0; e == Err::kOk && (v & kWtblBusy) && tries < 500; ++tries) {
+        e = read32(io, kWtblUpdate, v);
+        if (v & kWtblBusy) io.sleep_us(io.ctx, 10);
+    }
+    return e;
 }
 
 Err load_clc(Dev &dev, const uint8_t *ram, size_t size, uint32_t &sent) noexcept {

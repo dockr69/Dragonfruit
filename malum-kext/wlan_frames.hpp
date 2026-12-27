@@ -66,10 +66,18 @@ uint32_t build_addba_response(uint8_t *out, const uint8_t own[6], const uint8_t 
 uint32_t build_deauth(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6], uint16_t reason) noexcept;
 
 enum class Mgmt : uint8_t { kNone, kAuth, kAssoc, kDeauth, kDisassoc, kAddba, kDelba };
+/* One access category's channel access parameters: AIFS in slots, the contention windows as exponents, the
+ * transmit opportunity in 32 us. */
+struct Edca {
+    uint8_t aifs, cw_min, cw_max;
+    uint16_t txop;
+};
 struct MgmtInfo {
     Mgmt kind;
     uint16_t status, aid, reason, algorithm, sequence;
-    bool ht;             /* an association answer with HT capabilities */
+    bool ht;       /* an association answer with HT capabilities */
+    bool has_edca; /* and with WMM parameters, by queue: voice, video, best effort, background */
+    Edca edca[4];
     uint8_t dialog, tid; /* block ack */
     uint16_t ssn, size;
 };

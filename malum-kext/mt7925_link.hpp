@@ -66,7 +66,8 @@ struct Link {
     RxDiag *diag; /* counts for the caller's report; null: none */
     /* 802.11n: offered only if the caller gives a reorder buffer */
     Reorder *reorder;
-    bool ht; /* negotiated with this access point */
+    bool ht;                /* negotiated with this access point */
+    bool edca_sent, ps_off; /* what the card took after the association */
     struct {
         bool pending;
         uint8_t dialog, tid;

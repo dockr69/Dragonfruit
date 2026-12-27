@@ -106,6 +106,15 @@ class Drivers(unittest.TestCase):
     def test_ht_station_sends_qos_data(self):
         self.run_scenario(self.link, "qos_data")
 
+    def test_commands_around_the_association(self):
+        self.run_scenario(self.link, "assoc_commands")
+
+    def test_transmit_status_and_times(self):
+        self.run_scenario(self.link, "tx_status")
+
+    def test_rates_and_events_are_counted(self):
+        self.run_scenario(self.link, "measure")
+
     def test_amsdu_is_dropped(self):
         self.run_scenario(self.link, "amsdu")
 

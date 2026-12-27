@@ -180,6 +180,9 @@ struct AccessPoint {
                 if (ht) {
                     Bytes e = element(45, Bytes(26, 0));
                     answer.insert(answer.end(), e.begin(), e.end());
+                    e = element(221, {0x00, 0x50, 0xf2, 2, 1,    1,    0,    0, 0x03, 0xa4, 0,    0,
+                                      0x27, 0xa4, 0,    0, 0x42, 0x43, 0x5e, 0, 0x62, 0x32, 0x2f, 0});
+                    answer.insert(answer.end(), e.begin(), e.end());
                 }
                 management(0x10, answer);
                 message1();

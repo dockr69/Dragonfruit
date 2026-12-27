@@ -23,6 +23,9 @@ struct RxFrame {
     uint8_t tid;
     uint16_t fc; /* the 802.11 frame control of a translated frame; 0 if the card did not report it */
     bool retry;  /* a QoS data frame marked as sent again */
+    /* how it was sent (P-RXV): mode 0 CCK, 1 OFDM, 2/3 HT, 4 VHT, 8.. HE; bw 0: 20, 1: 40, 2: 80 MHz */
+    bool has_rate, short_gi;
+    uint8_t rate_mode, rate_idx, nss, bw;
 };
 
 /* False for anything that is not a received frame, or that does not fit its own length. */

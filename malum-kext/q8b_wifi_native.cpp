@@ -137,6 +137,7 @@ void worker(void *context) noexcept {
         if (kpi_PE_parse_boot_argn("malum_q8b_wifi_ht", &ht, sizeof(ht)) && ht == 1) {
             n.link.reorder = kheap::array<mt7925::Reorder>(1);                 /* no memory: legacy */
             if (n.link.reorder) n.link.diag = kheap::array<mt7925::RxDiag>(1); /* no memory: no counts */
+            if (n.link.diag) n.link.tx.status_every = 64; /* what rate the card sends with */
         }
         fill_channels(station->channels, n.cap.has_5ghz);
         /* The station is still owned exclusively here: set the radio "on" before registering, so the menu

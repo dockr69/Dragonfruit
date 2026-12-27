@@ -53,6 +53,7 @@ void case_ht() {
     StationEndpoint *station = join_on_the_air(true, true);
     CHECK(station->cached_rate_mbps == 144);
     CHECK(logged("link: band=5 GHz channel=36 ap_ht=1 ap_wmm=1 ht=1") == 1);
+    CHECK(logged("edca=1 ps_off=1") == 1);
     on_worker([] {
         const Bytes &assoc = g_ap.assocs.back();
         const uint8_t *ht = element_of(assoc, 45), *wmm = element_of(assoc, 221, {0x00, 0x50, 0xf2, 2});
@@ -68,8 +69,10 @@ void case_ht() {
         CHECK(tlv_of(*joined, 9)[0] == 0xef && tlv_of(*joined, 9)[1] == 0x11); /* its capabilities */
         CHECK(tlv_of(*joined, 0x15)[2] == (8 | 16) && tlv_of(*joined, 0x15)[3] == 0x17);
         CHECK(tlv_of(*joined, 1)[2] == 0xff && tlv_of(*joined, 1)[3] == 0xff);
-        const Bytes &bss = card::g_bsses.back();
-        CHECK(tlv_of(bss, 15, 4)[0] == 1); /* QoS */
+        const Bytes *bss = nullptr; /* the last full record; the power saving command follows it */
+        for (const Bytes &r : card::g_bsses)
+            if (tlv_of(r, 15, 4)) bss = &r;
+        CHECK(bss && tlv_of(*bss, 15, 4)[0] == 1); /* QoS */
         g_ap.addba(0, 100);
     });
     CHECK(wait_for([] {
@@ -117,6 +120,8 @@ void case_ht() {
     CHECK(logged("ht types: event ring") && logged("ht mgmt: assoc=1 probe="));
     CHECK(logged("ht action: 3/0=2 "));
     CHECK(logged("ht bad: fcs=0 icv=0 mic=0 cipher=0 key=0"));
+    CHECK(logged("ht rx rate: cck=") && logged("ht tx rate: status=") && logged("ht rx mcs:"));
+    CHECK(logged("ht tx queue: done_ms") && logged("ht events:"));
     g_clock_skip_us += 10000000;
     usleep(50000);
     CHECK(logged("ht rx:") == 1); /* no traffic, no lines */

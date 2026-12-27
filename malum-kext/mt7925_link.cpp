@@ -284,9 +284,13 @@ LinkFail associate(Link &l) noexcept {
     l.status = got.status;
     if (got.status || !got.aid || got.aid > 2007) return LinkFail::kAssocRefused;
     l.ht = offer && got.ht;
-    if (sta_update(dev, l.bss, true, got.aid, l.ht) != Err::kOk ||
-        bss_update(dev, l.bss, l.own, true, l.ht) != Err::kOk)
+    /* in Linux's order (mt7925_mac_link_sta_assoc): the BSS, the station's admission counts, the station */
+    if (bss_update(dev, l.bss, l.own, true, l.ht) != Err::kOk || wtbl_clear(dev.io, kWlanPeer) != Err::kOk ||
+        sta_update(dev, l.bss, true, got.aid, l.ht) != Err::kOk)
         return LinkFail::kCard;
+    /* the link works without these two: a refusal is reported, not fatal */
+    l.edca_sent = l.ht && got.has_edca && set_edca(dev, got.edca) == Err::kOk;
+    l.ps_off = set_power_save_off(dev) == Err::kOk;
     return LinkFail::kNone;
 }
 

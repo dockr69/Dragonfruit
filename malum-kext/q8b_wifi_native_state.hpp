@@ -31,6 +31,7 @@ struct Native {
     /* the 802.11n report: the worker's rounds since the last one, and the traffic then */
     uint64_t stats_us, stats_rx, stats_tx;
     uint32_t rounds, longest_gap_ms, scans;
+    uint32_t most_waiting; /* most frames of macOS found queued in the period */
     ::IOSkywalkPacket *rx_group[kRxGroup];
     uint32_t rx_grouped;
     /* the access point a join has found, and its record for macOS */
@@ -62,6 +63,9 @@ void service_link(Native &n) noexcept;  /* connected, refused or lost: macOS is 
 void service_tx(Native &n) noexcept;
 void deliver_received(Native &n) noexcept;
 void service_report(Native &n) noexcept; /* every few seconds: macOS leaves a link nobody reports on */
+/* q8b_wifi_native_report.cpp */
+void restart_stats(Native &n) noexcept;    /* a new period of the 802.11n report */
+void report_reception(Native &n) noexcept; /* with malum_q8b_wifi_ht=1, every 10 s with traffic */
 /* Forgets the keys and leaves the network; macOS is not told. */
 void drop_connection(Native &n) noexcept;
 

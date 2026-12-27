@@ -114,6 +114,8 @@ int main(int argc, char **argv) {
         const Bytes &filter = c.uni[3].second;
         CHECK(filter.size() == 72 && filter[4] == 0x0c && filter[6] == 68 && filter[8] == 0 /* the flags count */);
         CHECK(filter[12] == 0 && filter[15] == 0x80 /* on; nothing for other stations */ && filter[20] == 0);
+        CHECK(rts_threshold(d) == Err::kOk && c.uni.size() == 5 && c.uni[4].first == kUniBandConfig);
+        CHECK(c.uni[4].second == Bytes({0, 0, 0, 0, 8, 0, 12, 0, 0x2b, 0x09, 0, 0, 2, 0, 0, 0}));
         c.refuse = kUniBssInfo;
         CHECK(add_interface(d, mac) == Err::kMcuRefused);
     } else if (s == "clc") {

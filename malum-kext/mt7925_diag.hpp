@@ -9,7 +9,18 @@ namespace malum::mt7925 {
 
 /* Packet types of the receive descriptor */
 enum : uint32_t { kDiagFrame, kDiagTxNotice, kDiagEvent, kDiagOtherType, kDiagTypes };
-inline constexpr uint32_t kDiagActions = 4;
+inline constexpr uint32_t kDiagActions = 4, kDiagEvents = 6;
+/* The number the card returns with the status of a data frame it was asked about. */
+inline constexpr uint8_t kTxsPid = 32;
+inline constexpr uint8_t kEventTxDone = 0x2d; /* MCU_UNI_EVENT_TX_DONE: transmit status inside an event */
+
+enum : uint32_t { kRateCck, kRateOfdm, kRateHt, kRateVht, kRateHe, kRateOtherMode, kRateModes };
+struct RateCount {
+    uint32_t mode[kRateModes];
+    uint32_t mcs[16];               /* of HT (modulo 8 per stream as numbered), VHT and HE frames */
+    uint32_t ofdm[8];               /* 6, 9, 12, 18, 24, 36, 48, 54 Mbit/s */
+    uint32_t nss2, bw40, bw80, sgi; /* two streams or more; wider than 20 MHz; short guard interval */
+};
 
 struct RxDiag {
     uint32_t types[2][kDiagTypes]; /* [0]: the event ring, [1]: the data ring */
@@ -28,6 +39,14 @@ struct RxDiag {
     uint32_t unparsed, length, station, convert;
     uint32_t duplicates;  /* of the replayed ones: marked as sent again, with the number just taken */
     uint16_t last_sn[16]; /* per TID, the last one taken, plus 1 */
+    struct {
+        uint8_t eid;
+        uint32_t count;
+    } event[kDiagEvents]; /* firmware events nobody waited for, the first kinds seen */
+    uint32_t event_more;
+    RateCount rx_rate, tx_rate; /* of unicast data to us; of the data frames we asked a status for */
+    uint32_t tx_status, tx_failed, tx_tries, tx_dbm; /* tx_dbm: of the last one, as the card gives it */
+    uint32_t tx_unmatched, raw[8]; /* status packets not understood, and the first one's first words */
 };
 
 /* One buffer from a receive ring; `bssid` is the access point's. */

@@ -251,6 +251,31 @@ uint32_t build_deauth(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6]
     return at + 2;
 }
 
+namespace {
+
+/* The WMM parameter element (vendor 00:50:f2, type 2, subtype 1) among the elements of an association answer. */
+bool wmm_parameters(const uint8_t *ies, uint32_t size, Edca (&out)[4]) noexcept {
+    static constexpr uint8_t kHead[] = {0x00, 0x50, 0xf2, 2, 1, 1};
+    static constexpr uint8_t kQueue[] = {2, 3, 1, 0}; /* of the access category index: BE, BK, VI, VO */
+    for (uint32_t at = 0; size - at >= 2;) {
+        const uint32_t n = ies[at + 1];
+        if (n > size - at - 2) break;
+        const uint8_t *e = ies + at + 2;
+        at += 2 + n;
+        if (ies[at - n - 2] != 221 || n < 24 || !same(e, kHead)) continue;
+        for (uint32_t i = 0; i < 4; ++i) {
+            const uint8_t *r = e + 8 + 4 * i;
+            out[kQueue[(r[0] >> 5) & 3u]] = {
+                static_cast<uint8_t>(r[0] & 0x0fu), static_cast<uint8_t>(r[1] & 0x0fu),
+                static_cast<uint8_t>(r[1] >> 4), static_cast<uint16_t>(le16(r + 2))};
+        }
+        return true;
+    }
+    return false;
+}
+
+} // namespace
+
 MgmtInfo parse_mgmt(const uint8_t *frame, uint32_t len, const uint8_t own[6], const uint8_t bssid[6]) noexcept {
     MgmtInfo m{};
     if (len < kMacHeader + 2 || (frame[1] & 0x40)) return m; /* protected frames are the card's business */
@@ -285,6 +310,7 @@ MgmtInfo parse_mgmt(const uint8_t *frame, uint32_t len, const uint8_t own[6], co
         m.aid = static_cast<uint16_t>(le16(body + 4) & 0x3fffu);
         uint32_t bytes = 0;
         m.ht = find_element(body + 6, n - 6, kIeHtCapability, bytes) && bytes >= 26;
+        m.has_edca = wmm_parameters(body + 6, n - 6, m.edca);
     } else if (frame[0] == 0xc0 || frame[0] == 0xa0) {
         m.kind = frame[0] == 0xc0 ? Mgmt::kDeauth : Mgmt::kDisassoc;
         m.reason = static_cast<uint16_t>(le16(body));
