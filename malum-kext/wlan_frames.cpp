@@ -256,7 +256,6 @@ namespace {
 /* The WMM parameter element (vendor 00:50:f2, type 2, subtype 1) among the elements of an association answer. */
 bool wmm_parameters(const uint8_t *ies, uint32_t size, Edca (&out)[4]) noexcept {
     static constexpr uint8_t kHead[] = {0x00, 0x50, 0xf2, 2, 1, 1};
-    static constexpr uint8_t kQueue[] = {2, 3, 1, 0}; /* of the access category index: BE, BK, VI, VO */
     for (uint32_t at = 0; size - at >= 2;) {
         const uint32_t n = ies[at + 1];
         if (n > size - at - 2) break;
@@ -265,9 +264,9 @@ bool wmm_parameters(const uint8_t *ies, uint32_t size, Edca (&out)[4]) noexcept 
         if (ies[at - n - 2] != 221 || n < 24 || !same(e, kHead)) continue;
         for (uint32_t i = 0; i < 4; ++i) {
             const uint8_t *r = e + 8 + 4 * i;
-            out[kQueue[(r[0] >> 5) & 3u]] = {
-                static_cast<uint8_t>(r[0] & 0x0fu), static_cast<uint8_t>(r[1] & 0x0fu),
-                static_cast<uint8_t>(r[1] >> 4), static_cast<uint16_t>(le16(r + 2))};
+            /* by access category index, the order the card takes them in (mt7925_conf_tx) */
+            out[(r[0] >> 5) & 3u] = {static_cast<uint8_t>(r[0] & 0x0fu), static_cast<uint8_t>(r[1] & 0x0fu),
+                                     static_cast<uint8_t>(r[1] >> 4), static_cast<uint16_t>(le16(r + 2))};
         }
         return true;
     }

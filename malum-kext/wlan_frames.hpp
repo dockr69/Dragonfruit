@@ -76,7 +76,7 @@ struct MgmtInfo {
     Mgmt kind;
     uint16_t status, aid, reason, algorithm, sequence;
     bool ht;       /* an association answer with HT capabilities */
-    bool has_edca; /* and with WMM parameters, by queue: voice, video, best effort, background */
+    bool has_edca; /* and with WMM parameters, by access category: best effort, background, video, voice */
     Edca edca[4];
     uint8_t dialog, tid; /* block ack */
     uint16_t ssn, size;

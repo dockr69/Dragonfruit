@@ -354,7 +354,8 @@ int main(int argc, char **argv) {
         CHECK(phy > 0 && rec[phy] == 0x15 && !rec[phy + 1]); /* 6, 12 and 24 Mbit/s of the band's table */
         CHECK(tag_at(rec, 8, 9) < tag_at(rec, 8, 1));        /* HT before the rate control */
         Bytes want = {0, 0, 0, 0};
-        const uint8_t ac[4][5] = {{2, 3, 0x2f, 0, 2}, {3, 4, 0x5e, 0, 2}, {4, 10, 0, 0, 3}, {4, 10, 0, 0, 7}};
+        /* by access category index, as mt7925_conf_tx files them: BE, BK, VI, VO */
+        const uint8_t ac[4][5] = {{4, 10, 0, 0, 3}, {4, 10, 0, 0, 7}, {3, 4, 0x5e, 0, 2}, {2, 3, 0x2f, 0, 2}};
         for (uint8_t q = 0; q < 4; ++q)
             want.insert(want.end(),
                         {0, 0, 12, 0, q, 0x0f, ac[q][0], ac[q][1], ac[q][2], ac[q][3], ac[q][4], 0});
