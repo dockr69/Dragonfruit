@@ -326,11 +326,16 @@ void case_scan_connected() {
     StationEndpoint *station = on_the_air();
     connected(*station);
     const int before = g_event_count.load();
+    const auto scans = static_cast<int>(card::g_scans);
     queue_scan(*station);
-    CHECK(scan_end(before) == 0);
+    /* in parts, and what comes in between them goes up before the scan ends */
+    CHECK(wait_for([&] { return card::g_scans > scans; }));
+    on_worker([] { g_ap.ethernet(0x0800, Bytes(30, 2)); });
+    CHECK(wait_for([] { return delivered() == 1; }) && !count_events(kWclScanDone, before));
+    CHECK(scan_end(before) == 0 && card::g_scans - scans > 2);
     CHECK(count_events(kWclBeacon, before) == 1);
     on_worker([] { g_ap.ethernet(0x0800, Bytes(30, 1)); });
-    CHECK(wait_for([] { return delivered() == 1; }));
+    CHECK(wait_for([] { return delivered() == 2; }));
     CHECK(count_events(kMessageDeauthDisassoc) == 0);
 }
 

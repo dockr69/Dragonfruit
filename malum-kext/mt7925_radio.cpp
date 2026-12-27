@@ -225,8 +225,14 @@ Err uni(Dev &dev, uint16_t cid, const uint8_t *payload, uint32_t n, uint8_t *eve
     Err e = ring_send(dev, dev.wm, head, sizeof(head), payload, n);
     if (e != Err::kOk) return e;
     for (uint32_t i = 0; i < 64; ++i) {
-        e = ring_receive(dev, dev.rx_mcu, event, cap, event_len, kEventTimeoutUs);
-        if (e != Err::kOk) return e;
+        /* short waits first: most answers take less than a millisecond. A frame counts as one of them. */
+        for (uint32_t waited = 0, polls = 0;
+             ring_receive(dev, dev.rx_mcu, event, cap, event_len, 0) != Err::kOk; ++polls) {
+            if (waited >= kEventTimeoutUs) return Err::kEventTimeout;
+            const uint32_t us = polls < 100 ? 10u : 1000u;
+            if (!dev.spill || !dev.spill(dev.stray_context)) dev.io.sleep_us(dev.io.ctx, us);
+            waited += us;
+        }
         if (event_len > cap) event_len = cap;
         if (event_len >= kPayload && event[37] == dev.seq) return Err::kOk;
         if (dev.stray) dev.stray(dev.stray_context, event, event_len);

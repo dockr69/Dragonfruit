@@ -44,6 +44,9 @@ struct Native {
 };
 
 bool stop_requested(const Native &n) noexcept;
+/* One look at the card: what it received goes up, what waits goes out, the handshake goes on. */
+void serve_link(Native &n) noexcept;
+void nap(Native &n) noexcept; /* 100 us */
 
 /* q8b_wifi_native_scan.cpp */
 /* The channels macOS is told about: 2.4 and 5 GHz of the card's world domain. */

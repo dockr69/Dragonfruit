@@ -21,6 +21,8 @@ bool stop_requested(const Native &n) noexcept {
 
 namespace {
 
+constexpr uint32_t kNapUs = 100, kTrafficUs = 5000; /* see nap() */
+
 namespace mt = malum::mt7925;
 namespace hw = malum::q8b_wifi_hw;
 using malum::wifi_native::native::start_mac80211_service;
@@ -97,16 +99,7 @@ void step(Native &n) noexcept {
     kpi_IOLockUnlock(n.station.lock);
     complete_dropped_scans(n);
     service_join(n);
-    const uint64_t now = now_usec();
-    const uint32_t elapsed = static_cast<uint32_t>((now - n.polled_us) / 1000u);
-    n.polled_us += uint64_t{elapsed} * 1000u;
-    ++n.rounds;
-    if (elapsed > n.longest_gap_ms) n.longest_gap_ms = elapsed;
-    (void)mt::poll(n.link, elapsed);
-    deliver_received(n);
-    service_eapol(n);
-    service_link(n);
-    service_tx(n);
+    serve_link(n);
     if (n.phase != Phase::kHandshake) {
         kpi_IOLockLock(n.station.lock);
         const bool scanning = n.station.scan_pending;
@@ -118,17 +111,6 @@ void step(Native &n) noexcept {
         }
     }
     service_report(n);
-}
-
-/* With traffic the rings are too small for a millisecond: 32 frames are 0.7 ms at 573 Mbit/s. */
-constexpr uint32_t kNapUs = 100, kTrafficUs = 5000;
-void nap(Native &n) noexcept {
-    uint64_t now = 0, delta = 0;
-    kpi_IOLockLock(n.station.lock);
-    kpi_clock_get_uptime(&now);
-    kpi_nanoseconds_to_absolutetime(uint64_t{kNapUs} * 1000u, &delta);
-    (void)kpi_IOLockSleepDeadline(n.station.lock, &n.traffic_us, now + delta, kThreadUnint);
-    kpi_IOLockUnlock(n.station.lock);
 }
 
 void worker(void *context) noexcept {
@@ -198,6 +180,29 @@ void worker(void *context) noexcept {
 Native *g_native = nullptr;
 
 } // namespace
+
+void serve_link(Native &n) noexcept {
+    const uint64_t now = now_usec();
+    const uint32_t elapsed = static_cast<uint32_t>((now - n.polled_us) / 1000u);
+    n.polled_us += uint64_t{elapsed} * 1000u;
+    ++n.rounds;
+    if (elapsed > n.longest_gap_ms) n.longest_gap_ms = elapsed;
+    (void)mt::poll(n.link, elapsed);
+    deliver_received(n);
+    service_eapol(n);
+    service_link(n);
+    service_tx(n);
+}
+
+/* With traffic the rings are too small for a millisecond: 32 frames are 0.7 ms at 573 Mbit/s. */
+void nap(Native &n) noexcept {
+    uint64_t now = 0, delta = 0;
+    kpi_IOLockLock(n.station.lock);
+    kpi_clock_get_uptime(&now);
+    kpi_nanoseconds_to_absolutetime(uint64_t{kNapUs} * 1000u, &delta);
+    (void)kpi_IOLockSleepDeadline(n.station.lock, &n.traffic_us, now + delta, kThreadUnint);
+    kpi_IOLockUnlock(n.station.lock);
+}
 
 void start_if_requested() noexcept {
     int on = 0;

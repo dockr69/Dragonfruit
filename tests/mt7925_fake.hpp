@@ -42,6 +42,7 @@ struct Fake {
     /* uni commands other than the capability query, and the other TX rings; unset: the test fails */
     std::function<void(const std::vector<uint8_t> &)> on_uni;
     std::function<void(uint32_t, const std::vector<uint8_t> &)> on_tx;
+    std::function<void()> on_freed; /* the host gave a data buffer back */
 
     uint32_t get(uint32_t off) { return reg.count(off) ? reg[off] : 0; }
     uint8_t *at(uint64_t pa, uint32_t n) {
@@ -195,6 +196,7 @@ void wr(void *ctx, uint32_t off, uint32_t v) {
     f.reg[off] = v;
     for (uint32_t q : {kTxqBand0, kTxqMcuWm, kTxqFwdl})
         if (off == kTxRingBase + q * kRingStride + 8) f.walk_tx(q);
+    if (off == kRxRingBase + kRxqData * kRingStride + 8 && f.on_freed) f.on_freed();
 }
 
 void sleep_us(void *ctx, uint32_t us) { static_cast<Fake *>(ctx)->slept += us; }

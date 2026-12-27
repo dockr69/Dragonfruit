@@ -146,6 +146,22 @@ void fill_channels(FirmwareScanChannels &channels, bool has_5ghz) noexcept {
     }
 }
 
+namespace {
+
+/* A connected station scans in parts and serves its network in between: the card hears nothing of it while it is
+ * on another channel, and a scan of all channels takes five seconds. */
+constexpr uint32_t kPartChannels = 2, kIdlePartChannels = 8, kHomeUs = 250000, kBusyPackets = 20;
+void back_home(Native &n) noexcept {
+    n.polled_us = now_usec(); /* the time away is no silence of the access point */
+    const uint64_t until = n.polled_us + kHomeUs;
+    while (now_usec() < until && !stop_requested(n) && n.link.state != mt::LinkState::kDown) {
+        serve_link(n);
+        nap(n);
+    }
+}
+
+} // namespace
+
 void service_scan(Native &n) noexcept {
     auto &station = n.station;
     kpi_IOLockLock(station.lock);
@@ -176,10 +192,22 @@ void service_scan(Native &n) noexcept {
         delivery.band = band;
         delivery.channels = channels;
         delivery.channel_count = count;
-        const mt::ScanHooks hooks{&delivery, on_beacon, pass_to_link, scan_stop, channels, count};
+        mt::ScanHooks hooks{&delivery, on_beacon, pass_to_link, scan_stop, channels, count};
         n.table.count = n.table.dropped = 0;
         mt::ScanStats stats{};
-        const mt::Err e = mt::scan(n.dev, band, n.table, stats, nullptr, &hooks);
+        mt::Err e = mt::Err::kOk;
+        for (uint32_t at = 0, part = 0; at < count && e == mt::Err::kOk && !scan_stop(&delivery);
+             at += part) {
+            const uint64_t moved = station.rx_packets + station.tx_packets;
+            if (at && delivery.connected) back_home(n);
+            /* nothing moved while at home: no need to go back so often */
+            const bool busy = station.rx_packets + station.tx_packets - moved >= kBusyPackets;
+            part = !delivery.connected ? count : busy || !at ? kPartChannels : kIdlePartChannels;
+            if (part > count - at) part = count - at;
+            hooks.channels = channels + at;
+            hooks.channel_count = part;
+            e = mt::scan(n.dev, band, n.table, stats, nullptr, &hooks);
+        }
         if (e != mt::Err::kOk) status = kIOReturnError;
         klog("[Q8B-WIFI-NATIVE] scan of %u channels in band %u: %s, %u beacons, %u reported so far\n", count,
              band, mt::err_name(e), stats.beacons, delivery.reported);

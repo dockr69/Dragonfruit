@@ -78,6 +78,9 @@ struct Dev {
     /* what arrives while a command waits for its answer; it may not send commands itself. Null: dropped */
     void (*stray)(void *context, const uint8_t *buf, uint32_t len);
     void *stray_context;
+    /* While a command waits: takes one data frame off its ring, false if it took none. A full data ring also holds
+     * up the event ring, and with it the answer. Null: the frames wait. */
+    bool (*spill)(void *context);
     uint32_t tx_frames, tx_bufs; /* data frames the card can hold at once, and where; set by dma_start */
 };
 
@@ -100,5 +103,8 @@ Err ring_send(Dev &dev, Ring &ring, const void *head, uint32_t head_len, const v
 
 /* The next received buffer of the MCU ring into `out` (at most `cap` bytes), `len` its length. */
 Err ring_receive(Dev &dev, Ring &ring, uint8_t *out, uint32_t cap, uint32_t &len, uint32_t timeout_us) noexcept;
+/* The same in two steps, without waiting: false if nothing is there, and the buffer goes back to the card. */
+bool ring_peek(const Dev &dev, const Ring &ring, uint8_t *out, uint32_t cap, uint32_t &len) noexcept;
+void ring_release(Dev &dev, Ring &ring) noexcept;
 
 } // namespace malum::mt7925

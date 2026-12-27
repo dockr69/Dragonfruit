@@ -38,6 +38,7 @@ struct World {
     bool silent = false, no_grant = false, no_tx_done = false;
     uint32_t token = 0;       /* of the last frame sent */
     std::vector<Bytes> ahead; /* what the card puts before the answer to the next command */
+    std::vector<Bytes> line;  /* see command() */
     Bytes air, assoc_extra;   /* elements the association answer ends with */
 
     World() {
@@ -52,7 +53,17 @@ struct World {
         for (const Bytes &b : ahead)
             CHECK(f.receive(kRxqMcu, b));
         ahead.clear();
-        f.event(m[39], {static_cast<uint8_t>(cid), 0, 0, 0, 0, 0, 0, 0});
+        const Bytes answer = {static_cast<uint8_t>(cid), 0, 0, 0, 0, 0, 0, 0};
+        if (!line.empty()) { /* frames for a full data ring stand in the way of the answer */
+            f.on_freed = [this, seq = m[39], answer] {
+                if (line.empty()) return;
+                CHECK(f.receive(kRxqData, line.front()));
+                line.erase(line.begin());
+                if (line.empty()) f.event(seq, answer);
+            };
+            return;
+        }
+        f.event(m[39], answer);
         if (cid == kUniScan) {
             bool five = false;
             for (size_t at = 4; at + 4 <= p.size(); at += p[at + 2] | p[at + 3] << 8)
@@ -444,6 +455,51 @@ int main(int argc, char **argv) {
         rlm = tlv(kUniBssInfo, 4, 2);
         CHECK(rlm[1] == 36 && rlm[3] == 0 && !rlm[6] && !rlm[7] && tlv(kUniStaRec, 8, 10).empty());
         CHECK(tlv(kUniStaRec, 8, 0x15)[2] == (8 | 16));
+    } else if (s == "clogged") {
+        /* the data ring is full and the answer to a command stands behind more frames */
+        join_net(l);
+        up(l, false);
+        uint64_t pn = 0;
+        const auto fill = [&] {
+            while (w.f.get(kRxRingBase + kRxqData * kRingStride + 12) !=
+                   w.f.get(kRxRingBase + kRxqData * kRingStride + 8))
+                w.from_ap(eth(0x0800), true, ++pn);
+            for (int i = 0; i < 5; ++i) {
+                Bytes v = rx_buffer(eth(0x0800), 36, -50, 0x5, 2, kWlanPeer, 4, true, ++pn);
+                w.line.push_back(v);
+            }
+        };
+        fill();
+        CHECK(set_power_save_off(d) == Err::kOk && l.spilled >= 5);
+        poll(l, 1);
+        CHECK(w.data.size() == pn && l.replayed == 0);
+        /* a new key: what arrives meanwhile may belong to either, and is dropped */
+        fill();
+        const size_t up_to = w.data.size();
+        const uint8_t next[16] = {9, 9, 9};
+        CHECK(install_key(l, true, 0, next, nullptr) == Err::kOk);
+        poll(l, 1);
+        CHECK(w.data.size() == up_to && l.replayed == 0);
+        w.from_ap(eth(0x0800), true, 1);
+        poll(l, 1);
+        CHECK(w.data.size() == up_to + 1);
+        /* a handshake frame is left to poll() */
+        w.f.on_freed = nullptr;
+        w.from_ap(eth(0x888e), true, 2);
+        const uint32_t held = l.spilled;
+        CHECK(set_power_save_off(d) == Err::kOk && l.spilled == held && w.eapol.empty());
+        poll(l, 1);
+        CHECK(w.eapol.size() == 1);
+        /* a management frame is left to poll(): it may need commands itself */
+        const uint32_t before = l.spilled;
+        w.line.clear();
+        w.f.on_freed = nullptr;
+        CHECK(w.f.receive(kRxqData, rx_buffer(mgmt(0xc0, {7, 0}), 36, -50)));
+        w.f.mute = true;
+        CHECK(set_power_save_off(d) != Err::kOk && l.spilled == before && l.state == LinkState::kUp);
+        w.f.mute = false;
+        poll(l, 1);
+        CHECK(l.state == LinkState::kDown && l.reason == 7);
     } else if (s == "protected") {
         /* a link with protected management frames; the exchange is a script here */
         struct Script {

@@ -396,6 +396,26 @@ void stray(void *context, const uint8_t *buf, uint32_t len) noexcept {
     if (!tx_done(l.tx, buf, len)) (void)firmware_event(l, buf, len, nullptr);
 }
 
+/* Dev::spill. Only data of a link that is up: a management frame may end it, which takes a command of its own, and a
+ * handshake frame may change the keys the command is about. While a key is renewed data is dropped: which of the two
+ * decrypted it, and so which packet numbers it belongs to, is not known. */
+bool spill(void *context) noexcept {
+    Link &l = *static_cast<Link *>(context);
+    uint8_t *const buf = l.dev->work->frame;
+    uint32_t len = 0;
+    if (l.state != LinkState::kUp || !ring_peek(*l.dev, l.dev->rx_data, buf, kRxBufBytes, len)) return false;
+    if (len > kRxBufBytes) len = kRxBufBytes;
+    RxFrame rx;
+    if (!parse_rx(buf, len, rx) || !rx.header_translated || rx.len < wlan::kEthHeader ||
+        (uint32_t(rx.data[12]) << 8 | rx.data[13]) == wlan::kEtherEapol)
+        return false;
+    ring_release(*l.dev, l.dev->rx_data);
+    ++l.spilled;
+    if (l.keying) return true;
+    take(l, buf, len, nullptr);
+    return true;
+}
+
 bool drain(Link &l, wlan::MgmtInfo *mgmt, bool *roc_granted) noexcept {
     bool any = false;
     uint8_t *const buf = l.dev->work->frame;
@@ -590,6 +610,7 @@ void join_bss(Link &l, const wlan::Bss &bss) noexcept {
     l.state = LinkState::kJoining;
     l.dev->stray = stray;
     l.dev->stray_context = &l;
+    l.dev->spill = spill;
     l.quiet_ms = 0;
     for (uint64_t &pn : l.pairwise_pn)
         pn = 0;
@@ -673,7 +694,9 @@ Err install_key(Link &l, bool pairwise, uint8_t index, const uint8_t key[16], co
     bool &in = pairwise ? l.pairwise_in : l.group_in[index];
     if (in && same(have, key, 16)) return Err::kOk;
     const bool renewed = pairwise && in;
+    l.keying = true;
     const Err e = set_key(*l.dev, l.bss.bssid, pairwise, index, key, rsc);
+    l.keying = false;
     if (e != Err::kOk) return e;
     if (renewed) { /* before the numbers start over: nothing the old key decrypted may meet them */
         discard_unicast(l);

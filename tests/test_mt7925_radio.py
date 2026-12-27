@@ -52,6 +52,9 @@ class Drivers(unittest.TestCase):
     def test_scan_table(self):
         self.run_scenario(self.parsers, "table")
 
+    def test_full_data_ring_holds_no_answer_up(self) -> None:
+        self.run_scenario(self.link, "clogged")
+
     def test_wide_channel_commands(self) -> None:
         self.run_scenario(self.link, "wide")
 

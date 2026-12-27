@@ -210,20 +210,29 @@ Err ring_send(Dev &dev, Ring &ring, const void *head, uint32_t head_len, const v
     return Err::kTxTimeout;
 }
 
-Err ring_receive(Dev &dev, Ring &ring, uint8_t *out, uint32_t cap, uint32_t &len, uint32_t timeout_us) noexcept {
+bool ring_peek(const Dev &dev, const Ring &ring, uint8_t *out, uint32_t cap, uint32_t &len) noexcept {
+    const uint32_t ctrl = desc_of(dev, ring, ring.index)[1];
+    if (!(ctrl & kCtrlDmaDone)) return false;
+    len = ctrl_get_len0(ctrl);
+    if (len > ring.buf_bytes) len = ring.buf_bytes;
+    pool_read(dev.pool, ring.bufs + ring.index * ring.buf_bytes, out, len < cap ? len : cap);
+    return true;
+}
+
+void ring_release(Dev &dev, Ring &ring) noexcept {
     const uint32_t slot = ring.index;
-    volatile uint32_t *d = desc_of(dev, ring, slot);
-    for (uint32_t waited = 0, poll = 0;; ++poll) {
-        if (d[1] & kCtrlDmaDone) break;
+    desc_of(dev, ring, slot)[1] = ctrl_len0(ring.buf_bytes);
+    ring.index = (slot + 1) % ring.entries;
+    wr(dev.io, ring.regs + 8, slot);
+}
+
+Err ring_receive(Dev &dev, Ring &ring, uint8_t *out, uint32_t cap, uint32_t &len,
+                 uint32_t timeout_us) noexcept {
+    for (uint32_t waited = 0, poll = 0; !ring_peek(dev, ring, out, cap, len); ++poll) {
         if (waited >= timeout_us) return Err::kEventTimeout;
         waited += wait_step(dev.io, poll);
     }
-    len = ctrl_get_len0(d[1]);
-    if (len > ring.buf_bytes) len = ring.buf_bytes;
-    pool_read(dev.pool, ring.bufs + slot * ring.buf_bytes, out, len < cap ? len : cap);
-    d[1] = ctrl_len0(ring.buf_bytes);
-    ring.index = (slot + 1) % ring.entries;
-    wr(dev.io, ring.regs + 8, slot);
+    ring_release(dev, ring);
     return Err::kOk;
 }
 
