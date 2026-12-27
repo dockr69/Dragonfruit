@@ -51,7 +51,7 @@ class TestQ8BWifiNativeWorker(unittest.TestCase):
     def test_cases(self):
         for case in ("order", "off", "scan", "join", "keys", "tx", "address", "bootarg1", "bootarg0", "absent",
                      "notboard", "errlock", "errthread", "errreg", "channels", "scan_results", "scan_filter",
-                     "scan_broken", "elements", "scan_abort", "scan_off", "scan_dropped", "quiesce", "nocard", "connect", "wrong_password", "handshake_timeout", "no_answer", "unsupported", "leave", "deauthenticated", "power_off_connected", "scan_connected", "private_address", "abort_join"):
+                     "scan_broken", "elements", "scan_abort", "scan_off", "scan_dropped", "quiesce", "nocard", "announce", "connect", "wrong_password", "handshake_timeout", "no_answer", "unsupported", "leave", "deauthenticated", "power_off_connected", "scan_connected", "private_address", "abort_join"):
             with self.subTest(case):
                 r = subprocess.run([self.exe, case], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -92,6 +92,11 @@ class TestQ8BWifiNativeBuild(unittest.TestCase):
             body = source.split(f"IOReturn {name}(")[1].split("\n}\n")[0]
             self.assertIn("#ifdef MALUM_Q8B", body, name)
             self.assertIn("++station.scans_dropped", body, name)
+
+    def test_registry_asks_for_the_availability_event_again(self):
+        source = (KEXT / "wifi_native_registry.cpp").read_text()
+        body = source.split("IOReturn power_requested(")[1].split("\n}\n")[0]
+        self.assertIn("station.announce_pending = true;", body)
 
     def test_shutdown_stops_the_card(self):
         self.assertIn("q8b_wifi_native::quiesce()", (KEXT / "shutdown_q8b.cpp").read_text())

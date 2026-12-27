@@ -32,7 +32,7 @@ in macOS.
 | **NVMe** | Works | As the system disk |
 | **Ethernet** | Works | |
 | **Bluetooth** | Partly | Keyboard and mouse. The mouse can drop out when Wi-Fi starts at the same time |
-| **Wi-Fi** | Partly | macOS finds and joins WPA2 networks (`malum_q8b_wifi=2`), at 27 Mbit/s; WPA3 is missing, and after switching Wi-Fi off and on you have to pick the network again |
+| **Wi-Fi** | Partly | macOS finds and joins WPA2 networks (`malum_q8b_wifi=2`), at 27 Mbit/s; WPA3 is missing |
 | **USB network to a Mac** | Partly | USB 3 at 4.8 Gbit/s to the board and 2.0 back (`malum_usb3=2 malum_usb_queue=4`); in some starts only USB 2 at 0.3 |
 | **OpenGL 4.6, Vulkan 1.3** | Partly | On the GPU, for programs started with our libraries |
 

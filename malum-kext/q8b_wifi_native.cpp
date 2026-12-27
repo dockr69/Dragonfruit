@@ -74,7 +74,20 @@ void close_card(Native &n) noexcept {
     if (hw::mastering()) hw::master_off(n.dev.io);
 }
 
+/* airportd starts an interface it saw appear as "driver unavailable" and then joins nothing by itself until the
+ * availability event says otherwise. The one at registration is posted before anything listens, so it is posted
+ * again when macOS switches the radio on and at its first scan. airportd ignores a repetition. */
+void announce_availability(Native &n) noexcept {
+    kpi_IOLockLock(n.station.lock);
+    bool announce = n.station.announce_pending && n.station.radio_up;
+    n.station.announce_pending = false;
+    if (n.station.scan_pending && !n.scanner_announced) announce = n.scanner_announced = true;
+    kpi_IOLockUnlock(n.station.lock);
+    if (announce) (void)malum::wifi_native::native::publish_mac80211_availability(true);
+}
+
 void step(Native &n) noexcept {
+    announce_availability(n);
     take_keys(n);
     take_leave(n);
     take_address(n);

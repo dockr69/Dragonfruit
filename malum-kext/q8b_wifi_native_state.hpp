@@ -20,6 +20,7 @@ struct Native {
     uint64_t polled_us;
     bool stop, stopped; /* atomic: quiesce() asks, the worker answers */
     Phase phase;
+    bool scanner_announced; /* the first scan was answered with the availability event */
     bool address_unset; /* the card did not take macOS's address: nothing can be joined */
     wifi_native::native::Wpa2Supplicant wpa2;
     wifi_native::native::PendingEapolReply eapol;

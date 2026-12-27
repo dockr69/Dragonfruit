@@ -248,6 +248,13 @@ extern "C" const void *kpi_OSData_getBytesNoCopy(const malum::OSObject *) {
 
 namespace malum::wifi_native::native {
 
+std::atomic<int> g_announced{0}; /* DRIVER_AVAILABLE events after the registration */
+
+bool publish_mac80211_availability(bool available) noexcept {
+    if (available) ++g_announced;
+    return true;
+}
+
 using host::ScanEventRecord;
 
 bool start_mac80211_service(StationEndpoint &station) noexcept {
@@ -679,6 +686,34 @@ void case_join() {
 
 #include "q8b_wifi_native_join_cases.hpp"
 
+/* airportd takes a driver it saw appear for unavailable until the event says otherwise, and it listens long after
+ * the registration: macOS's power-on and its first scan are answered with the event again. */
+void case_announce() {
+    using malum::wifi_native::native::g_announced;
+    StationEndpoint *station = started();
+    usleep(50000);
+    CHECK(g_announced.load() == 0);
+    const auto power = [&](bool on) {
+        kpi_IOLockLock(station->lock);
+        station->radio_up = on;
+        station->power_target = on;
+        station->power_pending = true;
+        station->announce_pending = station->announce_pending || on;
+        kpi_IOLockUnlock(station->lock);
+        CHECK(locked_wait(*station, [&] { return !station->power_pending && !station->announce_pending; }));
+        usleep(50000);
+    };
+    power(false);
+    CHECK(g_announced.load() == 0);
+    power(true);
+    CHECK(g_announced.load() == 1);
+    queue_scan(*station);
+    CHECK(scan_end() == 0 && g_announced.load() == 2);
+    const int before = g_event_count.load();
+    queue_scan(*station);
+    CHECK(scan_end(before) == 0 && g_announced.load() == 2);
+}
+
 /* Keys macOS hands over are dropped and wiped, so the ring never fills up. */
 void case_keys() {
     StationEndpoint *station = started();
@@ -832,6 +867,8 @@ int main(int argc, char **argv) {
         host::case_private_address();
     } else if (!std::strcmp(name, "abort_join")) {
         host::case_abort_join();
+    } else if (!std::strcmp(name, "announce")) {
+        host::case_announce();
     } else if (!std::strcmp(name, "join")) {
         host::case_join();
     } else if (!std::strcmp(name, "keys")) {

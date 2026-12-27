@@ -344,6 +344,9 @@ IOReturn power_requested(void *, void *, const uint8_t *power) noexcept {
 #endif
         station.scan_pending = false;
     }
+#ifdef MALUM_Q8B
+    if (enable) station.announce_pending = true;
+#endif
     wake_worker(station);
     kpi_IOLockUnlock(station.lock);
     klog("[MALUM-WIFI-NATIVE] native setPOWER requested=%u was_up=%u\n", enable, was_up);
