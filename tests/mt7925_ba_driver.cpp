@@ -124,11 +124,70 @@ void frames() {
     std::vector<uint8_t> d = f;
     d.insert(d.end(), {3, 2, 0x00, 0x50, 39, 0}); /* DELBA, TID 5 */
     const wlan::MgmtInfo x = wlan::parse_mgmt(d.data(), d.size(), own, ap);
-    CHECK(x.kind == wlan::Mgmt::kDelba && x.tid == 5);
+    CHECK(x.kind == wlan::Mgmt::kDelba && x.tid == 5 && !x.initiator);
+    d[27] = 0x58; /* the sender began the session */
+    CHECK(wlan::parse_mgmt(d.data(), d.size(), own, ap).initiator);
     uint8_t out[wlan::kMgmtMax];
     const uint32_t n = wlan::build_addba_response(out, own, ap, 7, 0, 0, 16);
     CHECK(n == 33 && out[0] == 0xd0 && out[24] == 3 && out[25] == 1 && out[26] == 7 && !out[27] && !out[28]);
     CHECK((out[29] | out[30] << 8) == (2 | 16 << 6) && !out[31] && !out[32]);
+}
+
+/* Our own session: the request and the answer to it. */
+void originator() {
+    const uint8_t own[6] = {2, 0, 0, 0, 0, 1}, ap[6] = {2, 0, 0, 0, 0, 2};
+    uint8_t out[wlan::kMgmtMax];
+    const uint32_t n = wlan::build_addba_request(out, own, ap, 9, 0, 64, 0xabc);
+    CHECK(n == 33 && out[0] == 0xd0 && !std::memcmp(out + 4, ap, 6) && !std::memcmp(out + 10, own, 6));
+    CHECK(out[24] == 3 && out[25] == 0 && out[26] == 9);
+    CHECK((out[27] | out[28] << 8) == (2 | 64 << 6) && !out[29] && !out[30]); /* immediate, no A-MSDU */
+    CHECK((out[31] | out[32] << 8) == 0xabc << 4);
+
+    std::vector<uint8_t> a(24, 0);
+    a[0] = 0xd0;
+    std::memcpy(&a[4], own, 6);
+    std::memcpy(&a[10], ap, 6);
+    std::memcpy(&a[16], ap, 6);
+    a.insert(a.end(), {3, 1, 9, 0, 0, 0x02, 0x10, 0, 0}); /* accepted, immediate, TID 0, 64 buffers */
+    wlan::MgmtInfo m = wlan::parse_mgmt(a.data(), a.size(), own, ap);
+    CHECK(m.kind == wlan::Mgmt::kAddbaAnswer && m.dialog == 9 && !m.status && m.tid == 0 && m.size == 64 &&
+          m.immediate);
+    for (size_t k = 0; k < a.size(); ++k) {
+        const std::vector<uint8_t> part(a.begin(), a.begin() + k);
+        CHECK(wlan::parse_mgmt(part.data(), k, own, ap).kind == wlan::Mgmt::kNone);
+    }
+    a[27] = 37, a[29] = 0x00;
+    m = wlan::parse_mgmt(a.data(), a.size(), own, ap);
+    CHECK(m.status == 37 && !m.immediate);
+
+    /* what we offer for receiving: as before, or 64 KiB with Linux's spacing on either band */
+    wlan::Bss b{};
+    b.ht = b.wmm = true;
+    const auto ampdu = [&](uint8_t band, bool large) {
+        b.band = band;
+        uint8_t f[wlan::kMgmtMax];
+        const uint32_t len = wlan::build_assoc(f, own, b, true, large);
+        for (uint32_t at = 24 + 4; at + 2 <= len; at += 2u + f[at + 1])
+            if (f[at] == 45) return f[at + 4];
+        return uint8_t{0xff};
+    };
+    CHECK(ampdu(wlan::kBand5g, false) == 0x12 && ampdu(wlan::kBand2g, false) == 0x12);
+    CHECK(ampdu(wlan::kBand5g, true) == 0x03 && ampdu(wlan::kBand2g, true) == 0x0f);
+}
+
+void wide_window() {
+    auto r = std::make_unique<Reorder>();
+    reorder_start(*r, 0, kBaSlots);
+    for (uint16_t sn = 1; sn < kBaSlots; ++sn)
+        push(*r, sn);
+    CHECK(took().empty() && r->held == kBaSlots - 1 && !r->missed);
+    push(*r, 0);
+    CHECK(took().size() == kBaSlots && !r->held);
+    push(*r, kBaSlots + 1); /* one missing again */
+    push(*r, 2 * kBaSlots); /* a window further: the start moves, nothing held is lost */
+    CHECK(took().size() == 1 && r->held == 1 && r->head == kBaSlots + 2 && r->missed >= 1);
+    reorder_stop(*r, sink, nullptr);
+    took();
 }
 
 /* What the worker reports: frames that had to wait, repetitions, numbers given up. */
@@ -155,6 +214,8 @@ int main() {
     window();
     timeout();
     frames();
+    originator();
+    wide_window();
     std::puts("mt7925 ba: OK");
     return 0;
 }

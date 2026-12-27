@@ -381,12 +381,12 @@ int main(int argc, char **argv) {
         }
         /* how long the card keeps frames, and how many it has at once */
         Tx t{};
-        t.busy = 7, t.age[0] = 0, t.age[1] = 5, t.age[2] = 200;
+        t.busy[0] = 7, t.in_card = 3, t.age[0] = 0, t.age[1] = 5, t.age[2] = 200;
         Bytes done;
         word(done, 16 | 3u << 16 | 6u << 27), word(done, 4u << 16);
         word(done, 0u | 1u << 15), word(done, 2u | 0x7fffu << 15);
         CHECK(tx_done(t, done.data(), done.size()));
-        CHECK(!t.busy && t.done_ms[0] == 1 && t.done_ms[2] == 1 && t.done_ms[4] == 1);
+        CHECK(!t.busy[0] && !t.in_card && t.done_ms[0] == 1 && t.done_ms[2] == 1 && t.done_ms[4] == 1);
         CHECK(l.tx.most_busy >= 1);
     } else if (s == "measure") {
         static RxDiag d{};
@@ -435,8 +435,189 @@ int main(int argc, char **argv) {
         buffer(other);
         CHECK(d.tx_status == 3 && d.tx_unmatched == 1 && d.raw[6] == 9u << 16);
         CHECK(d.event[0].eid == kEventTxDone && d.event[0].count == 1 && !d.event_more);
+        /* an event no source names: its first bytes, without our or the access point's address */
+        const uint8_t me[6] = {0x02, 0, 0, 0, 0, 0x55};
+        Bytes odd(kEventHeader, 0);
+        odd[3] = 7u << 3, odd[kEventEid] = 0x2c;
+        odd.insert(odd.end(), {1, 2});
+        odd.insert(odd.end(), ap, ap + 6);
+        odd.insert(odd.end(), {3, 4});
+        odd.insert(odd.end(), me, me + 6);
+        odd.insert(odd.end(), {5, 6, 7, 8});
+        odd.insert(odd.end(), ap, ap + 6); /* cut by the 24 bytes kept */
+        diag_buffer(d, false, odd.data(), odd.size(), ap, me);
+        CHECK(d.odd[0].len == odd.size() && !d.odd[1].len);
+        const uint8_t kept[kOddBytes] = {1,   2,   'x', 'x', 'x', 'x', 'x', 'x', 3,   4,   'x', 'x',
+                                         'x', 'x', 'x', 'x', 5,   6,   7,   8,   'x', 'x', 'x', 'x'};
+        for (uint32_t i = 0; i < kOddBytes; ++i)
+            CHECK(d.odd[0].bytes[i] == (kept[i] == 'x' ? 0 : kept[i]));
+        odd[kEventEid] = 0x29;
+        diag_buffer(d, false, odd.data(), kEventHeader + 2, ap, me);
+        CHECK(d.odd[1].len == kEventHeader + 2 && d.odd[1].bytes[1] == 2 && !d.odd[1].bytes[2]);
         for (size_t n = 0; n < own.size(); ++n) /* cut short: no reading past the end */
             buffer(Bytes(own.begin(), own.begin() + n));
+    } else if (s == "tx_ba") {
+        join_net(l);
+        up(l, true);
+        const Bytes ip = eth(0x0800);
+        const auto txd = [&](size_t back, int i) {
+            return Fake::le32(&w.txwi[w.txwi.size() - 1 - back][4 * i]);
+        };
+        const auto pump = [&](uint32_t ms) { l.quiet_ms = 0, poll(l, ms); };
+        const auto data = [&](int n) {
+            for (int i = 0; i < n; ++i) {
+                CHECK(send(l, ip.data(), ip.size()) == Err::kOk);
+                pump(1);
+            }
+        };
+        const auto requests = [&] {
+            size_t n = 0;
+            for (const Bytes &f : w.sent)
+                n += f.size() == 33 && f[0] == 0xd0 && f[24] == 3 && f[25] == 0;
+            return n;
+        };
+        const auto records = [&] {
+            std::vector<Bytes> v;
+            for (const auto &u : w.uni)
+                if (u.first == kUniStaRec && u.second.size() == 24 && u.second[8] == 6) v.push_back(u.second);
+            return v;
+        };
+        /* a transmit status of the frame asked about, as a packet of its own */
+        const auto status = [&](uint16_t sn, uint8_t pid = kTxsBaPid) {
+            Bytes b;
+            word(b, 48), word(b, 0), word(b, 0), word(b, 0);
+            const uint32_t t[8] = {0, uint32_t{sn} << 20, uint32_t{kWlanPeer} << 16, uint32_t{pid} << 24};
+            for (uint32_t v : t)
+                word(b, v);
+            CHECK(w.f.receive(kRxqMcu, b));
+            pump(1);
+        };
+        const auto answer = [&](uint8_t dialog, uint8_t code, uint8_t tid, uint16_t buffers) {
+            const uint16_t params = static_cast<uint16_t>(2 | tid << 2 | buffers << 6);
+            CHECK(w.f.receive(kRxqData,
+                              rx_buffer(mgmt(0xd0, {3, 1, dialog, code, 0, static_cast<uint8_t>(params),
+                                                    static_cast<uint8_t>(params >> 8), 0, 0}),
+                                        36, -50)));
+            pump(1);
+        };
+        data(static_cast<int>(kTxBaAfter) - 1);
+        CHECK(l.tx_ba.state == TxBa::kIdle && !txd(0, 5));
+        data(1);
+        CHECK(l.tx_ba.state == TxBa::kProbe);
+        data(1); /* this one asks for its status */
+        CHECK(txd(0, 5) == (0x400u | kTxsBaPid) && (txd(0, 3) >> 28 & 1u));
+        data(2);
+        CHECK(!txd(0, 5) && !requests());
+        status(500, kTxsPid); /* the report's, not ours */
+        CHECK(!requests());
+        status(100);
+        CHECK(requests() == 1 && l.tx_ba.state == TxBa::kAsked && records().empty());
+        const Bytes ask = w.sent.back();
+        const uint8_t dialog = ask[26];
+        CHECK(dialog && (ask[31] | ask[32] << 8) >> 4 == 103); /* two frames went after number 100 */
+        CHECK((ask[27] | ask[28] << 8) == (2 | 64 << 6));
+        CHECK((txd(0, 1) >> 21 & 0xfu) == 2); /* MT_TX_ADDBA */
+        /* only our own dialog counts */
+        answer(static_cast<uint8_t>(dialog + 1), 0, 0, 64);
+        answer(dialog, 0, 5, 64);
+        CHECK(l.tx_ba.state == TxBa::kAsked && records().empty() && l.tx_ba.ignored == 2);
+        answer(dialog, 0, 0, 32); /* the access point allows 32 */
+        CHECK(l.tx_ba.state == TxBa::kOn && l.tx_ba.taken == 1 && records().size() == 1);
+        const Bytes on = records()[0];
+        /* tid, originator, no A-MSDU, enabled for TID 0, start, window */
+        CHECK((Bytes(on.begin() + 12, on.begin() + 20) == Bytes{0, 1, 0, 1, 103, 0, 32, 0}));
+        answer(dialog, 0, 0, 64); /* a repetition changes nothing */
+        CHECK(records().size() == 1);
+        data(40);
+        CHECK(requests() == 1);
+        const auto delba = [&](uint16_t params) {
+            CHECK(w.f.receive(kRxqData, rx_buffer(mgmt(0xd0, {3, 2, static_cast<uint8_t>(params),
+                                                              static_cast<uint8_t>(params >> 8), 39, 0}),
+                                                  36, -50)));
+            pump(1);
+        };
+        delba(1u << 11); /* the end of the access point's own session: ours stays */
+        CHECK(l.tx_ba.state == TxBa::kOn && records().size() == 1);
+        CHECK(l.reorder && !l.reorder->active);
+        delba(0);
+        CHECK(l.tx_ba.state == TxBa::kIdle && l.tx_ba.stopped == 1 && records().size() == 2);
+        CHECK(!records()[1][15]); /* off */
+        data(40);
+        CHECK(requests() == 1); /* a pause first */
+        pump(kTxBaPauseMs);
+        data(static_cast<int>(kTxBaAfter) + 1);
+        status(200);
+        CHECK(requests() == 2 && w.sent.back()[26] != dialog);
+        leave(l);
+        CHECK(l.tx_ba.state == TxBa::kIdle && !l.tx.probe && !l.tx_ba.tries);
+    } else if (s == "tx_ba_refused") {
+        join_net(l);
+        up(l, true);
+        const Bytes ip = eth(0x0800);
+        const auto pump = [&](uint32_t ms) { l.quiet_ms = 0, poll(l, ms); };
+        uint32_t requests = 0, refusals = 0;
+        size_t seen = w.sent.size();
+        /* one refusal, then silence: a bounded number of requests, a pause between them */
+        for (int round = 0; round < 40; ++round) {
+            for (int i = 0; i < static_cast<int>(kTxBaAfter) + 1; ++i) {
+                CHECK(send(l, ip.data(), ip.size()) == Err::kOk);
+                pump(1);
+            }
+            Bytes b;
+            word(b, 48), word(b, 0), word(b, 0), word(b, 0);
+            const uint32_t t[8] = {0, 7u << 20, uint32_t{kWlanPeer} << 16, uint32_t{kTxsBaPid} << 24};
+            for (uint32_t v : t)
+                word(b, v);
+            CHECK(w.f.receive(kRxqMcu, b));
+            pump(1);
+            for (; seen < w.sent.size(); ++seen) {
+                const Bytes &f = w.sent[seen];
+                if (f.size() != 33 || f[0] != 0xd0) continue;
+                if (++requests == 1) {
+                    CHECK(w.f.receive(
+                        kRxqData, rx_buffer(mgmt(0xd0, {3, 1, f[26], 37, 0, 0x02, 0x10, 0, 0}), 36, -50)));
+                    pump(1);
+                    ++refusals;
+                    CHECK(l.tx_ba.state == TxBa::kIdle && l.tx_ba.wait_ms);
+                }
+            }
+            pump(kTxBaWaitMs);
+            pump(kTxBaPauseMs);
+        }
+        CHECK(requests == kTxBaTries && l.tx_ba.refused == refusals && l.tx_ba.timeouts == kTxBaTries - 1);
+        for (const auto &u : w.uni)
+            CHECK(!(u.first == kUniStaRec && u.second.size() == 24 && u.second[8] == 6));
+        /* a legacy station never asks */
+        leave(l);
+        w.sent.clear();
+        join_net(l);
+        up(l, false);
+        l.ht = false;
+        for (int i = 0; i < 100; ++i) {
+            CHECK(send(l, ip.data(), ip.size()) == Err::kOk && !w.txwi.back()[20]);
+            pump(1);
+        }
+        CHECK(l.tx_ba.state == TxBa::kIdle);
+    } else if (s == "large_ring") {
+        /* the newer loader's memory: more frames in the card, a window of 64 */
+        w.f.mem.assign(kPoolLargeBytes / 4, 0xdeadbeefu);
+        d.pool = {w.f.mem.data(), kPa, kPoolLargeBytes};
+        CHECK(dma_start(d) == Err::kOk);
+        join_net(l);
+        up(l, true);
+        l.addba = {true, 1, 0, 1, 64};
+        poll(l, 1);
+        CHECK(l.reorder->window == kBaSlots);
+        for (uint16_t i = 0; i < 64; ++i) /* all behind a gap: held, none given up */
+            w.qos(eth(0x0800, kOwn, static_cast<uint8_t>(i)), static_cast<uint16_t>(2 + i % 63), 10u + i);
+        poll(l, 1);
+        CHECK(l.reorder->held == 63 && !l.reorder->missed && l.burst == 64 && !l.ring_full);
+        w.no_tx_done = true;
+        const Bytes ip = eth(0x0800);
+        l.ht = false;
+        for (uint32_t i = 0; i < kTxFramesMax; ++i)
+            CHECK(send(l, ip.data(), ip.size()) == Err::kOk);
+        CHECK(send(l, ip.data(), ip.size()) == Err::kNoBuffer && l.tx.most_busy == kTxFramesMax);
     } else if (s == "number_before_address") {
         join_net(l);
         up(l, false);

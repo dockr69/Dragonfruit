@@ -130,18 +130,29 @@ void dump(const mt::Dev &dev) noexcept {
 }
 
 /* The loader's DMA memory, mapped uncached. Lines UEFI left dirty are written back before the card sees it. */
-bool pool_ready(mt::Pool &pool) noexcept {
+bool pool_ready(mt::Pool &pool, bool large) noexcept {
     uint64_t at = 0;
     if (!q8b_devtree::read_property("/chosen/malum-wifi", "dma", &at, sizeof(at)) || !at ||
         at + mt::kPoolBytes > (1ull << 32)) {
         klog("[Q8B-WIFI] no DMA memory below 4 GiB from the loader (/chosen/malum-wifi dma 0x%llx)\n", at);
         return false;
     }
-    klog("[Q8B-WIFI] next: map %u KiB of DMA memory at 0x%llx\n", mt::kPoolBytes >> 10, at);
+    uint32_t bytes = mt::kPoolBytes;
+    if (large) { /* the loader's word for how much it reserved, at the start; used once */
+        MmioRegion head;
+        constexpr uint32_t kHead = 16;
+        if (!head.map(at, kHead)) return false;
+        cpu_cache_clean_inv(const_cast<uint8_t *>(head.raw()), kHead);
+        volatile uint64_t *const mark = reinterpret_cast<volatile uint64_t *>(head.raw());
+        bytes = mt::pool_bytes(mark[0], mark[1], at + mt::kPoolLargeBytes <= (1ull << 32));
+        mark[0] = 0;
+        if (bytes == mt::kPoolBytes) klog("[Q8B-WIFI] the loader reserved 256 KiB only: small rings\n");
+    }
+    klog("[Q8B-WIFI] next: map %u KiB of DMA memory at 0x%llx\n", bytes >> 10, at);
     kpi_IOSleep(kLogDrainMs);
-    if (!g_pool.map(at, mt::kPoolBytes)) return false;
-    cpu_cache_clean_inv(const_cast<uint8_t *>(g_pool.raw()), mt::kPoolBytes);
-    pool = {reinterpret_cast<volatile uint32_t *>(g_pool.raw()), at, mt::kPoolBytes};
+    if (!g_pool.map(at, bytes)) return false;
+    cpu_cache_clean_inv(const_cast<uint8_t *>(g_pool.raw()), bytes);
+    pool = {reinterpret_cast<volatile uint32_t *>(g_pool.raw()), at, bytes};
     return true;
 }
 
@@ -228,7 +239,8 @@ void master_off(const mt::Io &io) noexcept {
 }
 
 /* Ownership, reset, rings, firmware and capabilities: probe levels 2 to 8 in one go. */
-bool bring_up(mt::Dev &dev, mt::Io &io, mt::Capability &cap, const uint8_t *address) noexcept {
+bool bring_up(mt::Dev &dev, mt::Io &io, mt::Capability &cap, const uint8_t *address,
+              bool large_dma) noexcept {
     step("ownership handshake, chip ID");
     mt::Chip chip{};
     if (!stage("firmware own", mt::firmware_own(io)) || !stage("driver own", mt::driver_own(io)) ||
@@ -241,7 +253,7 @@ bool bring_up(mt::Dev &dev, mt::Io &io, mt::Capability &cap, const uint8_t *addr
         return false;
     dev.io = io;
     Firmware fw;
-    if (!pool_ready(dev.pool) || !work_ready(dev) || !firmware(fw)) return false;
+    if (!pool_ready(dev.pool, large_dma) || !work_ready(dev) || !firmware(fw)) return false;
     master_on();
     step("start WFDMA, download the ROM patch and the RAM code");
     if (!stage("WFDMA", mt::dma_start(dev)) ||

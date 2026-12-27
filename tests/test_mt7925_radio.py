@@ -109,6 +109,15 @@ class Drivers(unittest.TestCase):
     def test_commands_around_the_association(self):
         self.run_scenario(self.link, "assoc_commands")
 
+    def test_own_block_ack_session(self):
+        self.run_scenario(self.link, "tx_ba")
+
+    def test_own_block_ack_refused_or_unanswered(self):
+        self.run_scenario(self.link, "tx_ba_refused")
+
+    def test_large_rings_of_a_newer_loader(self):
+        self.run_scenario(self.link, "large_ring")
+
     def test_transmit_status_and_times(self):
         self.run_scenario(self.link, "tx_status")
 

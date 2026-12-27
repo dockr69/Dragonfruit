@@ -59,13 +59,17 @@ bool joinable(const Bss &bss) noexcept;
 /* Management frames of the join, from the frame control on; `out` needs kMgmtMax bytes; returns the length. */
 inline constexpr uint32_t kMgmtMax = 160;
 uint32_t build_auth(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6]) noexcept;
-uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &bss, bool ht = false) noexcept;
+uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &bss, bool ht = false,
+                     bool long_ampdu = false) noexcept;
+/* Asks for a block-ack session of `tid`: immediate, without A-MSDU, no timeout. */
+uint32_t build_addba_request(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6], uint8_t dialog,
+                             uint8_t tid, uint16_t buffers, uint16_t ssn) noexcept;
 /* The answer to a block-ack request: `status` 0 accepts `buffers` frames of `tid`, without A-MSDU. */
 uint32_t build_addba_response(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6], uint8_t dialog,
                               uint8_t tid, uint16_t status, uint16_t buffers) noexcept;
 uint32_t build_deauth(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6], uint16_t reason) noexcept;
 
-enum class Mgmt : uint8_t { kNone, kAuth, kAssoc, kDeauth, kDisassoc, kAddba, kDelba };
+enum class Mgmt : uint8_t { kNone, kAuth, kAssoc, kDeauth, kDisassoc, kAddba, kDelba, kAddbaAnswer };
 /* One access category's channel access parameters: AIFS in slots, the contention windows as exponents, the
  * transmit opportunity in 32 us. */
 struct Edca {
@@ -78,7 +82,8 @@ struct MgmtInfo {
     bool ht;       /* an association answer with HT capabilities */
     bool has_edca; /* and with WMM parameters, by access category: best effort, background, video, voice */
     Edca edca[4];
-    uint8_t dialog, tid; /* block ack */
+    uint8_t dialog, tid;       /* block ack */
+    bool immediate, initiator; /* of an answer; of a DELBA: the sender began the session */
     uint16_t ssn, size;
 };
 /* What a frame from our access point to us (or to all) says; kNone for everything else. */

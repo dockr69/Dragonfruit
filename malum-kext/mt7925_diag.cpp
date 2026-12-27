@@ -41,10 +41,43 @@ void count_rate(RateCount &c, uint8_t mode, uint8_t idx, uint8_t nss, uint8_t bw
     c.sgi += sgi;
 }
 
-/* One transmit status record of eight words (mt7925_mac_add_txs); false if it is not about our data frames. */
+/* The transmit status records of a status packet: from the fifth word, twelve words apart (mt7925_rx_check, the
+ * PCIe path) or from the third, eight apart (mt7925_queue_rx_skb); which of the two this card does is not known. Or
+ * those of an event, as tags (mt7925_mcu_tx_done_event). `take` says whether a record of eight words is one it
+ * looks for. True if any was. */
+template <typename Take> bool records_in_packet(const uint8_t *buf, uint32_t len, Take take) noexcept {
+    static constexpr uint32_t kStarts[] = {16u, 8u};
+    for (const uint32_t at : kStarts) {
+        const uint32_t step = at == 16u ? 48u : 32u;
+        bool any = false;
+        for (uint32_t i = at; i + 32u <= len; i += step)
+            any = take(buf + i) || any;
+        if (any) return true;
+    }
+    return false;
+}
+
+template <typename Take> void records_in_event(const uint8_t *buf, uint32_t len, Take take) noexcept {
+    constexpr uint32_t kTags = 48; /* the event header and a version word */
+    for (uint32_t at = kTags; at + 4u <= len;) {
+        const uint32_t tag = buf[at] | uint32_t(buf[at + 1]) << 8, n = buf[at + 2] | uint32_t(buf[at + 3])
+                                                                                         << 8;
+        if (n < 4u || n > len - at) return;
+        if (tag == 1u && n >= 8u + 32u) (void)take(buf + at + 8); /* after a version word */
+        at += n;
+    }
+}
+
+/* A record about a frame to the access point, asked for with `pid`. */
+bool about(const uint8_t *t, uint8_t pid) noexcept {
+    return ((word_at(t) >> 23) & 3u) <= 1u && (word_at(t + 12) >> 24) == pid &&
+           ((word_at(t + 8) >> 16) & 0xfffu) == kWlanPeer;
+}
+
+/* One transmit status record (mt7925_mac_add_txs); false if it is not about our data frames. */
 bool tx_status(RxDiag &d, const uint8_t *t) noexcept {
-    const uint32_t t0 = word_at(t), t2 = word_at(t + 8), t3 = word_at(t + 12);
-    if (((t0 >> 23) & 3u) > 1u || (t3 >> 24) != kTxsPid || ((t2 >> 16) & 0xfffu) != kWlanPeer) return false;
+    const uint32_t t0 = word_at(t), t3 = word_at(t + 12);
+    if (!about(t, kTxsPid) && !about(t, kTxsBaPid)) return false;
     ++d.tx_status;
     d.tx_failed += (t0 & (7u << 16)) != 0; /* no acknowledgement, for any of three reasons */
     d.tx_tries += (word_at(t + 20) >> 25) & 0x1fu;
@@ -56,24 +89,37 @@ bool tx_status(RxDiag &d, const uint8_t *t) noexcept {
     return true;
 }
 
-/* The records of a status packet: from the fifth word, twelve words apart (mt7925_rx_check, the PCIe path) or
- * from the third, eight apart (mt7925_queue_rx_skb). Which of the two this card does is not known. */
 void status_packet(RxDiag &d, const uint8_t *buf, uint32_t len) noexcept {
-    static constexpr uint32_t kStarts[] = {16u, 8u};
-    for (const uint32_t at : kStarts) {
-        const uint32_t step = at == 16u ? 48u : 32u;
-        bool any = false;
-        for (uint32_t i = at; i + 32u <= len; i += step)
-            any = tx_status(d, buf + i) || any;
-        if (any) return;
-    }
+    if (records_in_packet(buf, len, [&d](const uint8_t *t) { return tx_status(d, t); })) return;
     if (!d.tx_unmatched++)
         for (uint32_t i = 0; i < 8 && 4 * i + 4 <= len; ++i)
             d.raw[i] = word_at(buf + 4 * i);
 }
 
-/* An event: its number, and the transmit status it may carry as tags (mt7925_mcu_tx_done_event). */
-void event_packet(RxDiag &d, const uint8_t *buf, uint32_t len) noexcept {
+/* The first bytes of an event no source names, with every part of the two addresses blanked. */
+void keep_odd(RxDiag &d, uint32_t which, const uint8_t *buf, uint32_t len, const uint8_t bssid[6],
+              const uint8_t *own) noexcept {
+    auto &o = d.odd[which];
+    if (o.len) return;
+    o.len = len;
+    const uint32_t n = len > kEventHeader ? len - kEventHeader : 0;
+    const uint8_t *const body = buf + kEventHeader;
+    for (uint32_t i = 0; i < kOddBytes && i < n; ++i)
+        o.bytes[i] = body[i];
+    const uint8_t *const addresses[] = {bssid, own};
+    for (const uint8_t *const a : addresses)
+        for (uint32_t at = 0; a && at < kOddBytes && at + 6 <= n; ++at) {
+            uint32_t same = 0;
+            while (same < 6 && body[at + same] == a[same])
+                ++same;
+            for (uint32_t i = at; same == 6 && i < at + 6 && i < kOddBytes; ++i)
+                o.bytes[i] = 0;
+        }
+}
+
+/* An event: its number, and the transmit status it may carry. */
+void event_packet(RxDiag &d, const uint8_t *buf, uint32_t len, const uint8_t bssid[6],
+                  const uint8_t *own) noexcept {
     if (len <= kEventEid) return;
     const uint8_t eid = buf[kEventEid];
     bool counted = false;
@@ -84,21 +130,15 @@ void event_packet(RxDiag &d, const uint8_t *buf, uint32_t len) noexcept {
             counted = true;
         }
     d.event_more += !counted;
-    if (eid != kEventTxDone) return;
-    constexpr uint32_t kTags = 48; /* the event header and a version word */
-    for (uint32_t at = kTags; at + 4u <= len;) {
-        const uint32_t tag = buf[at] | uint32_t(buf[at + 1]) << 8, n = buf[at + 2] | uint32_t(buf[at + 3])
-                                                                                         << 8;
-        if (n < 4u || n > len - at) return;
-        if (tag == 1u && n >= 8u + 32u) (void)tx_status(d, buf + at + 8); /* after a version word */
-        at += n;
-    }
+    for (uint32_t i = 0; i < 2; ++i)
+        if (eid == kOddEvents[i]) keep_odd(d, i, buf, len, bssid, own);
+    if (eid == kEventTxDone) records_in_event(buf, len, [&d](const uint8_t *t) { return tx_status(d, t); });
 }
 
 } // namespace
 
-void diag_buffer(RxDiag &d, bool data_ring, const uint8_t *buf, uint32_t len,
-                 const uint8_t bssid[6]) noexcept {
+void diag_buffer(RxDiag &d, bool data_ring, const uint8_t *buf, uint32_t len, const uint8_t bssid[6],
+                 const uint8_t *own) noexcept {
     if (len < 4) return;
     const uint32_t d0 =
         uint32_t(buf[0]) | uint32_t(buf[1]) << 8 | uint32_t(buf[2]) << 16 | uint32_t(buf[3]) << 24;
@@ -111,7 +151,7 @@ void diag_buffer(RxDiag &d, bool data_ring, const uint8_t *buf, uint32_t len,
                                      : kDiagOtherType];
     if (!frame) {
         if (type == 7)
-            event_packet(d, buf, len);
+            event_packet(d, buf, len, bssid, own);
         else if (type == 0 && (d0 & 0xffffu) >= 48u && (d0 & 0xffffu) <= len)
             status_packet(d, buf, d0 & 0xffffu);
         return;
@@ -136,6 +176,25 @@ void diag_buffer(RxDiag &d, bool data_ring, const uint8_t *buf, uint32_t len,
         if (rx.data[10 + i] != bssid[i]) return;
     const uint32_t at = 24u + (flags & 0x80u ? 4u : 0u);
     if (rx.len >= at + 2) count_action(d, rx.data[at], rx.data[at + 1]);
+}
+
+bool tx_status_sn(const uint8_t *buf, uint32_t len, uint8_t pid, uint16_t &sn) noexcept {
+    if (len < 4) return false;
+    const uint32_t d0 = word_at(buf), type = d0 >> 27, bytes = d0 & 0xffffu;
+    bool found = false;
+    const auto take = [&](const uint8_t *t) {
+        if (!about(t, pid)) return false;
+        sn = static_cast<uint16_t>(word_at(t + 4) >> 20); /* MT_TXS1_SEQNO */
+        found = true;
+        return true;
+    };
+    RxFrame rx;
+    if (parse_rx(buf, len, rx)) return false;
+    if (type == 7 && len > kEventEid && buf[kEventEid] == kEventTxDone)
+        records_in_event(buf, len, take);
+    else if (type == 0 && bytes >= 48u && bytes <= len)
+        (void)records_in_packet(buf, bytes, take);
+    return found;
 }
 
 void diag_error(RxDiag &d, const RxFrame &rx) noexcept {

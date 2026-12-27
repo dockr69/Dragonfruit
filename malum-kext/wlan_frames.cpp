@@ -199,7 +199,7 @@ uint32_t build_auth(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6]) 
     return at + 6;
 }
 
-uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &b, bool ht) noexcept {
+uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &b, bool ht, bool long_ampdu) noexcept {
     /* without `ht` a legacy station: no aggregation and no block-ack sessions to keep. No VHT or HE yet. */
     static constexpr uint8_t k2g[] = {0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24};
     static constexpr uint8_t k2gMore[] = {0x30, 0x48, 0x60, 0x6c};
@@ -222,17 +222,28 @@ uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &b, bool ht) 
     at += kRsnElement;
     if (!ht) return at;
     /* HT capabilities: 20 MHz, short guard interval, no power saving of streams, A-MSDU up to 3839 bytes;
-     * A-MPDU up to 32 KiB with 2 us between frames; MCS 0 to 15. */
+     * MCS 0 to 15. A-MPDU up to 32 KiB with 2 us between frames; with the large receive ring 64 KiB and Linux's
+     * spacing (mt76: none at 5 GHz, mt7925/init.c: 1 us at 2.4 GHz). */
     out[at++] = kIeHtCapability, out[at++] = 26;
     for (int i = 0; i < 26; ++i)
         out[at + i] = 0;
     put16(out + at, 0x002c);
-    out[at + 2] = 0x12;
+    out[at + 2] = !long_ampdu ? 0x12 : b.band == kBand2g ? 0x0f : 0x03;
     out[at + 3] = out[at + 4] = 0xff;
     at += 26;
     static constexpr uint8_t kWmmInfo[] = {221, 7, 0x00, 0x50, 0xf2, 2, 0, 1, 0};
     copy(out + at, kWmmInfo, sizeof(kWmmInfo));
     return at + sizeof(kWmmInfo);
+}
+
+uint32_t build_addba_request(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6], uint8_t dialog,
+                             uint8_t tid, uint16_t buffers, uint16_t ssn) noexcept {
+    uint32_t at = header(out, 0xd0, own, bssid);
+    out[at++] = kCategoryBlockAck, out[at++] = 0, out[at++] = dialog;
+    put16(out + at, 2u | (tid & 0xfu) << 2 | (buffers & 0x3ffu) << 6); /* immediate block ack */
+    put16(out + at + 2, 0);                                            /* no timeout */
+    put16(out + at + 4, (ssn & 0xfffu) << 4);
+    return at + 6;
 }
 
 uint32_t build_addba_response(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6], uint8_t dialog,
@@ -294,8 +305,17 @@ MgmtInfo parse_mgmt(const uint8_t *frame, uint32_t len, const uint8_t own[6], co
             m.tid = static_cast<uint8_t>((params >> 2) & 0xfu);
             m.size = static_cast<uint16_t>(params >> 6);
             m.ssn = static_cast<uint16_t>(le16(body + 7) >> 4);
+        } else if (body[1] == 1 && n >= 9) {
+            const uint32_t params = le16(body + 5);
+            m.kind = Mgmt::kAddbaAnswer;
+            m.dialog = body[2];
+            m.status = static_cast<uint16_t>(le16(body + 3));
+            m.immediate = params & 2u;
+            m.tid = static_cast<uint8_t>((params >> 2) & 0xfu);
+            m.size = static_cast<uint16_t>(params >> 6);
         } else if (body[1] == 2 && n >= 6) {
             m.kind = Mgmt::kDelba;
+            m.initiator = le16(body + 2) & 1u << 11;
             m.tid = static_cast<uint8_t>(le16(body + 2) >> 12);
         }
     } else if (frame[0] == 0xb0 && to_us && n >= 6) {

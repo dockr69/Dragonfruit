@@ -9,13 +9,15 @@
 
 namespace malum::mt7925 {
 
-inline constexpr uint32_t kBaWindow = 16;       /* half the card's receive ring */
+inline constexpr uint32_t kBaWindow = 16;       /* half the card's small receive ring */
+inline constexpr uint32_t kBaSlots = 64;        /* the window with the large ring */
 inline constexpr uint32_t kReorderWaitMs = 100; /* a missing frame is given up after this */
 inline constexpr uint32_t kBaFrameBytes = 1600; /* an Ethernet frame */
 
 struct Reorder {
     bool active;
-    uint16_t head; /* the next sequence number expected */
+    uint16_t head;   /* the next sequence number expected */
+    uint16_t window; /* of this session, at most kBaSlots */
     uint32_t held, waited_ms;
     /* over all sessions: frames that came ahead of their turn, repetitions dropped, numbers given up */
     uint32_t reordered, stale, missed;
@@ -23,12 +25,12 @@ struct Reorder {
         bool used;
         RxFrame rx; /* data points at the copy */
         uint8_t data[kBaFrameBytes];
-    } slot[kBaWindow]; /* by sequence number modulo the window */
+    } slot[kBaSlots]; /* by sequence number modulo kBaSlots */
 };
 
 using ReorderSink = void (*)(void *context, const RxFrame &rx);
 
-void reorder_start(Reorder &r, uint16_t ssn) noexcept;
+void reorder_start(Reorder &r, uint16_t ssn, uint16_t window = kBaWindow) noexcept;
 /* Takes the frame numbered `sn` (12 bits); what is now in order leaves through `sink`, during this call. */
 void reorder_push(Reorder &r, uint16_t sn, const RxFrame &rx, ReorderSink sink, void *context) noexcept;
 /* `elapsed_ms` passed: after kReorderWaitMs with frames held, the first gap is skipped. */

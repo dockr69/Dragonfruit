@@ -14,7 +14,8 @@ bool open_card(mt7925::Io &io) noexcept;
 /* The ownership state, logged; false if it cannot be read. */
 bool state_readable(const mt7925::Io &io) noexcept;
 
-bool pool_ready(mt7925::Pool &pool) noexcept;
+/* `large`: use the 1 MiB a newer loader reserves, if it says it did. */
+bool pool_ready(mt7925::Pool &pool, bool large = false) noexcept;
 bool work_ready(mt7925::Dev &dev) noexcept; /* the buffers, on the heap */
 struct Firmware {
     const uint8_t *patch, *ram;
@@ -24,7 +25,8 @@ bool firmware(Firmware &fw) noexcept;
 
 /* The card from reset to a station interface with address `address` (null: the card's own) that passes received
  * frames on. A failure may leave bus mastering on: the caller turns it off (mastering()). */
-bool bring_up(mt7925::Dev &dev, mt7925::Io &io, mt7925::Capability &cap, const uint8_t *address) noexcept;
+bool bring_up(mt7925::Dev &dev, mt7925::Io &io, mt7925::Capability &cap, const uint8_t *address,
+              bool large_dma = false) noexcept;
 
 void master_on() noexcept;
 bool mastering() noexcept;

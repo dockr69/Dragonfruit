@@ -13,7 +13,7 @@ uint16_t ahead(uint16_t sn, uint16_t head) noexcept {
 
 /* Moves the window on by one, handing over the frame at its start if it is there. */
 void advance(Reorder &r, ReorderSink sink, void *context) noexcept {
-    Reorder::Slot &s = r.slot[r.head % kBaWindow];
+    Reorder::Slot &s = r.slot[r.head % kBaSlots];
     r.head = static_cast<uint16_t>((r.head + 1u) & kSnMask);
     if (!s.used) {
         ++r.missed;
@@ -25,13 +25,14 @@ void advance(Reorder &r, ReorderSink sink, void *context) noexcept {
 }
 
 void in_order(Reorder &r, ReorderSink sink, void *context) noexcept {
-    while (r.held && r.slot[r.head % kBaWindow].used)
+    while (r.held && r.slot[r.head % kBaSlots].used)
         advance(r, sink, context);
 }
 
 } // namespace
 
-void reorder_start(Reorder &r, uint16_t ssn) noexcept {
+void reorder_start(Reorder &r, uint16_t ssn, uint16_t window) noexcept {
+    r.window = static_cast<uint16_t>(window && window <= kBaSlots ? window : kBaWindow);
     r.active = true;
     r.head = ssn & kSnMask;
     r.held = r.waited_ms = 0;
@@ -47,16 +48,16 @@ void reorder_push(Reorder &r, uint16_t sn, const RxFrame &rx, ReorderSink sink, 
         ++r.stale;
         return;
     }
-    if (d >= kBaWindow) { /* past it: the window ends at this frame */
-        const uint16_t start = static_cast<uint16_t>((sn - kBaWindow + 1u) & kSnMask);
-        for (uint32_t i = 0; i < kBaWindow && r.held && r.head != start; ++i)
+    if (d >= r.window) { /* past it: the window ends at this frame */
+        const uint16_t start = static_cast<uint16_t>((sn - r.window + 1u) & kSnMask);
+        for (uint32_t i = 0; i < r.window && r.held && r.head != start; ++i)
             advance(r, sink, context);
-        if (!r.held || ahead(sn, r.head) >= kBaWindow) {
+        if (!r.held || ahead(sn, r.head) >= r.window) {
             r.missed += ahead(start, r.head);
             r.head = start;
         }
     }
-    Reorder::Slot &s = r.slot[sn % kBaWindow];
+    Reorder::Slot &s = r.slot[sn % kBaSlots];
     if (s.used) {
         ++r.stale;
         return;
@@ -79,7 +80,7 @@ void reorder_age(Reorder &r, uint32_t elapsed_ms, ReorderSink sink, void *contex
     r.waited_ms += elapsed_ms;
     if (r.waited_ms < kReorderWaitMs) return;
     r.waited_ms = 0;
-    for (uint32_t i = 0; i < kBaWindow && !r.slot[r.head % kBaWindow].used; ++i)
+    for (uint32_t i = 0; i < r.window && !r.slot[r.head % kBaSlots].used; ++i)
         advance(r, sink, context);
     in_order(r, sink, context);
 }
@@ -92,7 +93,7 @@ void reorder_drop(Reorder &r) noexcept {
 
 void reorder_stop(Reorder &r, ReorderSink sink, void *context) noexcept {
     if (!r.active) return;
-    for (uint32_t i = 0; i < kBaWindow && r.held; ++i)
+    for (uint32_t i = 0; i < r.window && r.held; ++i)
         advance(r, sink, context);
     r.active = false;
 }

@@ -36,6 +36,9 @@ class Mt7925Dma(unittest.TestCase):
     def test_rings(self):
         self.run_scenario("rings")
 
+    def test_larger_pool_of_a_newer_loader(self):
+        self.run_scenario("large_pool")
+
     def test_rings_refused(self):
         self.run_scenario("rings_refused")
 

@@ -842,6 +842,10 @@ static efi_status boot(efi_handle image, efi_file *root, const uint8_t *bundle, 
     if (rt.wifi_bar0 && mq8b_fixup_find(bundle, MQ8B_FIX_WIFI_DMA, &wifi_seg, &wifi_off))
         rt.wifi_dma = reserve_low(&n, &rt, h.mem_size, MQ8B_WIFI_DMA_BYTES, "[Q8B] G10 Wi-Fi DMA memory ",
                                   "[Q8B] G10 Wi-Fi: no DMA memory below 4 GiB, the probe stops before DMA\n");
+    if (rt.wifi_dma) {
+        mq8b_wifi_dma_mark((uint64_t *)(uintptr_t)rt.wifi_dma);
+        clean_inval_to_poc(rt.wifi_dma, 16);
+    }
     uint64_t apps_smmu = 0;
     usb_gadget_route(h.usb_sid, &apps_smmu, &rt.usb_dma);
     err = mq8b_apply_fixups(bundle, seg_dest, &rt);

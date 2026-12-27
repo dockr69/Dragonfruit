@@ -27,6 +27,20 @@ void report_rates(const char *way, const mt::RateCount &r) noexcept {
 }
 
 /* What arrived, by kind, and why frames went no further: to tell what the access point sends (RxDiag). */
+/* Once per driver: what an event that no source names looks like. */
+void report_odd(mt::RxDiag &d) noexcept {
+    for (uint32_t i = 0; i < 2; ++i) {
+        auto &o = d.odd[i];
+        if (!o.len || o.logged) continue;
+        o.logged = true;
+        const uint8_t *const b = o.bytes;
+        klog("[Q8B-WIFI-NATIVE] ht event %02x: len=%u body=%02x%02x%02x%02x %02x%02x%02x%02x "
+             "%02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x\n",
+             mt::kOddEvents[i], o.len, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10],
+             b[11], b[12], b[13], b[14], b[15], b[16], b[17], b[18], b[19], b[20], b[21], b[22], b[23]);
+    }
+}
+
 void report_kinds(const mt::RxDiag &d) noexcept {
     const auto &e = d.types[0], &r = d.types[1];
     klog("[Q8B-WIFI-NATIVE] ht types: event ring frame=%u tx=%u event=%u other=%u, data ring frame=%u tx=%u "
@@ -89,7 +103,12 @@ void report_reception(Native &n) noexcept {
              "reclaimed=%u most_in_card=%u most_waiting=%u\n",
              t[0], t[1], t[2], t[3], t[4], l.tx.sent, l.tx.full, l.tx.reclaimed, l.tx.most_busy,
              n.most_waiting);
-        if (l.diag) report_kinds(*l.diag);
+        const auto &a = l.tx_ba;
+        klog("[Q8B-WIFI-NATIVE] ht tx ba: state=%u asked=%u accepted=%u refused=%u timeout=%u ignored=%u "
+             "stopped=%u window=%u ssn=%u tokens=%u\n",
+             static_cast<unsigned>(a.state), a.asked, a.taken, a.refused, a.timeouts, a.ignored, a.stopped,
+             a.window, a.ssn, n.dev.tx_frames);
+        if (l.diag) report_kinds(*l.diag), report_odd(*l.diag);
     }
     restart_stats(n);
 }

@@ -62,9 +62,10 @@ void wait_for_bluetooth() noexcept {
 }
 
 /* The card up to the point where it scans, with the interface's address as macOS will know it. */
-bool open_radio(Native &n) noexcept {
+bool open_radio(Native &n, bool ht) noexcept {
     mt::Io io{};
-    if (!hw::open_card(io) || !hw::state_readable(io) || !hw::bring_up(n.dev, io, n.cap, n.station.address))
+    if (!hw::open_card(io) || !hw::state_readable(io) ||
+        !hw::bring_up(n.dev, io, n.cap, n.station.address, ht))
         return false;
     const uint32_t bands = 1u << wlan::kBand2g | (n.cap.has_5ghz ? 1u << wlan::kBand5g : 0u);
     return hw::stage("channel list", mt::set_domain(n.dev, bands));
@@ -126,15 +127,16 @@ void worker(void *context) noexcept {
     for (unsigned i = 0; i < 6u; ++i)
         station->radio_address[i] = n.link.own[i] = station->address[i];
     wait_for_bluetooth();
-    bool up = !stop_requested(n) && open_radio(n);
+    int ht = 0; /* malum_q8b_wifi_ht=1: 802.11n with block acks, and larger rings if the loader has room */
+    const bool want_ht = kpi_PE_parse_boot_argn("malum_q8b_wifi_ht", &ht, sizeof(ht)) && ht == 1;
+    bool up = !stop_requested(n) && open_radio(n, want_ht);
     if (!up) {
         klog("[Q8B-WIFI-NATIVE] the card did not come up; nothing is published\n");
     } else {
         n.link.dev = &n.dev;
         n.link.bands = 1u << wlan::kBand2g | (n.cap.has_5ghz ? 1u << wlan::kBand5g : 0u);
         wire_link(n);
-        int ht = 0; /* malum_q8b_wifi_ht=1: 802.11n with block acks from the access point */
-        if (kpi_PE_parse_boot_argn("malum_q8b_wifi_ht", &ht, sizeof(ht)) && ht == 1) {
+        if (want_ht) {
             n.link.reorder = kheap::array<mt7925::Reorder>(1);                 /* no memory: legacy */
             if (n.link.reorder) n.link.diag = kheap::array<mt7925::RxDiag>(1); /* no memory: no counts */
             if (n.link.diag) n.link.tx.status_every = 64; /* what rate the card sends with */

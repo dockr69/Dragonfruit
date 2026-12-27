@@ -86,13 +86,21 @@ Err dma_stop(const Io &io) noexcept {
     return Err::kDmaBusy;
 }
 
+uint32_t pool_bytes(uint64_t magic, uint64_t size, bool wanted) noexcept {
+    return wanted && magic == kPoolMagic && size >= kPoolLargeBytes ? kPoolLargeBytes : kPoolBytes;
+}
+
 Err dma_start(Dev &dev) noexcept {
     const Io &io = dev.io;
     const Pool &pool = dev.pool;
     if (io.bar_size < kMinBarSize) return Err::kOutOfBar;
-    if (!pool.va || (pool.pa & 0xfffu) || pool.size < kPoolBytes || pool.pa + kPoolBytes > (1ull << 32) || !pool.pa)
+    const bool large = pool.size >= kPoolLargeBytes;
+    if (!pool.va || (pool.pa & 0xfffu) || pool.size < kPoolBytes ||
+        pool.pa + (large ? kPoolLargeBytes : kPoolBytes) > (1ull << 32) || !pool.pa)
         return Err::kBadPool;
 
+    dev.tx_frames = large ? kTxFramesMax : kTxFrames;
+    dev.tx_bufs = large ? kTxBufsLarge : kFwdlBufs;
     wr(io, kHostIntEna, 0); /* everything is polled */
     Err e = dma_stop(io);
     if (e != Err::kOk) return e;
@@ -115,7 +123,8 @@ Err dma_start(Dev &dev) noexcept {
         !setup_ring(dev, dev.wm, kTxRingBase, kTxqMcuWm, 1, kTxEntries, kWmBufs, kWmBufBytes, false) ||
         !setup_ring(dev, dev.fwdl, kTxRingBase, kTxqFwdl, 2, kTxEntries, kFwdlBufs, kFwdlBufBytes, false) ||
         !setup_ring(dev, dev.rx_mcu, kRxRingBase, kRxqMcu, 3, kRxEntries, kRxMcuBufs, kRxBufBytes, true) ||
-        !setup_ring(dev, dev.rx_data, kRxRingBase, kRxqData, 4, kRxEntries, kRxDataBufs, kRxBufBytes, true))
+        !setup_ring(dev, dev.rx_data, kRxRingBase, kRxqData, 4, large ? kRxLargeEntries : kRxEntries,
+                    large ? kRxDataLarge : kRxDataBufs, kRxBufBytes, true))
         return Err::kRingRefused;
 
     wr(io, kRstDtxPtr, kAllOnes);

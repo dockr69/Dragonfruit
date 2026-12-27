@@ -290,7 +290,8 @@ bool state_readable(const mt7925::Io &) noexcept {
 bool stage(const char *, mt7925::Err e) noexcept {
     return e == mt7925::Err::kOk;
 }
-bool bring_up(mt7925::Dev &dev, mt7925::Io &io, mt7925::Capability &cap, const uint8_t *address) noexcept {
+bool bring_up(mt7925::Dev &dev, mt7925::Io &io, mt7925::Capability &cap, const uint8_t *address,
+              bool) noexcept {
     static mt7925::Work work;
     dev.work = &work;
     dev.io = io;

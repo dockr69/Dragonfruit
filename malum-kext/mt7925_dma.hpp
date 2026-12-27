@@ -18,7 +18,15 @@ inline constexpr uint32_t kTxEntries = 16, kRxEntries = 32; /* smaller than Linu
 inline constexpr uint32_t kDescBytes = 16, kRingSpacing = 0x400;
 inline constexpr uint32_t kWmBufBytes = 0x800, kFwdlBufBytes = 0x1000, kRxBufBytes = 0x800;
 inline constexpr uint32_t kWmBufs = 0x4000, kFwdlBufs = 0x10000, kRxMcuBufs = 0x20000, kRxDataBufs = 0x30000;
-inline constexpr uint32_t kPoolBytes = 0x40000; /* q8b_layout.h MQ8B_WIFI_DMA_BYTES */
+inline constexpr uint32_t kPoolBytes = 0x40000; /* what every loader reserves */
+/* A loader that reserves more says so at the start of the memory (q8b_layout.h). Then the data ring and the frame
+ * buffers move behind the first kPoolBytes and are large enough for block-ack windows of 64 frames. */
+inline constexpr uint32_t kPoolLargeBytes = 0x100000;
+inline constexpr uint64_t kPoolMagic = 0x3142414d44494d57ull; /* q8b_layout.h MQ8B_WIFI_DMA_MAGIC */
+inline constexpr uint32_t kRxLargeEntries = 128, kTxFramesMax = 128;
+inline constexpr uint32_t kTxBufsLarge = 0x40000, kRxDataLarge = 0x80000;
+/* How much of the DMA memory to use, from its first two words; `wanted`: the caller has use for more. */
+uint32_t pool_bytes(uint64_t magic, uint64_t size, bool wanted) noexcept;
 /* The data ring holds only descriptors of frames; the frames wait in the download ring's buffers, which are idle
  * once the firmware runs, until the card says it is done with them. */
 inline constexpr uint32_t kTxdBufs = 0xc000, kTxdBufBytes = 0x100, kTxFrames = 32, kTxFrameBytes = 0x800;
@@ -59,6 +67,7 @@ struct Dev {
     Pool pool;
     Ring wm, fwdl, data_tx, rx_mcu, rx_data;
     uint8_t seq, scan_seq;
+    uint32_t tx_frames, tx_bufs; /* data frames the card can hold at once, and where; set by dma_start */
 };
 
 /* Resets the Wi-Fi subsystem and waits for it to come back (Linux mt792x_wfsys_reset). */

@@ -21,6 +21,8 @@ Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connec
 Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bool ht = false) noexcept;
 /* The card acknowledges the access point's aggregates of `tid`, up to `window` frames from `ssn`. */
 Err sta_rx_ba(Dev &dev, uint8_t tid, uint16_t ssn, uint16_t window) noexcept;
+/* The card aggregates our frames of `tid` from `ssn`, `window` at most (mt7925_mcu_uni_tx_ba); off: stops. */
+Err sta_tx_ba(Dev &dev, uint8_t tid, uint16_t ssn, uint16_t window, bool on) noexcept;
 Err sta_remove(Dev &dev) noexcept;
 /* The access point's channel access parameters, after the association (mt7925_mcu_set_tx). */
 Err set_edca(Dev &dev, const wlan::Edca (&ac)[4]) noexcept;
@@ -35,12 +37,17 @@ Err roc_abort(Dev &dev) noexcept;
 
 /* Frames given to the card and not yet given back. */
 struct Tx {
-    uint32_t busy;               /* a bit per frame buffer */
-    uint32_t age[kTxFrames];     /* ticks since it was queued */
+    uint32_t busy[kTxFramesMax / 32]; /* a bit per frame buffer */
+    uint32_t in_card;                 /* bits set */
+    uint16_t age[kTxFramesMax];       /* ticks since it was queued */
     uint32_t sent, full, reclaimed;
     /* for the report: how many ticks the card kept frames (0, 1-2, 3-9, 10-99, more), the most it had at once;
      * status_every: every so many data frames ask what the card did with one (0: never) */
     uint32_t done_ms[5], most_busy, status_every, data_frames;
+    /* `probe`: the next data frame asks for its status, which names its sequence number; since_probe: data frames
+     * queued after it */
+    bool probe;
+    uint32_t since_probe;
 };
 /* An 802.11 management frame at the basic rate `rate`. */
 Err send_mgmt(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint8_t rate) noexcept;

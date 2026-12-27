@@ -31,6 +31,11 @@ inline constexpr uint32_t kJoinTries = 3, kJoinWaitMs = 300, kRocMs = 4000, kTxL
  * be told from a new one, so such frames are dropped and counted (no_pn). */
 inline constexpr bool kRequirePn = true;
 
+/* Our own block-ack session (TID 0): after kTxBaAfter data frames with keys in, the card is asked for the
+ * sequence number of one, then the access point for the session. At most kTxBaTries requests per association. */
+inline constexpr uint32_t kTxBaAfter = 16, kTxBaWaitMs = 1000, kTxBaPauseMs = 5000, kTxBaTries = 5;
+enum class TxBa : uint8_t { kIdle, kProbe, kAsked, kOn };
+
 struct LinkHost {
     void *ctx;
     void (*eapol)(void *ctx, const uint8_t *frame, uint32_t len); /* Ethernet frames */
@@ -73,6 +78,20 @@ struct Link {
         uint8_t dialog, tid;
         uint16_t ssn, size;
     } addba; /* answered by the next poll() */
+    struct {
+        TxBa state;
+        uint8_t dialog, tries;
+        uint16_t ssn, window, sn; /* sn: of the frame asked about */
+        bool have_sn;
+        uint32_t wait_ms, frames; /* a timeout or a pause; data frames since the last attempt */
+        struct {
+            bool pending;
+            uint16_t status, size;
+        } answer;  /* to our dialog, for the next poll() */
+        bool stop; /* the access point ended the session */
+        uint32_t asked, taken, refused, timeouts, ignored, stopped;
+    } tx_ba;
+    uint8_t dialogs; /* the last token used */
 };
 
 /* Scans and joins; returns with the link associated (state kAssociated) or down with `fail` set. */

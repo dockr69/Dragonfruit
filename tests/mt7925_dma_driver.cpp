@@ -1,5 +1,6 @@
 /* Scenarios for the DMA rings, the MCU protocol and the firmware download (tests/mt7925_fake.hpp). */
 #include "mt7925_fake.hpp"
+#include "../malum-xlate/q8b/q8b_layout.h"
 
 namespace {
 
@@ -81,6 +82,34 @@ int main(int argc, char **argv) {
             CHECK(r->bufs + r->entries * r->buf_bytes <= kPoolBytes);
         }
         CHECK(dma_stop(d.io) == Err::kOk && !(f.get(kGloCfg) & (kTxDmaEn | kRxDmaEn)));
+    } else if (s == "large_pool") {
+        static_assert(MQ8B_WIFI_DMA_MAGIC == kPoolMagic);
+        CHECK(MQ8B_WIFI_DMA_BYTES == kPoolLargeBytes);
+        CHECK(pool_bytes(kPoolMagic, kPoolLargeBytes, true) == kPoolLargeBytes);
+        CHECK(pool_bytes(kPoolMagic, 2 * kPoolLargeBytes, true) == kPoolLargeBytes);
+        CHECK(pool_bytes(kPoolMagic, kPoolLargeBytes, false) == kPoolBytes); /* not wanted: as before */
+        CHECK(pool_bytes(kPoolMagic, kPoolLargeBytes - 1, true) == kPoolBytes);
+        CHECK(pool_bytes(0, kPoolLargeBytes, true) == kPoolBytes); /* an older loader */
+        started(f, d);
+        CHECK(d.tx_frames == kTxFrames && d.tx_bufs == kFwdlBufs && d.rx_data.entries == kRxEntries);
+        f.mem.assign(kPoolLargeBytes / 4, 0xdeadbeefu);
+        d.pool = {f.mem.data(), kPa, kPoolLargeBytes};
+        CHECK(dma_start(d) == Err::kOk);
+        CHECK(d.tx_frames == kTxFramesMax && d.tx_bufs == kTxBufsLarge);
+        CHECK(d.rx_data.entries == kRxLargeEntries && d.rx_data.bufs == kRxDataLarge);
+        CHECK(d.rx_mcu.entries == kRxEntries && d.rx_mcu.bufs == kRxMcuBufs);
+        CHECK(d.tx_bufs + d.tx_frames * kTxFrameBytes <= d.rx_data.bufs);
+        const Ring *const rings[] = {&d.wm, &d.fwdl, &d.data_tx, &d.rx_mcu, &d.rx_data};
+        for (const Ring *r : rings) {
+            CHECK(r->bufs + r->entries * r->buf_bytes <= kPoolLargeBytes);
+            CHECK(r->desc + r->entries * kDescBytes <= kWmBufs);
+            for (const Ring *o : rings)
+                CHECK(o == r || o->desc + o->entries * kDescBytes <= r->desc ||
+                      r->desc + r->entries * kDescBytes <= o->desc);
+        }
+        CHECK(f.get(d.rx_data.regs + 8) == kRxLargeEntries - 1);
+        d.pool.pa = (1ull << 32) - kPoolBytes; /* the large one must end below 4 GiB too */
+        CHECK(dma_start(d) == Err::kBadPool);
     } else if (s == "rings_refused") {
         d.pool.pa = 0x100000000ull;
         CHECK(dma_start(d) == Err::kBadPool);

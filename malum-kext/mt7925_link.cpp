@@ -39,6 +39,11 @@ void forget(Link &l) noexcept {
 void down(Link &l, LinkFail why) noexcept {
     l.ht = false;
     l.addba.pending = false;
+    l.tx_ba.state = TxBa::kIdle;
+    l.tx_ba.tries = 0;
+    l.tx_ba.wait_ms = l.tx_ba.frames = 0;
+    l.tx_ba.answer.pending = l.tx_ba.stop = false;
+    l.tx.probe = false;
     if (l.reorder) reorder_stop(*l.reorder, nullptr, nullptr);
     if (l.state == LinkState::kDown) return;
     l.state = LinkState::kDown;
@@ -104,22 +109,99 @@ bool may_reorder(const Link &l, const RxFrame &rx) noexcept {
 /* The access point wants to aggregate: TID 0 is accepted, others are declined and arrive one by one. */
 void answer_addba(Link &l) noexcept {
     l.addba.pending = false;
+    const uint32_t ours = l.dev->rx_data.entries == kRxLargeEntries ? kBaSlots : kBaWindow;
     const bool take_it = l.addba.tid == 0;
-    const uint16_t window =
-        static_cast<uint16_t>(l.addba.size && l.addba.size < kBaWindow ? l.addba.size : kBaWindow);
+    const uint16_t window = static_cast<uint16_t>(l.addba.size && l.addba.size < ours ? l.addba.size : ours);
     if (take_it) {
         reorder_stop(*l.reorder, reordered, &l);
         if (sta_rx_ba(*l.dev, 0, l.addba.ssn, window) != Err::kOk) { /* unanswered: asked again */
             ++l.addba_failed;
             return;
         }
-        reorder_start(*l.reorder, l.addba.ssn);
+        reorder_start(*l.reorder, l.addba.ssn, window);
     }
     ++(take_it ? l.addba_taken : l.addba_declined);
     uint8_t frame[wlan::kMgmtMax];
     const uint32_t n = wlan::build_addba_response(frame, l.own, l.bss.bssid, l.addba.dialog, l.addba.tid,
                                                   take_it ? 0 : kStatusDeclined, take_it ? window : 0);
     (void)send_mgmt(*l.dev, l.tx, frame, n, l.bss.band == wlan::kBand2g ? kRateCck1 : kRateOfdm6);
+}
+
+/* The attempt is over: a pause before the next. */
+void tx_ba_pause(Link &l) noexcept {
+    l.tx_ba.state = TxBa::kIdle;
+    l.tx_ba.wait_ms = kTxBaPauseMs;
+    l.tx_ba.frames = 0;
+    l.tx.probe = false;
+}
+
+/* Our own block-ack session: what arrived for it, then the clock. The card's commands are sent from here, never
+ * from inside the loop that empties its rings. */
+void run_tx_ba(Link &l, uint32_t elapsed_ms) noexcept {
+    auto &t = l.tx_ba;
+    if (!l.ht || l.state != LinkState::kUp) return;
+    if (t.stop) {
+        t.stop = false;
+        ++t.stopped;
+        (void)sta_tx_ba(*l.dev, 0, t.ssn, t.window, false);
+        tx_ba_pause(l);
+    }
+    const uint32_t passed = elapsed_ms < t.wait_ms ? elapsed_ms : t.wait_ms;
+    switch (t.state) {
+    case TxBa::kIdle:
+        t.wait_ms -= passed;
+        if (t.wait_ms || t.frames < kTxBaAfter || t.tries >= kTxBaTries) return;
+        t.state = TxBa::kProbe;
+        t.have_sn = false;
+        t.wait_ms = kTxBaWaitMs;
+        l.tx.probe = true;
+        return;
+    case TxBa::kProbe: {
+        if (l.tx.probe) return; /* no frame to ask about yet */
+        if (!t.have_sn) {
+            t.wait_ms -= passed;
+            if (t.wait_ms) return;
+            ++t.tries, ++t.timeouts;
+            tx_ba_pause(l);
+            return;
+        }
+        /* the number after the last frame the card has from us */
+        t.ssn = static_cast<uint16_t>((t.sn + 1u + l.tx.since_probe) & 0xfffu);
+        if (!++l.dialogs) ++l.dialogs;
+        t.dialog = l.dialogs;
+        uint8_t frame[wlan::kMgmtMax];
+        const uint32_t n = wlan::build_addba_request(frame, l.own, l.bss.bssid, t.dialog, 0, kBaSlots, t.ssn);
+        if (send_mgmt(*l.dev, l.tx, frame, n, l.bss.band == wlan::kBand2g ? kRateCck1 : kRateOfdm6) !=
+            Err::kOk)
+            return; /* no buffer: the next pass */
+        ++t.tries, ++t.asked;
+        t.state = TxBa::kAsked;
+        t.answer.pending = false;
+        t.wait_ms = kTxBaWaitMs;
+        return;
+    }
+    case TxBa::kAsked:
+        if (t.answer.pending) {
+            t.answer.pending = false;
+            t.window = static_cast<uint16_t>(t.answer.size < kBaSlots ? t.answer.size : kBaSlots);
+            if (!t.answer.status && t.window && sta_tx_ba(*l.dev, 0, t.ssn, t.window, true) == Err::kOk) {
+                t.state = TxBa::kOn;
+                t.wait_ms = 0;
+                ++t.taken;
+            } else {
+                ++t.refused;
+                tx_ba_pause(l);
+            }
+            return;
+        }
+        t.wait_ms -= passed;
+        if (t.wait_ms) return;
+        ++t.timeouts;
+        tx_ba_pause(l);
+        return;
+    case TxBa::kOn:
+        return;
+    }
 }
 
 /* One received 802.11 or translated frame. `mgmt` receives what the join waits for. */
@@ -172,14 +254,24 @@ void take(Link &l, const uint8_t *buf, uint32_t len, wlan::MgmtInfo *mgmt) noexc
         down(l, LinkFail::kDeauthenticated);
         return;
     }
+    if (m.kind == wlan::Mgmt::kAddbaAnswer) {
+        auto &t = l.tx_ba;
+        if (t.state == TxBa::kAsked && m.dialog == t.dialog && m.tid == 0 && !t.answer.pending)
+            t.answer = {true, static_cast<uint16_t>(m.status || m.immediate ? m.status : 1), m.size};
+        else
+            ++t.ignored;
+        return;
+    }
     if (m.kind == wlan::Mgmt::kAddba || m.kind == wlan::Mgmt::kDelba) {
         /* the access point may ask right behind its association answer, before the join knows it is 802.11n */
         const bool joining = m.kind == wlan::Mgmt::kAddba && l.reorder && l.state == LinkState::kJoining;
         if (!l.ht && !joining) return;
         if (m.kind == wlan::Mgmt::kAddba)
             l.addba = {true, m.dialog, m.tid, m.ssn, m.size}; /* commands wait until the ring is drained */
-        else if (m.tid == 0)
+        else if (m.tid == 0 && m.initiator)
             reorder_stop(*l.reorder, reordered, &l);
+        else if (m.tid == 0 && l.tx_ba.state == TxBa::kOn)
+            l.tx_ba.stop = true; /* the receiver of our aggregates gives the session up */
         return;
     }
     if (m.kind != wlan::Mgmt::kNone) {
@@ -197,18 +289,20 @@ bool drain(Link &l, wlan::MgmtInfo *mgmt, bool *roc_granted) noexcept {
     uint8_t *const buf = l.dev->work->frame;
     Ring *const rings[] = {&l.dev->rx_mcu, &l.dev->rx_data};
     for (Ring *ring : rings)
-        for (uint32_t i = 0; i < kRxEntries; ++i) {
+        for (uint32_t i = 0; i < ring->entries; ++i) {
             uint32_t len = 0;
             if (ring_receive(*l.dev, *ring, buf, kRxBufBytes, len, 0) != Err::kOk) break;
             any = true;
             if (l.diag)
                 diag_buffer(*l.diag, ring == &l.dev->rx_data, buf, len < kRxBufBytes ? len : kRxBufBytes,
-                            l.bss.bssid);
+                            l.bss.bssid, l.own);
             if (ring == &l.dev->rx_data) {
                 if (i + 1 > l.burst) l.burst = i + 1;
-                if (i + 1 == kRxEntries - 1) ++l.ring_full; /* the card had no buffer left */
+                if (i + 1 == ring->entries - 1) ++l.ring_full; /* the card had no buffer left */
             }
             if (len > kRxBufBytes) len = kRxBufBytes;
+            if (l.tx_ba.state == TxBa::kProbe && !l.tx.probe && !l.tx_ba.have_sn)
+                l.tx_ba.have_sn = tx_status_sn(buf, len, kTxsBaPid, l.tx_ba.sn);
             /* events of the firmware carry packet type 7 without the frame flag, which parse_rx refuses */
             RxFrame probe;
             if (ring == &l.dev->rx_mcu && len >= kEventHeader && !parse_rx(buf, len, probe) && !(buf[3] >> 3 == 6)) {
@@ -230,7 +324,7 @@ bool drain(Link &l, wlan::MgmtInfo *mgmt, bool *roc_granted) noexcept {
 /* Takes what the card has decrypted so far off the data ring and drops the unicast frames, held ones included. */
 void discard_unicast(Link &l) noexcept {
     uint8_t *const buf = l.dev->work->frame;
-    for (uint32_t i = 0; i < kRxEntries; ++i) {
+    for (uint32_t i = 0; i < l.dev->rx_data.entries; ++i) {
         uint32_t len = 0;
         if (ring_receive(*l.dev, l.dev->rx_data, buf, kRxBufBytes, len, 0) != Err::kOk) break;
         if (len > kRxBufBytes) len = kRxBufBytes;
@@ -279,7 +373,7 @@ LinkFail associate(Link &l) noexcept {
     l.status = got.status;
     if (got.status || got.algorithm != 0 || got.sequence != 2) return LinkFail::kAuthRefused;
     const bool offer = l.reorder && l.bss.ht && l.bss.wmm;
-    n = wlan::build_assoc(frame, l.own, l.bss, offer);
+    n = wlan::build_assoc(frame, l.own, l.bss, offer, dev.rx_data.entries == kRxLargeEntries);
     if (!exchange(l, frame, n, wlan::Mgmt::kAssoc, got)) return LinkFail::kNoAssoc;
     l.status = got.status;
     if (got.status || !got.aid || got.aid > 2007) return LinkFail::kAssocRefused;
@@ -365,6 +459,7 @@ bool poll(Link &l, uint32_t elapsed_ms) noexcept {
     if (l.ht && l.state != LinkState::kDown) {
         if (l.addba.pending) answer_addba(l);
         reorder_age(*l.reorder, elapsed_ms, reordered, &l);
+        run_tx_ba(l, elapsed_ms);
     }
     for (uint32_t i = 0; i < elapsed_ms && i < kTxLimitMs; ++i)
         tx_age(l.tx, kTxLimitMs);
@@ -379,7 +474,9 @@ Err send(Link &l, const uint8_t *frame, uint32_t len) noexcept {
     if (len < wlan::kEthHeader) return Err::kTooLong;
     const bool eapol = (uint32_t(frame[12]) << 8 | frame[13]) == wlan::kEtherEapol;
     if (l.state != LinkState::kUp && !(eapol && l.state == LinkState::kAssociated)) return Err::kNotReady;
-    return send_data(*l.dev, l.tx, frame, len, l.pairwise_in, l.ht);
+    const Err e = send_data(*l.dev, l.tx, frame, len, l.pairwise_in, l.ht);
+    if (e == Err::kOk && l.ht && l.state == LinkState::kUp) ++l.tx_ba.frames;
+    return e;
 }
 
 Err install_key(Link &l, bool pairwise, uint8_t index, const uint8_t key[16], const uint8_t rsc[6]) noexcept {

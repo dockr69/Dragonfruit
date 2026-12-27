@@ -59,13 +59,13 @@ constexpr uint32_t kInfraStation = 1u | 1u << 16;
 
 Err queue(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint32_t txwi[8]) noexcept {
     uint32_t token = 0;
-    while (token < kTxFrames && (tx.busy & (1u << token)))
+    while (token < dev.tx_frames && (tx.busy[token / 32] & (1u << token % 32)))
         ++token;
-    if (token == kTxFrames) {
+    if (token == dev.tx_frames) {
         ++tx.full;
         return Err::kNoBuffer;
     }
-    const uint32_t at = kFwdlBufs + token * kTxFrameBytes;
+    const uint32_t at = dev.tx_bufs + token * kTxFrameBytes;
     for (uint32_t i = 0; i < len; i += 4) {
         uint32_t word = 0;
         for (uint32_t k = 0; k < 4 && i + k < len; ++k)
@@ -78,15 +78,17 @@ Err queue(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint32_t txwi[8]
     put16(desc + kTxwi, token | 1u << 15); /* the frame's number, which the card returns */
     put32(desc + kTxwi + 8, static_cast<uint32_t>(dev.pool.pa) + at);
     put16(desc + kTxwi + 12, len | 1u << 15); /* the last piece */
-    tx.busy |= 1u << token;
+    tx.busy[token / 32] |= 1u << token % 32;
     tx.age[token] = 0;
-    uint32_t busy = 0;
-    for (uint32_t i = 0; i < kTxFrames; ++i)
-        busy += (tx.busy >> i) & 1u;
-    if (busy > tx.most_busy) tx.most_busy = busy;
+    if (++tx.in_card > tx.most_busy) tx.most_busy = tx.in_card;
     const Err e = ring_send(dev, dev.data_tx, desc, sizeof(desc), nullptr, 0);
     if (e == Err::kOk) ++tx.sent;
     return e;
+}
+
+void release(Tx &tx, uint32_t token) noexcept {
+    tx.busy[token / 32] &= ~(1u << token % 32);
+    --tx.in_card;
 }
 
 /* The words every frame shares (mt7925_mac_write_txwi) */
@@ -186,16 +188,29 @@ Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bo
     return r.send(dev, kUniStaRec);
 }
 
-Err sta_rx_ba(Dev &dev, uint8_t tid, uint16_t ssn, uint16_t window) noexcept {
+namespace {
+
+/* STA_REC_BA (mt7925_mcu_sta_ba): `type` 1 we send the aggregates, 2 we receive them. */
+Err sta_ba(Dev &dev, uint8_t tid, uint8_t type, bool on, uint16_t ssn, uint16_t window) noexcept {
     Record r = sta_record(dev, kWlanPeer, 0);
     if (uint8_t *p = r.add(6, 12)) {
         p[0] = tid;
-        p[1] = 2; /* recipient */
-        p[3] = static_cast<uint8_t>(1u << tid);
+        p[1] = type;
+        p[3] = static_cast<uint8_t>(on ? 1u << tid : 0u);
         put16(p + 4, ssn);
         put16(p + 6, window);
     }
     return r.send(dev, kUniStaRec);
+}
+
+} // namespace
+
+Err sta_rx_ba(Dev &dev, uint8_t tid, uint16_t ssn, uint16_t window) noexcept {
+    return sta_ba(dev, tid, 2, true, ssn, window);
+}
+
+Err sta_tx_ba(Dev &dev, uint8_t tid, uint16_t ssn, uint16_t window, bool on) noexcept {
+    return sta_ba(dev, tid, 1, on, ssn, window);
 }
 
 Err set_edca(Dev &dev, const wlan::Edca (&ac)[4]) noexcept {
@@ -284,6 +299,10 @@ Err send_mgmt(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint8_t rate
     w[2] = (frame[0] >> 4) & 0xfu;                              /* frame type 0 */
     w[3] |= 1u << 28;                                           /* no block ack */
     w[6] |= uint32_t(rate) << 16;
+    /* a block-ack request is marked as such (MT_TX_ADDBA, mt7925_mac_write_txwi_80211) */
+    if (frame[0] == 0xd0 && len > wlan::kMacHeader + 1 && frame[wlan::kMacHeader] == 3 &&
+        !frame[wlan::kMacHeader + 1])
+        w[1] |= 2u << 21;
     return queue(dev, tx, frame, len, w);
 }
 
@@ -294,11 +313,19 @@ Err send_data(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, bool protect
     if ((uint32_t(frame[12]) << 8 | frame[13]) >= 0x600u) w[1] |= 1u << 20; /* Ethernet II */
     w[2] = 2u << 4 | (qos ? 8u : 0u); /* data, or QoS data of TID 0 (mt7925_mac_write_txwi_8023) */
     if (protect) w[3] |= 1u << 1;
-    if (tx.status_every && ++tx.data_frames % tx.status_every == 0) {
-        w[5] = kTxsPid | 1u << 10; /* MT_TXD5_TX_STATUS_HOST */
-        w[3] |= 1u << 28;          /* as Linux does for such a frame: not aggregated */
+    const bool counted = tx.status_every && ++tx.data_frames % tx.status_every == 0, probe = tx.probe;
+    if (probe || counted) {
+        w[5] = (probe ? kTxsBaPid : kTxsPid) | 1u << 10; /* MT_TXD5_TX_STATUS_HOST */
+        w[3] |= 1u << 28;                                /* as Linux does for such a frame: not aggregated */
     }
-    return queue(dev, tx, frame, len, w);
+    const Err e = queue(dev, tx, frame, len, w);
+    if (e == Err::kOk) {
+        if (probe)
+            tx.probe = false, tx.since_probe = 0;
+        else
+            ++tx.since_probe;
+    }
+    return e;
 }
 
 bool tx_done(Tx &tx, const uint8_t *buf, uint32_t len) noexcept {
@@ -315,10 +342,10 @@ bool tx_done(Tx &tx, const uint8_t *buf, uint32_t len) noexcept {
             const uint32_t id = (info >> (15 * i)) & 0x7fffu;
             if (id == 0x7fffu || !left) continue;
             --left;
-            if (id < kTxFrames && (tx.busy & (1u << id))) {
+            if (id < kTxFramesMax && (tx.busy[id / 32] & (1u << id % 32))) {
                 const uint32_t ms = tx.age[id];
                 ++tx.done_ms[ms == 0 ? 0 : ms < 3 ? 1 : ms < 10 ? 2 : ms < 100 ? 3 : 4];
-                tx.busy &= ~(1u << id);
+                release(tx, id);
             }
         }
     }
@@ -326,9 +353,9 @@ bool tx_done(Tx &tx, const uint8_t *buf, uint32_t len) noexcept {
 }
 
 void tx_age(Tx &tx, uint32_t limit) noexcept {
-    for (uint32_t i = 0; i < kTxFrames; ++i)
-        if ((tx.busy & (1u << i)) && ++tx.age[i] >= limit) {
-            tx.busy &= ~(1u << i);
+    for (uint32_t i = 0; tx.in_card && i < kTxFramesMax; ++i)
+        if ((tx.busy[i / 32] & (1u << i % 32)) && ++tx.age[i] >= limit) {
+            release(tx, i);
             ++tx.reclaimed;
         }
 }

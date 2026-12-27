@@ -67,7 +67,7 @@ IOReturn h_output_start(void *, void *iface, IOOptionBits) noexcept {
     kpi_IOLockLock(g_lock);
     mt::Link &l = *g_control->link;
     for (;;) {
-        if (l.tx.busy == 0xffffffffu) {
+        if (l.tx.in_card >= l.dev->tx_frames) {
             g_stalled = true;
             status = kIOReturnNoResources;
             break;
@@ -324,12 +324,12 @@ void run() noexcept {
         }
         mt::Link &l = *g_control->link;
         g_input = false;
-        const uint32_t held = l.tx.busy;
-        if (mt::poll(l, waited) || l.tx.busy) busy = kBusyTurns;
+        const uint32_t held = l.tx.in_card;
+        if (mt::poll(l, waited) || l.tx.in_card) busy = kBusyTurns;
         const mt::LinkState state = l.state;
         const mt::LinkFail fail = l.fail;
         const uint16_t reason = l.reason;
-        const bool input = g_input, wake = g_stalled && l.tx.busy != held;
+        const bool input = g_input, wake = g_stalled && l.tx.in_card != held;
         if (wake) g_stalled = false;
         const uint32_t replayed = l.replayed, no_pn = l.no_pn, bad = l.bad, unprotected = l.unprotected,
                        delivered = l.delivered, lost = l.beacon_loss, sent = l.tx.sent, reclaimed = l.tx.reclaimed, first1 = l.first_bad[1],
