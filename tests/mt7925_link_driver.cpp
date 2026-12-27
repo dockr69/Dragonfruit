@@ -375,6 +375,51 @@ int main(int argc, char **argv) {
         for (const auto &[off, v] : w.f.reg)
             last = last || v == (1u << 31 | 1u << 16 | 25u);
         CHECK(last);
+    } else if (s == "wide") {
+        /* an 802.11ac network at 80 MHz on channel 36: what the card is told, and what it is told when the answer
+         * has no VHT or the driver may not use it */
+        Bytes caps(26, 0), op(22, 0), ies = element(48, rsn_body({2}));
+        caps[0] = 0x6f, caps[2] = 0x17, caps[3] = caps[4] = 0xff;
+        op[0] = 36, op[1] = 1 | 4;
+        const Bytes ht = element(45, caps),
+                    vht = element(191, {0x32, 0, 0x80, 0x03, 0xfa, 0xff, 0, 0, 0xfa, 0xff, 0, 0});
+        for (const Bytes &e : {ht, element(61, op), vht, element(192, {1, 42, 0, 0xfc, 0xff}),
+                               element(221, {0x00, 0x50, 0xf2, 2, 1, 1, 0})})
+            ies.insert(ies.end(), e.begin(), e.end());
+        w.air = rx_buffer(beacon(1, "net", 36, true, ies), 36, -50);
+        l.reorder = &g_reorder;
+        const auto tlv = [&](uint16_t cid, size_t head, unsigned tag) {
+            Bytes found; /* the last one of that kind */
+            for (const auto &[c, p] : w.uni)
+                for (size_t at = head; c == cid && at + 4 <= p.size(); at += p[at + 2] | p[at + 3] << 8)
+                    if ((p[at] | p[at + 1] << 8) == static_cast<int>(tag))
+                        found.assign(p.begin() + at + 4, p.begin() + at + (p[at + 2] | p[at + 3] << 8));
+            return found;
+        };
+        const auto run = [&](bool wide, const Bytes &answer) {
+            leave(l);
+            w.uni.clear();
+            l.wide = wide, w.assoc_extra = answer;
+            join_net(l);
+            CHECK(l.state == LinkState::kAssociated && l.ht);
+        };
+        Bytes both = ht;
+        both.insert(both.end(), vht.begin(), vht.end());
+        run(true, both);
+        Bytes rlm = tlv(kUniBssInfo, 4, 2);
+        CHECK(rlm[0] == 36 && rlm[1] == 42 && rlm[3] == 2 && rlm[6] == 4 && rlm[7] == 1 && rlm[8] == 2);
+        CHECK(tlv(kUniBssInfo, 4, 0)[21] == (1 | 16 | 32));
+        Bytes phy = tlv(kUniStaRec, 8, 0x15);
+        CHECK(phy[2] == (8 | 16 | 32) && phy[6] == 7 && phy[3] == (0x14 | 3));
+        CHECK((tlv(kUniStaRec, 8, 10) == Bytes{0x32, 0, 0x80, 0x03, 0xfa, 0xff, 0xfa, 0xff, 0, 0, 0, 0}));
+        CHECK(tlv(kUniStaRec, 8, 7)[8] == (2 | 2 << 4));
+        run(true, ht); /* no VHT in the answer: 802.11n, and not wider than that allows */
+        rlm = tlv(kUniBssInfo, 4, 2);
+        CHECK(rlm[1] == 36 && rlm[3] == 0 && tlv(kUniStaRec, 8, 10).empty());
+        run(false, both);
+        rlm = tlv(kUniBssInfo, 4, 2);
+        CHECK(rlm[1] == 36 && rlm[3] == 0 && !rlm[6] && !rlm[7] && tlv(kUniStaRec, 8, 10).empty());
+        CHECK(tlv(kUniStaRec, 8, 0x15)[2] == (8 | 16));
     } else if (s == "tx_status") {
         join_net(l);
         up(l, false);

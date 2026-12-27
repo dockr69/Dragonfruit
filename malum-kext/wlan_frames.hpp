@@ -29,6 +29,9 @@ enum class Security : uint8_t { kOpen, kWep, kWpa, kWpa2Psk, kWpa3Sae, kWpa2Wpa3
 const char *security_name(Security s) noexcept;
 
 inline constexpr uint32_t kRsnMax = 64;
+/* Channel width, as the card and Linux (IEEE80211_STA_RX_BW_*) number them */
+enum class Width : uint8_t { k20, k40, k80, k160 };
+
 struct Bss {
     uint8_t bssid[6];
     uint8_t ssid[32];
@@ -45,7 +48,18 @@ struct Bss {
     bool ht, wmm;
     uint16_t ht_capability;
     uint8_t ht_ampdu, ht_mcs[2]; /* A-MPDU parameters; the streams 1 and 2 it receives */
+    /* the channel's width and the number of its centre; 20 MHz where the elements contradict each other */
+    Width width;
+    uint8_t centre;
+    /* 802.11ac, from the VHT capabilities: two bits per stream in the maps, 3 for "not supported" */
+    bool vht;
+    uint32_t vht_capability;
+    uint16_t vht_rx_map, vht_tx_map;
 };
+/* What is left of `bss` for an 802.11n station in 20 MHz. */
+void narrow(Bss &bss) noexcept;
+/* The highest rate of two streams in Mbit/s: 802.11n (up to 40 MHz), or 802.11ac. */
+uint32_t link_mbps(Width width, bool vht) noexcept;
 /* A beacon or probe response, from the frame control field on. */
 bool parse_beacon(const uint8_t *frame, uint32_t len, Bss &bss) noexcept;
 
@@ -57,7 +71,7 @@ void build_rsn(uint8_t out[kRsnElement]) noexcept;
 bool joinable(const Bss &bss) noexcept;
 
 /* Management frames of the join, from the frame control on; `out` needs kMgmtMax bytes; returns the length. */
-inline constexpr uint32_t kMgmtMax = 160;
+inline constexpr uint32_t kMgmtMax = 256;
 uint32_t build_auth(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6]) noexcept;
 uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &bss, bool ht = false,
                      bool long_ampdu = false) noexcept;
@@ -79,7 +93,7 @@ struct Edca {
 struct MgmtInfo {
     Mgmt kind;
     uint16_t status, aid, reason, algorithm, sequence;
-    bool ht;       /* an association answer with HT capabilities */
+    bool ht, vht;  /* an association answer with HT, and with VHT capabilities */
     bool has_edca; /* and with WMM parameters, by access category: best effort, background, video, voice */
     Edca edca[4];
     uint8_t dialog, tid;       /* block ack */

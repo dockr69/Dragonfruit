@@ -52,6 +52,12 @@ class Drivers(unittest.TestCase):
     def test_scan_table(self):
         self.run_scenario(self.parsers, "table")
 
+    def test_wide_channel_commands(self) -> None:
+        self.run_scenario(self.link, "wide")
+
+    def test_channel_widths(self) -> None:
+        self.run_scenario(self.parsers, "widths")
+
     def test_join_frames(self):
         self.run_scenario(self.parsers, "join")
 

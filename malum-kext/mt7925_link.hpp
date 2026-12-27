@@ -82,6 +82,7 @@ struct Link {
     /* what the firmware said about block acks, and replayed frames marked as sent again */
     uint32_t fw_rx_add, fw_rx_delete, fw_tx_add, fw_tx_window, repeats;
     bool own_tx_ba; /* also ask for a session of our own (malum_q8b_wifi_ht=2) */
+    bool wide;      /* use the network's channel width and 802.11ac (malum_q8b_wifi_ht=3) */
     struct {
         TxBa state;
         uint8_t dialog, tries;

@@ -7,7 +7,8 @@ namespace {
 
 constexpr uint8_t kIeHtCapability = 45, kCategoryBlockAck = 3;
 constexpr uint8_t kIeSsid = 0, kIeDsParams = 3, kIeRsn = 48, kIeHtOperation = 61, kIeVendor = 221,
-                  kIeExtension = 255, kExtHeOperation = 36;
+                  kIeVhtCapability = 191, kIeVhtOperation = 192, kIeExtension = 255, kExtHeOperation = 36;
+constexpr uint16_t kHt40 = 1u << 1, kHtShortGuard40 = 1u << 6, kHtLdpc = 1u << 0;
 constexpr uint16_t kCapPrivacy = 1u << 4;
 
 uint32_t le16(const uint8_t *p) noexcept {
@@ -100,6 +101,56 @@ bool parse_rsn(const uint8_t *body, uint32_t len, Rsn &rsn) noexcept {
     return true;
 }
 
+namespace {
+
+/* Whether a channel of `span` channel numbers around `centre` holds the 20 MHz channel `primary`. */
+bool holds(uint32_t centre, uint32_t primary, uint32_t span) noexcept {
+    const uint32_t apart = centre > primary ? centre - primary : primary - centre;
+    return centre && apart < span / 2 && (apart & 3u) == 2;
+}
+
+/* IEEE 802.11-2020 9.4.2.56 (HT operation), 9.4.2.158 (VHT operation) and table 11-23. Channel numbers count in
+ * 5 MHz. 40 MHz at 2.4 GHz is left out: it takes most of that band. */
+void find_width(const uint8_t *ies, uint32_t size, Bss &bss) noexcept {
+    bss.width = Width::k20;
+    bss.centre = bss.channel;
+    uint32_t n = 0;
+    const uint8_t *op = find_element(ies, size, kIeHtOperation, n);
+    if (!op || n < 2 || op[0] != bss.channel || bss.channel < 36 || !(bss.ht_capability & kHt40)) return;
+    const uint32_t side = op[1] & 3u;
+    if (!(op[1] & 4u) || (side != 1 && side != 3)) return;
+    const uint32_t centre = side == 1 ? bss.channel + 2u : bss.channel - 2u;
+    /* the pairs start at 36 and at 149: 36+40, 44+48, ..., 149+153 */
+    const uint32_t lower = centre - 2u;
+    if ((lower - (lower >= 149 ? 149u : 36u)) % 8u) return;
+    bss.width = Width::k40;
+    bss.centre = static_cast<uint8_t>(centre);
+    const uint8_t *const vht = bss.vht ? find_element(ies, size, kIeVhtOperation, n) : nullptr;
+    if (!vht || n < 5) return;
+    const uint32_t first = vht[1], second = vht[2], apart = first > second ? first - second : second - first;
+    if (vht[0] == 1 && holds(first, bss.channel, 16)) {
+        const bool wide = second && apart == 8 && holds(second, bss.channel, 32);
+        bss.width = wide ? Width::k160 : Width::k80;
+        bss.centre = vht[wide ? 2 : 1];
+    } else if (vht[0] == 2 && holds(first, bss.channel, 32)) {
+        bss.width = Width::k160;
+        bss.centre = vht[1];
+    }
+}
+
+} // namespace
+
+void narrow(Bss &bss) noexcept {
+    bss.width = Width::k20;
+    bss.centre = bss.channel;
+    bss.vht = false;
+}
+
+uint32_t link_mbps(Width width, bool vht) noexcept {
+    static constexpr uint16_t kHt[] = {144, 300, 300, 300}, kVht[] = {173, 400, 866, 1733};
+    return (vht ? kVht : kHt)[static_cast<uint8_t>(width)];
+}
+
 bool parse_beacon(const uint8_t *frame, uint32_t len, Bss &bss) noexcept {
     bss = {};
     if (len < kMacHeader + kBeaconFixed || (frame[0] != 0x80 && frame[0] != 0x50)) return false;
@@ -149,6 +200,14 @@ bool parse_beacon(const uint8_t *frame, uint32_t len, Bss &bss) noexcept {
         bss.ht_ampdu = e[2];
         bss.ht_mcs[0] = e[3], bss.ht_mcs[1] = e[4];
     }
+    /* some access points offer VHT rates at 2.4 GHz too, which no standard describes */
+    if (bss.ht && bss.channel >= 36 && (e = find_element(ies, size, kIeVhtCapability, n)) && n >= 12) {
+        bss.vht = true;
+        bss.vht_capability = le16(e) | le16(e + 2) << 16;
+        bss.vht_rx_map = static_cast<uint16_t>(le16(e + 4));
+        bss.vht_tx_map = static_cast<uint16_t>(le16(e + 8));
+    }
+    find_width(ies, size, bss);
     bss.security = bad_rsn && !bss.rsn.present ? Security::kOther : classify(bss, wpa1);
     if (bad_rsn) bss.rsn = {};
     return true;
@@ -227,10 +286,23 @@ uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &b, bool ht, 
     out[at++] = kIeHtCapability, out[at++] = 26;
     for (int i = 0; i < 26; ++i)
         out[at + i] = 0;
-    put16(out + at, 0x002c);
+    const bool wide = b.width != Width::k20;
+    put16(out + at, 0x002c | (wide ? kHt40 | kHtShortGuard40 : 0) | (wide || b.vht ? kHtLdpc : 0));
     out[at + 2] = !long_ampdu ? 0x12 : b.band == kBand2g ? 0x0f : 0x03;
     out[at + 3] = out[at + 4] = 0xff;
     at += 26;
+    if (b.vht) {
+        /* MPDUs up to 3895 bytes, LDPC, short guard interval at 80 MHz (and 160), A-MPDU up to what the receive
+         * ring holds: 2^(13 + n) - 1 bytes. Two streams with MCS 0 to 9 both ways. No beamforming. */
+        const bool full = b.width == Width::k160;
+        const uint32_t cap =
+            (full ? 1u << 2 | 1u << 6 : 0u) | 1u << 4 | 1u << 5 | (long_ampdu ? 3u : 2u) << 23;
+        out[at++] = kIeVhtCapability, out[at++] = 12;
+        put16(out + at, cap & 0xffffu), put16(out + at + 2, cap >> 16);
+        put16(out + at + 4, 0xfffa), put16(out + at + 6, 0);
+        put16(out + at + 8, 0xfffa), put16(out + at + 10, 0);
+        at += 12;
+    }
     static constexpr uint8_t kWmmInfo[] = {221, 7, 0x00, 0x50, 0xf2, 2, 0, 1, 0};
     copy(out + at, kWmmInfo, sizeof(kWmmInfo));
     return at + sizeof(kWmmInfo);
@@ -329,6 +401,7 @@ MgmtInfo parse_mgmt(const uint8_t *frame, uint32_t len, const uint8_t own[6], co
         m.aid = static_cast<uint16_t>(le16(body + 4) & 0x3fffu);
         uint32_t bytes = 0;
         m.ht = find_element(body + 6, n - 6, kIeHtCapability, bytes) && bytes >= 26;
+        m.vht = m.ht && find_element(body + 6, n - 6, kIeVhtCapability, bytes) && bytes >= 12;
         m.has_edca = wmm_parameters(body + 6, n - 6, m.edca);
     } else if (frame[0] == 0xc0 || frame[0] == 0xa0) {
         m.kind = frame[0] == 0xc0 ? Mgmt::kDeauth : Mgmt::kDisassoc;

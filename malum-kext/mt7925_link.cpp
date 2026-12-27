@@ -420,6 +420,10 @@ LinkFail associate(Link &l) noexcept {
     l.status = got.status;
     if (got.status || !got.aid || got.aid > 2007) return LinkFail::kAssocRefused;
     l.ht = offer && got.ht;
+    if (l.bss.vht && !got.vht) {
+        l.bss.vht = false;
+        if (l.bss.width > wlan::Width::k40) wlan::narrow(l.bss);
+    }
     /* in Linux's order (mt7925_mac_link_sta_assoc): the BSS, the station's admission counts, the station */
     if (bss_update(dev, l.bss, l.own, true, l.ht) != Err::kOk || wtbl_clear(dev.io, kWlanPeer) != Err::kOk ||
         sta_update(dev, l.bss, true, got.aid, l.ht) != Err::kOk)
@@ -478,6 +482,7 @@ void join_bss(Link &l, const wlan::Bss &bss) noexcept {
     l.reason = l.status = 0;
     l.signal = 0;
     l.bss = bss;
+    if (!l.wide) wlan::narrow(l.bss);
     l.state = LinkState::kJoining;
     l.dev->stray = stray;
     l.dev->stray_context = &l;

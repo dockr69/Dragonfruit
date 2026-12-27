@@ -128,8 +128,8 @@ Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connec
         put16(p + 16, kWlanSelf);
         put16(p + 18, bss.interval ? bss.interval : 100);
         p[20] = 1;                   /* DTIM period */
-        /* B and G, or A, and their 802.11n forms */
-        p[21] = static_cast<uint8_t>(g ? 2 | 4 | (ht ? 8 : 0) : 1 | (ht ? 16 : 0));
+        /* B and G, or A, and their 802.11n and ac forms */
+        p[21] = static_cast<uint8_t>(g ? 2 | 4 | (ht ? 8 : 0) : 1 | (ht ? 16 : 0) | (ht && bss.vht ? 32 : 0));
         put16(p + 22, kWlanPeer);
         put16(p + 24, g ? 1 : 3);    /* basic PHY: ERP or OFDM */
     }
@@ -146,8 +146,15 @@ Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connec
         p[8] = 0xff, p[9] = 0xff;
     }
     if (uint8_t *p = r.add(23, 12)) p[0] = 1, put16(p + 4, 9); /* slot time */
-    if (uint8_t *p = r.add(2, 12)) { /* the channel, 20 MHz */
+    if (uint8_t *p = r.add(2, 12)) {                           /* the channel (mt7925_mcu_bss_rlm_tlv) */
+        const bool wide = ht && bss.width != wlan::Width::k20;
         p[0] = p[1] = bss.channel;
+        if (wide) {
+            p[1] = bss.centre;
+            p[3] = static_cast<uint8_t>(bss.width);
+            p[6] = 4;                                /* 40 MHz allowed */
+            p[7] = bss.channel < bss.centre ? 1 : 3; /* the primary channel is below or above the centre */
+        }
         p[4] = p[5] = 2; /* both antennas */
         p[8] = bss.band;
     }
@@ -155,7 +162,7 @@ Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connec
 }
 
 Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bool ht) noexcept {
-    const bool g = bss.band == wlan::kBand2g;
+    const bool g = bss.band == wlan::kBand2g, vht = ht && bss.vht;
     Record r = sta_record(dev, kWlanPeer, 0);
     if (uint8_t *p = r.add(0, 16)) {
         put32(p, kInfraAccessPoint);
@@ -167,16 +174,31 @@ Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bo
     }
     if (uint8_t *p = r.add(0x15, 8)) {
         put16(p, g ? 0xfu : 0x15u); /* basic rates as places in the band's table: 6, 12 and 24 Mbit/s */
-        p[2] = static_cast<uint8_t>((g ? 1 | 2 : 8) | (ht ? 16 : 0)); /* HR-DSSS and ERP, or OFDM; HT */
-        if (ht) p[3] = bss.ht_ampdu & 0x1fu, p[6] = bss.ht_ampdu & 3u;
+        p[2] = static_cast<uint8_t>((g ? 1 | 2 : 8) | (ht ? 16 : 0) |
+                                    (vht ? 32 : 0)); /* HR-DSSS and ERP, or OFDM; HT; VHT */
+        if (ht) {
+            /* the longest A-MPDU it takes, 2^(13 + n) - 1 bytes, and the spacing of the frames in it */
+            const uint32_t longest = vht ? (bss.vht_capability >> 23) & 7u : 0u, by_ht = bss.ht_ampdu & 3u;
+            p[6] = static_cast<uint8_t>(longest > by_ht ? longest : by_ht);
+            p[3] = static_cast<uint8_t>((bss.ht_ampdu & 0x1cu) | (p[6] & 3u));
+        }
     }
     if (ht)
         if (uint8_t *p = r.add(9, 4)) put16(p, bss.ht_capability);
+    if (vht)
+        if (uint8_t *p = r.add(10, 12)) { /* STA_REC_VHT */
+            put32(p, bss.vht_capability);
+            put16(p + 4, bss.vht_rx_map | 0xfff0u); /* we have two streams */
+            put16(p + 6, bss.vht_tx_map | 0xfff0u);
+        }
     if (uint8_t *p = r.add(1, 12)) {
         put16(p, g ? 0x3fcfu : 0x3fc0u); /* legacy rates */
         if (ht) p[2] = bss.ht_mcs[0], p[3] = bss.ht_mcs[1];
     }
-    if (uint8_t *p = r.add(7, 12)) p[0] = associated ? 2 : 0;
+    if (uint8_t *p = r.add(7, 12)) {
+        p[0] = associated ? 2 : 0;
+        if (vht) p[8] = static_cast<uint8_t>(static_cast<uint32_t>(bss.width) | 2u << 4); /* width, streams */
+    }
     if (associated)
         if (uint8_t *p = r.add(0x20, 24)) { /* one link */
             copy(p, bss.bssid, 6);

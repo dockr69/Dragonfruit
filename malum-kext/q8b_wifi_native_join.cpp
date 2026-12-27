@@ -26,8 +26,10 @@ using malum::wifi_native::ScanBss;
 
 constexpr uint64_t kHandshakeUs = 8000000u, kReportUs = 5000000u;
 constexpr uint16_t kReasonUnspecified = 1, kReasonHandshakeTimeout = 15; /* IEEE 802.11 reason codes */
-/* the most the association allows: legacy, or two streams of 802.11n in 20 MHz */
-constexpr uint32_t kLegacyMbps = 54, kHtMbps = 144;
+/* the most the association allows */
+uint32_t top_mbps(const mt7925::Link &l) noexcept {
+    return l.ht ? wlan::link_mbps(l.bss.width, l.bss.vht) : 54u;
+}
 constexpr unsigned kTxPerPass = 32;
 
 /* ---- what macOS is told ---- */
@@ -244,7 +246,7 @@ void remember_access_point(Native &n, const uint8_t (&rsn)[wlan::kRsnElement]) n
     station.active_rsn_len = sizeof(rsn);
     station.cached_rssi = rssi;
     station.cached_noise = 0;
-    station.cached_rate_mbps = n.link.ht ? kHtMbps : kLegacyMbps;
+    station.cached_rate_mbps = top_mbps(n.link);
     station.associated = true;
     kpi_IOLockUnlock(station.lock);
 }
@@ -307,9 +309,11 @@ void join(Native &n, const Join &j) noexcept {
     n.phase = Phase::kHandshake;
     n.deadline_us = now_usec() + kHandshakeUs;
     klog("[Q8B-WIFI-NATIVE] associated (bssid=%04x), waiting for the handshake\n", mac_tag(n.found.bssid));
-    klog("[Q8B-WIFI-NATIVE] link: band=%s GHz channel=%u ap_ht=%u ap_wmm=%u ht=%u edca=%u ps_off=%u\n",
+    klog("[Q8B-WIFI-NATIVE] link: band=%s GHz channel=%u ap_ht=%u ap_wmm=%u ht=%u edca=%u ps_off=%u vht=%u "
+         "width=%u centre=%u\n",
          n.found.band == wlan::kBand2g ? "2.4" : "5", n.found.channel, n.found.ht, n.found.wmm, n.link.ht,
-         n.link.edca_sent, n.link.ps_off);
+         n.link.edca_sent, n.link.ps_off, n.link.ht && n.link.bss.vht,
+         20u << static_cast<unsigned>(n.link.bss.width), n.link.bss.centre);
     post_association(n, n.found.bssid, 0, 0);
     post_link_status(n, n.found.bssid, true, 0);
 }
@@ -542,7 +546,7 @@ void service_report(Native &n) noexcept {
     const int16_t rssi = n.station.cached_rssi;
     kpi_IOLockUnlock(n.station.lock);
     uint8_t message[kLinkQualityBytes];
-    write_link_quality(message, change, rssi, 0, n.link.ht ? kHtMbps : kLegacyMbps);
+    write_link_quality(message, change, rssi, 0, top_mbps(n.link));
     post(n, kMessageLinkQuality, message, sizeof(message));
 }
 

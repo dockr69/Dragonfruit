@@ -62,6 +62,47 @@ void beacons() {
     CHECK(!wlan::parse_rsn(body.data(), static_cast<uint32_t>(body.size()), r));
 }
 
+/* How wide the network's channel is: HT operation, VHT operation, and what a wrong element must not do. */
+void widths() {
+    const auto net = [](uint8_t ch, uint8_t offset, const Bytes &vht_op, bool vht = true) {
+        Bytes op(22, 0);
+        op[0] = ch, op[1] = offset;
+        Bytes cap(26, 0);
+        cap[0] = 0x6f; /* with 40 MHz */
+        Bytes x = element(45, cap);
+        const auto add = [&x](const Bytes &e) { x.insert(x.end(), e.begin(), e.end()); };
+        add(element(61, op));
+        if (vht) add(element(191, {0x32, 0x00, 0x80, 0x03, 0xfa, 0xff, 0, 0, 0xf5, 0xff, 0, 0}));
+        if (!vht_op.empty()) add(element(192, vht_op));
+        wlan::Bss b = parse(beacon(1, "x", ch, false, x));
+        return b;
+    };
+    const auto is = [](const wlan::Bss &b, wlan::Width w, uint8_t centre) {
+        return b.width == w && b.centre == centre;
+    };
+    using wlan::Width;
+    CHECK(is(parse(beacon(1, "x", 36, false)), Width::k20, 36));
+    CHECK(is(net(48, 0, {}), Width::k20, 48));
+    CHECK(is(net(48, 3 | 4, {}), Width::k40, 46) && is(net(44, 1 | 4, {}), Width::k40, 46));
+    CHECK(is(net(48, 3, {}), Width::k20, 48));     /* the network runs at 20 MHz */
+    CHECK(is(net(44, 3 | 4, {}), Width::k20, 44)); /* 44 has its partner above it */
+    CHECK(is(net(1, 1 | 4, {}), Width::k20, 1));   /* 2.4 GHz: not used */
+    CHECK(is(net(48, 7, {0, 0, 0, 0xfc, 0xff}), Width::k40, 46));
+    CHECK(is(net(48, 7, {1, 42, 0, 0xfc, 0xff}), Width::k80, 42));
+    CHECK(is(net(48, 7, {1, 42, 50, 0xfc, 0xff}), Width::k160, 50));
+    CHECK(is(net(48, 7, {2, 50, 0, 0xfc, 0xff}), Width::k160, 50));  /* the older way to say it */
+    CHECK(is(net(48, 7, {1, 42, 155, 0xfc, 0xff}), Width::k80, 42)); /* 80+80: the first half */
+    CHECK(is(net(161, 7, {1, 155, 0, 0xfc, 0xff}), Width::k80, 155));
+    CHECK(is(net(48, 7, {1, 58, 0, 0xfc, 0xff}), Width::k40, 46));        /* not around our channel */
+    CHECK(is(net(48, 7, {1, 42}), Width::k40, 46));                       /* cut short */
+    CHECK(is(net(48, 7, {1, 42, 0, 0xfc, 0xff}, false), Width::k40, 46)); /* no VHT capabilities */
+    const wlan::Bss b = net(48, 7, {1, 42, 0, 0xfc, 0xff});
+    CHECK(b.vht && b.vht_capability == 0x03800032u && b.vht_rx_map == 0xfffa && b.vht_tx_map == 0xfff5);
+    CHECK(wlan::link_mbps(Width::k20, false) == 144 && wlan::link_mbps(Width::k40, false) == 300);
+    CHECK(wlan::link_mbps(Width::k20, true) == 173 && wlan::link_mbps(Width::k40, true) == 400 &&
+          wlan::link_mbps(Width::k80, true) == 866 && wlan::link_mbps(Width::k160, true) == 1733);
+}
+
 void table() {
     static wlan::ScanTable t{};
     wlan::Bss b = parse(beacon(1, "a", 1, false));
@@ -120,6 +161,21 @@ void join_frames() {
     CHECK(wlan::parse_rsn(rsn, len, r) && r.akm == wlan::kAkmPsk && r.group == 4 && r.pairwise == 16);
     b.ssid_len = 32;
     CHECK(wlan::build_assoc(f, own, b) <= wlan::kMgmtMax);
+    /* what is offered grows with the network's channel */
+    b.ht = b.vht = true, b.band = wlan::kBand5g, b.width = wlan::Width::k160;
+    n = wlan::build_assoc(f, own, b, true);
+    CHECK(n < 200);
+    const uint8_t *ht = wlan::find_element(f + 28, n - 28, 45, len);
+    CHECK(ht && len == 26 && ht[0] == 0x6f && !ht[1]);
+    const uint8_t *vht = wlan::find_element(f + 28, n - 28, 191, len);
+    CHECK(vht && len == 12 && vht[0] == 0x74 && vht[3] == 0x01 && vht[4] == 0xfa && vht[8] == 0xfa);
+    b.width = wlan::Width::k80;
+    n = wlan::build_assoc(f, own, b, true);
+    CHECK((vht = wlan::find_element(f + 28, n - 28, 191, len)) && vht[0] == 0x30);
+    wlan::narrow(b);
+    n = wlan::build_assoc(f, own, b, true);
+    CHECK((ht = wlan::find_element(f + 28, n - 28, 45, len)) && ht[0] == 0x2c);
+    CHECK(!wlan::find_element(f + 28, n - 28, 191, len));
 
     Bytes m = {0xb0, 0, 0, 0};
     m.insert(m.end(), own, own + 6), m.insert(m.end(), ap, ap + 6), m.insert(m.end(), ap, ap + 6);
@@ -199,6 +255,8 @@ void fuzz() {
 int main(int argc, char **argv) {
     const std::string s = argc > 1 ? argv[1] : "";
     if (s == "beacons") beacons();
+    else if (s == "widths")
+        widths();
     else if (s == "table") table();
     else if (s == "join") join_frames();
     else if (s == "ethernet") ethernet();
