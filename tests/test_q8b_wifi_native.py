@@ -53,7 +53,7 @@ class TestQ8BWifiNativeWorker(unittest.TestCase):
     def test_cases(self):
         for case in ("order", "off", "scan", "join", "keys", "tx", "address", "bootarg1", "bootarg0", "absent",
                      "notboard", "errlock", "errthread", "errreg", "channels", "scan_results", "scan_filter",
-                     "scan_broken", "elements", "scan_abort", "scan_off", "scan_dropped", "quiesce", "nocard", "announce", "ht", "ht_no_own_tx", "ht_own_tx", "ht_off", "ht_old_ap", "connect", "wpa3", "wpa3_mixed", "password_wpa2", "wpa3_no_downgrade", "wpa3_wrong_password", "wrong_password", "handshake_timeout", "no_answer", "unsupported", "leave", "deauthenticated", "power_off_connected", "scan_connected", "private_address", "abort_join"):
+                     "scan_broken", "elements", "scan_abort", "scan_off", "scan_dropped", "quiesce", "nocard", "announce", "ht", "ht_no_own_tx", "ht_own_tx", "ht_off", "ht_old_ap", "connect", "wpa3", "wpa3_mixed", "password_wpa2", "wpa3_no_downgrade", "forged_beacon", "wpa3_wrong_password", "wrong_password", "handshake_timeout", "no_answer", "unsupported", "leave", "deauthenticated", "power_off_connected", "scan_connected", "private_address", "abort_join"):
             with self.subTest(case):
                 r = subprocess.run([self.exe, case], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

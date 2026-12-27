@@ -145,11 +145,13 @@ void case_connect() {
 }
 
 /* A network that takes WPA2 and WPA3, and macOS gives the password instead of a key. */
-StationEndpoint *join_wpa3(const char *password, bool only_wpa2 = false, uint8_t auth = 0x10) {
+StationEndpoint *join_wpa3(const char *password, bool only_wpa2 = false, uint8_t auth = 0x10,
+                           bool stalls = false) {
     g_wpa3_arg = 1;
     if (!only_wpa2) g_ap.sae_password = "correct horse";
     Bytes ies = element(48, only_wpa2 ? rsn_body({2}) : rsn_body({2, 8}, 0x80));
     ies.insert(ies.end(), {244, 1, 0x20});
+    g_ap.has_rsnxe = true;
     card::g_air.push_back({beacon(1, "test", 36, true, ies), 36, -48});
     StationEndpoint *station = started();
     kpi_IOLockLock(station->lock);
@@ -162,6 +164,11 @@ StationEndpoint *join_wpa3(const char *password, bool only_wpa2 = false, uint8_t
         auth == 0x10 ? 0 : auth; /* 0x1000: SAE, 0x8: WPA2, as macOS asks for both */
     station->join_request[0x15] = auth == 0x10 ? auth : 0;
     kpi_IOLockUnlock(station->lock);
+    if (stalls) { /* the handshake stops behind message 2 */
+        CHECK(wait_for([] { return g_ap.m2.load() == 1; }));
+        usleep(200000); /* longer than message 4 would take */
+        g_clock_skip_us += 9000000;
+    }
     CHECK(wait_for([] { return count_events(kMessageConnectComplete) == 1; }));
     return station;
 }
@@ -184,14 +191,21 @@ void case_wpa3_mixed() {
     (void)join_wpa3("correct horse", false, 0x08);
     CHECK(last_event(kMessageConnectComplete).payload[0] == 0 && g_ap.auths.load() == 2);
 }
+/* PBKDF2-HMAC-SHA1("correct horse", "test", 4096, 32), from Python's hashlib */
+static constexpr uint8_t kCorrectHorse[32] = {
+    0xf7, 0xe2, 0xf1, 0xa9, 0x6b, 0x5a, 0xdf, 0x0e, 0x2c, 0x9b, 0x72, 0xd2, 0x6a, 0x0b, 0x2e, 0xc1,
+    0xb4, 0x5f, 0x48, 0xac, 0xb2, 0xf6, 0xeb, 0x4e, 0x27, 0x83, 0x37, 0x6c, 0xe0, 0x32, 0x79, 0x8c};
 void case_password_wpa2() {
-    /* PBKDF2-HMAC-SHA1("correct horse", "test", 4096, 32), from Python's hashlib */
-    static constexpr uint8_t kKey[32] = {0xf7, 0xe2, 0xf1, 0xa9, 0x6b, 0x5a, 0xdf, 0x0e, 0x2c, 0x9b, 0x72,
-                                         0xd2, 0x6a, 0x0b, 0x2e, 0xc1, 0xb4, 0x5f, 0x48, 0xac, 0xb2, 0xf6,
-                                         0xeb, 0x4e, 0x27, 0x83, 0x37, 0x6c, 0xe0, 0x32, 0x79, 0x8c};
-    std::memcpy(g_ap.pmk, kKey, 32);
+    std::memcpy(g_ap.pmk, kCorrectHorse, 32);
     (void)join_wpa3("correct horse", true, 0x08);
     CHECK(last_event(kMessageConnectComplete).payload[0] == 0 && g_ap.auths.load() == 1);
+}
+/* The beacon hides the network's WPA3 half: message 3 tells, and the connection does not come up. */
+void case_forged_beacon() {
+    std::memcpy(g_ap.pmk, kCorrectHorse, 32);
+    g_ap.offers_sae = true;
+    (void)join_wpa3("correct horse", true, 0x08, true);
+    CHECK(last_event(kMessageConnectComplete).payload[0] == 1 && g_ap.m4.load() == 0);
 }
 /* A request for WPA3 does not end in WPA2, whatever is on the air or in hand. */
 void case_wpa3_no_downgrade() {

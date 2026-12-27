@@ -877,6 +877,8 @@ int main(int argc, char **argv) {
         host::case_wpa3_mixed();
     } else if (!std::strcmp(name, "password_wpa2")) {
         host::case_password_wpa2();
+    } else if (!std::strcmp(name, "forged_beacon")) {
+        host::case_forged_beacon();
     } else if (!std::strcmp(name, "wpa3_no_downgrade")) {
         host::case_wpa3_no_downgrade();
     } else if (!std::strcmp(name, "wpa3_wrong_password")) {

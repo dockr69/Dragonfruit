@@ -321,7 +321,12 @@ bool Wpa2Supplicant::read_group_keys(const uint8_t kek[16], ByteView key_data, A
     if (!aes_key_unwrap(kek, key_data.bytes, key_data.count, plain, bytes, aes_dec)) return false;
     const ByteView data{plain, bytes};
     bool ok = true;
-    if (sae_ && message3) {
+#ifdef MALUM_Q8B
+    const bool compare = sae_ || expects_;
+#else
+    const bool compare = sae_;
+#endif
+    if (compare && message3) {
         // Somebody may have forged the beacons to talk us into something weaker.
         const auto rsn = find_ie(data, 48), rsnxe = find_ie(data, 244);
         ok = rsn.count == peer_rsn_len_ && same_bytes(rsn.bytes, peer_ies_, rsn.count) &&
@@ -346,6 +351,9 @@ bool Wpa2Supplicant::read_group_keys(const uint8_t kek[16], ByteView key_data, A
 
 void Wpa2Supplicant::reset() noexcept {
     sae_ = false;
+#ifdef MALUM_Q8B
+    expects_ = false;
+#endif
     armed_ = false;
     ptk_installed_ = false;
     have_pending_ = false;
@@ -371,6 +379,16 @@ bool Wpa2Supplicant::arm_sae(const uint8_t pmk[32], const StationBss &peer, cons
     copy_b(peer_ies_ + peer_rsn_len_, peer.rsnxe, peer_rsnxe_len_);
     return true;
 }
+
+#ifdef MALUM_Q8B
+void Wpa2Supplicant::expect(const StationBss &peer) noexcept {
+    expects_ = true;
+    peer_rsn_len_ = peer.rsn_bytes;
+    peer_rsnxe_len_ = peer.rsnxe_bytes;
+    copy_b(peer_ies_, peer.rsn, peer_rsn_len_);
+    copy_b(peer_ies_ + peer_rsn_len_, peer.rsnxe, peer_rsnxe_len_);
+}
+#endif
 
 bool Wpa2Supplicant::arm(const uint8_t pmk[32], const uint8_t aa[6], const uint8_t spa[6], ByteView assoc_rsn,
                          uint64_t entropy_seed) noexcept {

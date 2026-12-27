@@ -70,6 +70,8 @@ struct AccessPoint {
     /* WPA3: the exchange is symmetric, so the driver's own code plays the other side; tests/test_wifi_sae.py holds it
      * against an independent one */
     const char *sae_password = nullptr;
+    bool has_rsnxe = false;  /* in the beacon and message 3 */
+    bool offers_sae = false; /* message 3 says so */
     SaeExchange sae;
 
     uint16_t version() const { return sae_password ? 0 : 2; }
@@ -184,8 +186,9 @@ struct AccessPoint {
     }
     /* RFC 3394 with the key encryption key */
     Bytes wrapped(bool with_rsn) {
-        Bytes p = with_rsn ? element(48, sae_password ? rsn_body({2, 8}, 0x80) : rsn_body({2})) : Bytes();
-        if (with_rsn && sae_password) p.insert(p.end(), {244, 1, 0x20}); /* as in the beacon */
+        Bytes p = with_rsn ? element(48, sae_password || offers_sae ? rsn_body({2, 8}, 0x80) : rsn_body({2}))
+                           : Bytes();
+        if (with_rsn && has_rsnxe) p.insert(p.end(), {244, 1, 0x20}); /* as in the beacon */
         if (sae_password) p.insert(p.end(), {0xdd, 28, 0, 15, 172, 9, 4, 0}), p.insert(p.end(), 6 + 16, 5);
         p.insert(p.end(), {0xdd, 22, 0, 15, 172, 1, gtk_index, 0});
         p.insert(p.end(), gtk, gtk + 16);

@@ -347,6 +347,10 @@ void take(Link &l, const uint8_t *buf, uint32_t len, wlan::MgmtInfo *mgmt) noexc
 void ba_news(Link &l, const uint8_t *body, uint32_t len) noexcept {
     /* the access point may ask right behind its association answer, before the join knows it is 802.11n */
     if (l.state == LinkState::kDown || !(l.ht || (l.reorder && l.state == LinkState::kJoining))) return;
+    if (protects(l)) { /* the firmware does not say whether the frame was a protected one */
+        ++l.forged;
+        return;
+    }
     uint32_t at = 0;
     for (BaEvent e{}; next_ba_event(body, len, at, e);) {
         if (e.wlan != kWlanPeer || e.tid >= 16) continue;

@@ -52,6 +52,11 @@ class Wpa2Supplicant {
     // what the access point announced, which message 3 has to repeat.
     bool arm_sae(const uint8_t pmk[32], const StationBss &peer, const uint8_t spa[6], ByteView assoc_ies,
                  uint64_t entropy_seed) noexcept;
+#ifdef MALUM_Q8B
+    // WPA2: what the access point announced, after arm(). Message 3 has to repeat it, as with arm_sae(); otherwise a
+    // forged beacon could hide that the network has WPA3.
+    void expect(const StationBss &peer) noexcept;
+#endif
     bool armed() const noexcept { return armed_; }
     bool ptk_installed() const noexcept { return ptk_installed_; }
 
@@ -85,6 +90,9 @@ class Wpa2Supplicant {
                          Result &out) noexcept;
 
     bool sae_ = false;
+#ifdef MALUM_Q8B
+    bool expects_ = false;
+#endif
     uint8_t peer_ies_[kRsnIeMax + kRsnxeMax]{};
     size_t peer_rsn_len_ = 0, peer_rsnxe_len_ = 0;
     bool armed_ = false;

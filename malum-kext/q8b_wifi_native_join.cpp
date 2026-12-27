@@ -292,6 +292,17 @@ void password_to_pmk(ByteView password, ByteView ssid, uint8_t (&pmk)[32]) noexc
 
 /* ---- SAE (mt7925::SaeHost) ---- */
 
+/* What message 3 has to repeat. */
+malum::wifi_native::StationBss announced(const wlan::Bss &bss) noexcept {
+    malum::wifi_native::StationBss peer{};
+    mem_copy(peer.bssid, bss.bssid, sizeof(peer.bssid));
+    peer.rsn_bytes = bss.rsn_len;
+    mem_copy(peer.rsn, bss.rsn_element, bss.rsn_len);
+    peer.rsnxe_bytes = bss.rsnxe_len;
+    mem_copy(peer.rsnxe, bss.rsnxe, bss.rsnxe_len);
+    return peer;
+}
+
 uint32_t sae_frame(void *context, bool again, const uint8_t *&body) noexcept {
     auto &sae = static_cast<Native *>(context)->sae;
     const ByteView frame = again ? sae.repeat() : sae.frame();
@@ -311,13 +322,7 @@ mt::SaeStep sae_input(void *context, const uint8_t *body, uint32_t len) noexcept
     case SaeExchange::Step::Accepted:
         break;
     }
-    /* message 3 has to repeat what the access point announced */
-    malum::wifi_native::StationBss peer{};
-    mem_copy(peer.bssid, n.found.bssid, sizeof(peer.bssid));
-    peer.rsn_bytes = n.found.rsn_len;
-    mem_copy(peer.rsn, n.found.rsn_element, n.found.rsn_len);
-    peer.rsnxe_bytes = n.found.rsnxe_len;
-    mem_copy(peer.rsnxe, n.found.rsnxe, n.found.rsnxe_len);
+    const malum::wifi_native::StationBss peer = announced(n.found);
     uint8_t rsn[wlan::kOwnRsnMax];
     const uint32_t bytes = wlan::build_rsn(rsn, n.link.proof);
     uint64_t seed = 0;
@@ -373,6 +378,7 @@ void join(Native &n, const Join &j) noexcept {
                                          n.found.sae_h2e, kpi_read_random)
                            : n.wpa2.arm(pmk, n.found.bssid, n.link.own, {rsn, rsn_bytes}, seed);
     erase_secret(pmk, sizeof(pmk));
+    if (ready && !sae && n.found.rsn_len) n.wpa2.expect(announced(n.found)); /* 0: too long to be kept */
     if (!ready) {
         n.sae.reset();
         post_join_failure(n, n.found.bssid);
