@@ -7,7 +7,9 @@ namespace {
 
 constexpr uint8_t kIeHtCapability = 45, kIeRsnxe = 244, kCategoryBlockAck = 3, kCategorySaQuery = 8;
 constexpr uint8_t kIeSsid = 0, kIeDsParams = 3, kIeRsn = 48, kIeHtOperation = 61, kIeVendor = 221,
-                  kIeVhtCapability = 191, kIeVhtOperation = 192, kIeExtension = 255, kExtHeOperation = 36;
+                  kIeVhtCapability = 191, kIeVhtOperation = 192, kIeExtension = 255, kExtHeCapability = 35, kExtHeOperation = 36;
+/* HE PHY capabilities, first byte: 40 and 80 MHz, and 160 MHz, above 2.4 GHz */
+constexpr uint8_t kHe80 = 1u << 2, kHe160 = 1u << 3;
 constexpr uint16_t kHt40 = 1u << 1, kHtShortGuard40 = 1u << 6, kHtLdpc = 1u << 0;
 constexpr uint16_t kCapPrivacy = 1u << 4;
 
@@ -78,6 +80,20 @@ const uint8_t *find_element(const uint8_t *ies, uint32_t size, uint8_t id, uint3
     return nullptr;
 }
 
+const uint8_t *find_extension(const uint8_t *ies, uint32_t size, uint8_t ext, uint32_t &len) noexcept {
+    for (uint32_t at = 0; at < size;) {
+        const uint8_t *const e = find_element(ies + at, size - at, kIeExtension, len);
+        if (!e) break;
+        if (len && e[0] == ext) {
+            --len;
+            return e + 1;
+        }
+        at = static_cast<uint32_t>(e - ies) + len;
+    }
+    len = 0;
+    return nullptr;
+}
+
 bool parse_rsn(const uint8_t *body, uint32_t len, Rsn &rsn) noexcept {
     rsn = {};
     /* everything after the version is optional; the defaults are CCMP and 802.1X */
@@ -102,6 +118,25 @@ bool parse_rsn(const uint8_t *body, uint32_t len, Rsn &rsn) noexcept {
 }
 
 namespace {
+
+/* HE capabilities (802.11-2024 9.4.2.248) and HE operation (9.4.2.249). */
+void find_he(const uint8_t *ies, uint32_t size, Bss &bss) noexcept {
+    uint32_t n = 0;
+    const uint8_t *const cap = find_extension(ies, size, kExtHeCapability, n);
+    if (!cap || n < 21) return;
+    const bool full = cap[6] & kHe160;
+    if (full && n < 25) return;
+    copy(bss.he_mac, cap, 6);
+    copy(bss.he_phy, cap + 6, 11);
+    bss.he_rx_80 = static_cast<uint16_t>(le16(cap + 17));
+    bss.he_rx_160 = full ? static_cast<uint16_t>(le16(cap + 21)) : 0xffff;
+    const uint8_t *const op = find_extension(ies, size, kExtHeOperation, n);
+    if (!op || n < 6) return;
+    bss.he = true;
+    bss.he_packet_extension = op[0] & 7u;
+    bss.he_rts_threshold = static_cast<uint16_t>((le16(op) >> 4) & 0x3ffu);
+    bss.he_color = op[3] & 0x80u ? 0 : op[3] & 0x3fu; /* bit 7: colours are off */
+}
 
 /* Whether a channel of `span` channel numbers around `centre` holds the 20 MHz channel `primary`. */
 bool holds(uint32_t centre, uint32_t primary, uint32_t span) noexcept {
@@ -143,12 +178,13 @@ void find_width(const uint8_t *ies, uint32_t size, Bss &bss) noexcept {
 void narrow(Bss &bss) noexcept {
     bss.width = Width::k20;
     bss.centre = bss.channel;
-    bss.vht = false;
+    bss.vht = bss.he = false;
 }
 
-uint32_t link_mbps(Width width, bool vht) noexcept {
-    static constexpr uint16_t kHt[] = {144, 300, 300, 300}, kVht[] = {173, 400, 866, 1733};
-    return (vht ? kVht : kHt)[static_cast<uint8_t>(width)];
+uint32_t link_mbps(Width width, bool vht, bool he) noexcept {
+    static constexpr uint16_t kHt[] = {144, 300, 300, 300}, kVht[] = {173, 400, 866, 1733},
+                              kHe[] = {286, 573, 1201, 2401};
+    return (he ? kHe : vht ? kVht : kHt)[static_cast<uint8_t>(width)];
 }
 
 bool parse_beacon(const uint8_t *frame, uint32_t len, Bss &bss) noexcept {
@@ -171,16 +207,19 @@ bool parse_beacon(const uint8_t *frame, uint32_t len, Bss &bss) noexcept {
     else if ((e = find_element(ies, size, kIeHtOperation, n)) && n >= 1)
         bss.channel = e[0];
 
-    bool wpa1 = false, bad_rsn = false;
+    bool wpa1 = false, bad_rsn = false, seen_rsn = false;
     for (uint32_t at = 0; size - at >= 2;) {
         const uint32_t id = ies[at], bytes = ies[at + 1];
         if (bytes > size - at - 2) break;
         const uint8_t *body = ies + at + 2;
-        if (id == kIeRsn && !bss.rsn_len && bytes + 2 <= kRsnMax) {
-            copy(bss.rsn_element, ies + at, bytes + 2);
-            bss.rsn_len = static_cast<uint8_t>(bytes + 2);
+        if (id == kIeRsn && !seen_rsn) { /* only the first: what is judged has to be what the handshake compares */
+            seen_rsn = true;
+            bad_rsn = !parse_rsn(body, bytes, bss.rsn);
+            if (bytes + 2 <= kRsnMax) {
+                copy(bss.rsn_element, ies + at, bytes + 2);
+                bss.rsn_len = static_cast<uint8_t>(bytes + 2);
+            }
         }
-        if (id == kIeRsn && !bss.rsn.present && !parse_rsn(body, bytes, bss.rsn)) bad_rsn = true;
         if (id == kIeVendor && bytes >= 4 && body[0] == 0x00 && body[1] == 0x50 && body[2] == 0xf2 && body[3] == 1)
             wpa1 = true;
         if (id == kIeVendor && bytes >= 5 && body[0] == 0x00 && body[1] == 0x50 && body[2] == 0xf2 &&
@@ -212,6 +251,7 @@ bool parse_beacon(const uint8_t *frame, uint32_t len, Bss &bss) noexcept {
         copy(bss.rsnxe, e - 2, n + 2);
         bss.sae_h2e = e[0] & 1u << 5;
     }
+    if (bss.ht) find_he(ies, size, bss);
     find_width(ies, size, bss);
     bss.security = bad_rsn && !bss.rsn.present ? Security::kOther : classify(bss, wpa1);
     if (bad_rsn) bss.rsn = {};
@@ -266,7 +306,7 @@ uint32_t build_rsn(uint8_t *out, Proof proof) noexcept {
 bool joinable(const Bss &b) noexcept {
     return (b.security == Security::kWpa2Psk || b.security == Security::kWpa2Wpa3) && (b.rsn.akm & kAkmPsk) &&
            b.rsn.group == kCipherCcmp && (b.rsn.pairwise & (1u << kCipherCcmp)) &&
-           !(b.rsn.capabilities & kMfpRequired);
+           !(b.rsn.capabilities & kMfpRequired) && b.rsn_len;
 }
 
 bool joinable_sae(const Bss &b) noexcept {
@@ -321,7 +361,7 @@ uint32_t build_sa_query(uint8_t *out, const uint8_t own[6], const uint8_t bssid[
 
 uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &b, bool ht, bool long_ampdu,
                      Proof proof) noexcept {
-    /* without `ht` a legacy station: no aggregation and no block-ack sessions to keep. No VHT or HE yet. */
+    /* without `ht` a legacy station: no aggregation and no block-ack sessions to keep */
     static constexpr uint8_t k2g[] = {0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24};
     static constexpr uint8_t k2gMore[] = {0x30, 0x48, 0x60, 0x6c};
     static constexpr uint8_t k5g[] = {0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c};
@@ -363,6 +403,20 @@ uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &b, bool ht, 
         put16(out + at + 4, 0xfffa), put16(out + at + 6, 0);
         put16(out + at + 8, 0xfffa), put16(out + at + 10, 0);
         at += 12;
+    }
+    if (b.he) {
+        /* As Linux has it for this card (mt7925_init_he_caps), but: no A-MSDU in A-MPDU, no longer A-MPDU than VHT
+         * says, 160 MHz only where it is used, and 16 us of padding instead of a table of thresholds. */
+        static constexpr uint8_t kMac[6] = {0x01, 0x08, 0, 0x02, 0, 0};
+        static constexpr uint8_t kPhy[11] = {0, 0x70, 0xce, 0x12, 0x6d, 0xc0, 0x33, 0x06, 0x4e, 0xbf, 0};
+        const bool full = b.width == Width::k160;
+        out[at++] = kIeExtension, out[at++] = full ? 26 : 22, out[at++] = kExtHeCapability;
+        copy(out + at, kMac, sizeof(kMac));
+        copy(out + at + 6, kPhy, sizeof(kPhy));
+        if (b.band != kBand2g) out[at + 6] = static_cast<uint8_t>(kHe80 | (full ? kHe160 : 0));
+        at += 17;
+        for (int i = 0; i < (full ? 4 : 2); ++i, at += 2)
+            put16(out + at, 0xfffa); /* two streams with MCS 0 to 11: reception, transmission */
     }
     static constexpr uint8_t kWmmInfo[] = {221, 7, 0x00, 0x50, 0xf2, 2, 0, 1, 0};
     copy(out + at, kWmmInfo, sizeof(kWmmInfo));
@@ -487,6 +541,7 @@ MgmtInfo parse_mgmt(const uint8_t *frame, uint32_t len, const uint8_t own[6], co
         uint32_t bytes = 0;
         m.ht = find_element(body + 6, n - 6, kIeHtCapability, bytes) && bytes >= 26;
         m.vht = m.ht && find_element(body + 6, n - 6, kIeVhtCapability, bytes) && bytes >= 12;
+        m.he = m.ht && find_extension(body + 6, n - 6, kExtHeCapability, bytes) && bytes >= 21;
         m.has_edca = wmm_parameters(body + 6, n - 6, m.edca);
     } else if (frame[0] == 0xc0 || frame[0] == 0xa0) {
         m.kind = frame[0] == 0xc0 ? Mgmt::kDeauth : Mgmt::kDisassoc;

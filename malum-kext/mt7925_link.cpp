@@ -70,7 +70,8 @@ Err send_robust(Link &l, uint8_t *frame, uint32_t len) noexcept {
 bool authentic(Link &l, const RxFrame &rx) noexcept {
     if (!protects(l)) return !(rx.data[1] & 0x40);
     const bool sealed = (rx.data[1] & 0x40) && !(rx.data[4] & 1u) && !rx.cipher_mismatch &&
-                        rx.sec_mode == kCipherCcmpMcu && rx.has_pn && pn_of(rx.pn) > l.mgmt_pn;
+                        rx.sec_mode == kCipherCcmpMcu && l.pairwise_in && rx.key_id == 0 &&
+                        rx.wlan_idx == kWlanPeer && rx.has_pn && pn_of(rx.pn) > l.mgmt_pn;
     if (sealed) {
         l.mgmt_pn = pn_of(rx.pn);
         return true;
@@ -519,6 +520,7 @@ LinkFail associate(Link &l) noexcept {
     l.status = got.status;
     if (got.status || !got.aid || got.aid > 2007) return LinkFail::kAssocRefused;
     l.ht = offer && got.ht;
+    l.bss.he = l.bss.he && got.he;
     if (l.bss.vht && !got.vht) {
         l.bss.vht = false;
         if (l.bss.width > wlan::Width::k40) wlan::narrow(l.bss);
@@ -584,6 +586,7 @@ void join_bss(Link &l, const wlan::Bss &bss) noexcept {
     l.signal = 0;
     l.bss = bss;
     if (!l.wide) wlan::narrow(l.bss);
+    if (!l.use_he) l.bss.he = false;
     l.state = LinkState::kJoining;
     l.dev->stray = stray;
     l.dev->stray_context = &l;

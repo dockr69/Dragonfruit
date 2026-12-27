@@ -117,6 +117,7 @@ struct Link {
     uint32_t fw_rx_add, fw_rx_delete, fw_tx_add, fw_tx_window, repeats;
     bool own_tx_ba; /* also ask for a session of our own (malum_q8b_wifi_ht=2) */
     bool wide;      /* use the network's channel width and 802.11ac (malum_q8b_wifi_ht=3) */
+    bool use_he;    /* and 802.11ax (malum_q8b_wifi_ht=4) */
     struct {
         TxBa state;
         uint8_t dialog, tries;

@@ -413,6 +413,30 @@ int main(int argc, char **argv) {
         CHECK(phy[2] == (8 | 16 | 32) && phy[6] == 7 && phy[3] == (0x14 | 3));
         CHECK((tlv(kUniStaRec, 8, 10) == Bytes{0x32, 0, 0x80, 0x03, 0xfa, 0xff, 0xfa, 0xff, 0, 0, 0, 0}));
         CHECK(tlv(kUniStaRec, 8, 7)[8] == (2 | 2 << 4));
+        /* the same network with 802.11ax: used only if asked for, and if the answer has it */
+        const Bytes he_cap = element(255, {35, 1, 2,  3,  4,  5,  6,  4,    8,    9,    10,
+                                           11, 12, 13, 14, 15, 16, 17, 0xfa, 0xff, 0xfa, 0xff}),
+                    he_op = element(255, {36, 0xf4, 0x3f, 0, 0x2a, 0xfc, 0xff});
+        const Bytes plain = w.air;
+        for (const Bytes &e : {he_cap, he_op})
+            ies.insert(ies.end(), e.begin(), e.end());
+        w.air = rx_buffer(beacon(1, "net", 36, true, ies), 36, -50);
+        Bytes three = both;
+        three.insert(three.end(), he_cap.begin(), he_cap.end());
+        run(true, three);
+        CHECK(!l.bss.he && tlv(kUniStaRec, 8, 0x19).empty() && tlv(kUniBssInfo, 4, 5).empty());
+        l.use_he = true;
+        run(true, three);
+        CHECK(l.bss.he && tlv(kUniBssInfo, 4, 0)[21] == (1 | 16 | 32 | 128));
+        CHECK((tlv(kUniBssInfo, 4, 5) == Bytes{0xff, 3, 4, 0, 0xfa, 0xff, 0xfa, 0xff, 0xff, 0xff, 0, 0}));
+        CHECK((tlv(kUniBssInfo, 4, 4) == Bytes{1, 0x2a, 0, 0}));
+        CHECK(tlv(kUniStaRec, 8, 0x15)[2] == (8 | 16 | 32 | 64));
+        CHECK((tlv(kUniStaRec, 8, 0x19) == Bytes{1,  2,  3,  4,  5,  6,  4, 8,    9,    10, 11, 12,
+                                                 13, 14, 15, 16, 17, 2, 0xfa, 0xff, 0, 0, 0, 0}));
+        run(true, both); /* no HE in the answer: 802.11ac */
+        CHECK(!l.bss.he && l.bss.vht && tlv(kUniStaRec, 8, 0x15)[2] == (8 | 16 | 32));
+        l.use_he = false;
+        w.air = plain;
         run(true, ht); /* no VHT in the answer: 802.11n, and not wider than that allows */
         rlm = tlv(kUniBssInfo, 4, 2);
         CHECK(rlm[1] == 36 && rlm[3] == 0 && tlv(kUniStaRec, 8, 10).empty());

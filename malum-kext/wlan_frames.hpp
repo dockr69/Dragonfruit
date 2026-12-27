@@ -42,7 +42,7 @@ struct Bss {
     uint16_t capability, interval;
     Security security;
     Rsn rsn;
-    uint8_t rsn_element[kRsnMax]; /* as sent: the handshake compares it (a longer one is not kept) */
+    uint8_t rsn_element[kRsnMax]; /* as sent: the handshake compares it (a longer one is not kept, nor joined) */
     uint8_t rsnxe_len;            /* the RSN extension element, whole, for the same reason */
     uint8_t rsnxe[kRsnxeMax];
     bool sae_h2e; /* it takes SAE with a hash-to-element password (802.11 9.4.2.241, bit 5) */
@@ -58,11 +58,18 @@ struct Bss {
     bool vht;
     uint32_t vht_capability;
     uint16_t vht_rx_map, vht_tx_map;
+    /* 802.11ax, from the HE capabilities and operation elements: what the access point can do, its rate maps for
+     * reception up to 80 MHz and at 160 MHz (as above), and the BSS's colour (0: none) and time limits */
+    bool he;
+    uint8_t he_mac[6], he_phy[11];
+    uint16_t he_rx_80, he_rx_160;
+    uint8_t he_color, he_packet_extension;
+    uint16_t he_rts_threshold; /* in 32 us; 1023: none */
 };
 /* What is left of `bss` for an 802.11n station in 20 MHz. */
 void narrow(Bss &bss) noexcept;
-/* The highest rate of two streams in Mbit/s: 802.11n (up to 40 MHz), or 802.11ac. */
-uint32_t link_mbps(Width width, bool vht) noexcept;
+/* The highest rate of two streams in Mbit/s: 802.11n (up to 40 MHz), 802.11ac or 802.11ax. */
+uint32_t link_mbps(Width width, bool vht, bool he = false) noexcept;
 /* A beacon or probe response, from the frame control field on. */
 bool parse_beacon(const uint8_t *frame, uint32_t len, Bss &bss) noexcept;
 
@@ -118,7 +125,7 @@ struct Edca {
 struct MgmtInfo {
     Mgmt kind;
     uint16_t status, aid, reason, algorithm, sequence;
-    bool ht, vht;  /* an association answer with HT, and with VHT capabilities */
+    bool ht, vht, he; /* an association answer with HT, with VHT and with HE capabilities */
     bool has_edca; /* and with WMM parameters, by access category: best effort, background, video, voice */
     Edca edca[4];
     uint8_t dialog, tid;       /* block ack */
@@ -140,6 +147,8 @@ uint32_t to_ethernet(const uint8_t *frame, uint32_t len, const uint8_t bssid[6],
 
 /* The element `id` in `ies`, null if absent; `len` its body's length. */
 const uint8_t *find_element(const uint8_t *ies, uint32_t size, uint8_t id, uint32_t &len) noexcept;
+/* The same for an extended element (id 255) numbered `ext`; body and length begin behind that number. */
+const uint8_t *find_extension(const uint8_t *ies, uint32_t size, uint8_t ext, uint32_t &len) noexcept;
 
 /* What the scan keeps: nothing that names a network, the BSSID only to count each one once. */
 struct ScanEntry {

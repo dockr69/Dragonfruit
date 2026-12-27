@@ -61,6 +61,12 @@ class Drivers(unittest.TestCase):
     def test_channel_widths(self) -> None:
         self.run_scenario(self.parsers, "widths")
 
+    def test_he_elements(self) -> None:
+        self.run_scenario(self.parsers, "he")
+
+    def test_two_rsn_elements(self) -> None:
+        self.run_scenario(self.parsers, "two_rsn")
+
     def test_join_frames(self):
         self.run_scenario(self.parsers, "join")
 

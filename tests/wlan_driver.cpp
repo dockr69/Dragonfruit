@@ -101,6 +101,51 @@ void widths() {
     CHECK(wlan::link_mbps(Width::k20, false) == 144 && wlan::link_mbps(Width::k40, false) == 300);
     CHECK(wlan::link_mbps(Width::k20, true) == 173 && wlan::link_mbps(Width::k40, true) == 400 &&
           wlan::link_mbps(Width::k80, true) == 866 && wlan::link_mbps(Width::k160, true) == 1733);
+    CHECK(wlan::link_mbps(Width::k40, true, true) == 573 && wlan::link_mbps(Width::k160, true, true) == 2401);
+}
+
+/* Two RSN elements: what is judged and what is kept are both the first, and one too long to keep is not joined. */
+void two_rsn() {
+    const auto net = [](Bytes first) {
+        Bytes x = element(48, first);
+        const Bytes second = element(48, rsn_body({2, 8}, 0x80));
+        x.insert(x.end(), second.begin(), second.end());
+        return parse(beacon(1, "x", 36, true, x));
+    };
+    const Bytes psk = rsn_body({2});
+    wlan::Bss b = net(psk);
+    CHECK(b.rsn.akm == wlan::kAkmPsk && b.rsn_len == psk.size() + 2 && wlan::joinable(b));
+    Bytes lengthy = psk;
+    lengthy.resize(100, 0);
+    b = net(lengthy);
+    CHECK(!b.rsn_len && !wlan::joinable(b) && !wlan::joinable_sae(b));
+}
+
+/* 802.11ax: capabilities and operation, both or nothing, and nothing from an element that is cut short. */
+void he() {
+    Bytes cap = {35, 1, 2, 3, 4, 5, 6, 0x04, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 0xfa, 0xff, 0xf5, 0xff};
+    const Bytes op = {36, 0xf4, 0x3f, 0, 0x2a, 0xfc, 0xff};
+    const auto net = [](const Bytes &a, const Bytes &b, bool ht = true) {
+        Bytes x = ht ? element(45, Bytes(26, 0)) : Bytes{};
+        for (const Bytes &e : {element(255, {}), element(255, {59, 1}), element(255, a), element(255, b)})
+            x.insert(x.end(), e.begin(), e.end());
+        return parse(beacon(1, "x", 36, false, x));
+    };
+    wlan::Bss b = net(cap, op);
+    CHECK(b.he && b.he_mac[0] == 1 && b.he_mac[5] == 6 && b.he_phy[0] == 4 && b.he_phy[10] == 20);
+    CHECK(b.he_rx_80 == 0xfffa && b.he_rx_160 == 0xffff);
+    CHECK(b.he_color == 0x2a && b.he_packet_extension == 4 && b.he_rts_threshold == 1023);
+    CHECK(!net(cap, op, false).he && !net(cap, {36, 0, 0, 0, 0, 0}).he && !net({35, 0}, op).he);
+    Bytes off = op;
+    off[4] |= 0x80;
+    CHECK(net(cap, off).he && net(cap, off).he_color == 0);
+    cap[7] = 0x0c; /* 160 MHz: four more bytes of rates have to follow */
+    CHECK(!net(cap, op).he);
+    cap.insert(cap.end(), {0xf5, 0xff, 0xf0, 0xff});
+    b = net(cap, op);
+    CHECK(b.he && b.he_rx_160 == 0xfff5);
+    wlan::narrow(b);
+    CHECK(!b.he);
 }
 
 void table() {
@@ -192,8 +237,17 @@ void join_frames() {
     b.width = wlan::Width::k80;
     n = wlan::build_assoc(f, own, b, true);
     CHECK((vht = wlan::find_element(f + 28, n - 28, 191, len)) && vht[0] == 0x30);
+    b.he = true;
+    n = wlan::build_assoc(f, own, b, true);
+    const uint8_t *he = wlan::find_extension(f + 28, n - 28, 35, len);
+    CHECK(he && len == 21 && he[0] == 1 && !he[4] && he[6] == 0x04 && !(he[12] & 0x80) && he[17] == 0xfa);
+    b.width = wlan::Width::k160;
+    n = wlan::build_assoc(f, own, b, true, true, wlan::Proof::kSaeH2e);
+    CHECK((he = wlan::find_extension(f + 28, n - 28, 35, len)) && len == 25 && he[6] == 0x0c && he[23] == 0xfa);
+    CHECK(n <= wlan::kMgmtMax);
     wlan::narrow(b);
     n = wlan::build_assoc(f, own, b, true);
+    CHECK(!wlan::find_extension(f + 28, n - 28, 35, len));
     CHECK((ht = wlan::find_element(f + 28, n - 28, 45, len)) && ht[0] == 0x2c);
     CHECK(!wlan::find_element(f + 28, n - 28, 191, len));
 
@@ -277,6 +331,8 @@ int main(int argc, char **argv) {
     if (s == "beacons") beacons();
     else if (s == "widths")
         widths();
+    else if (s == "he") he();
+    else if (s == "two_rsn") two_rsn();
     else if (s == "table") table();
     else if (s == "join") join_frames();
     else if (s == "ethernet") ethernet();

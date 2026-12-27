@@ -28,7 +28,7 @@ constexpr uint64_t kHandshakeUs = 8000000u, kReportUs = 5000000u;
 constexpr uint16_t kReasonUnspecified = 1, kReasonHandshakeTimeout = 15; /* IEEE 802.11 reason codes */
 /* the most the association allows */
 uint32_t top_mbps(const mt7925::Link &l) noexcept {
-    return l.ht ? wlan::link_mbps(l.bss.width, l.bss.vht) : 54u;
+    return l.ht ? wlan::link_mbps(l.bss.width, l.bss.vht, l.bss.he) : 54u;
 }
 constexpr unsigned kTxPerPass = 32;
 
@@ -378,7 +378,7 @@ void join(Native &n, const Join &j) noexcept {
                                          n.found.sae_h2e, kpi_read_random)
                            : n.wpa2.arm(pmk, n.found.bssid, n.link.own, {rsn, rsn_bytes}, seed);
     erase_secret(pmk, sizeof(pmk));
-    if (ready && !sae && n.found.rsn_len) n.wpa2.expect(announced(n.found)); /* 0: too long to be kept */
+    if (ready && !sae) n.wpa2.expect(announced(n.found));
     if (!ready) {
         n.sae.reset();
         post_join_failure(n, n.found.bssid);
@@ -401,10 +401,10 @@ void join(Native &n, const Join &j) noexcept {
     n.deadline_us = now_usec() + kHandshakeUs;
     klog("[Q8B-WIFI-NATIVE] associated (bssid=%04x wpa3=%u), waiting for the handshake\n",
          mac_tag(n.found.bssid), static_cast<unsigned>(n.link.proof));
-    klog("[Q8B-WIFI-NATIVE] link: band=%s GHz channel=%u ap_ht=%u ap_wmm=%u ht=%u edca=%u ps_off=%u vht=%u "
+    klog("[Q8B-WIFI-NATIVE] link: band=%s GHz channel=%u ap_ht=%u ap_wmm=%u ht=%u edca=%u ps_off=%u vht=%u he=%u "
          "width=%u centre=%u\n",
          n.found.band == wlan::kBand2g ? "2.4" : "5", n.found.channel, n.found.ht, n.found.wmm, n.link.ht,
-         n.link.edca_sent, n.link.ps_off, n.link.ht && n.link.bss.vht,
+         n.link.edca_sent, n.link.ps_off, n.link.ht && n.link.bss.vht, n.link.ht && n.link.bss.he,
          20u << static_cast<unsigned>(n.link.bss.width), n.link.bss.centre);
     post_association(n, n.found.bssid, 0, 0);
     post_link_status(n, n.found.bssid, true, 0);
