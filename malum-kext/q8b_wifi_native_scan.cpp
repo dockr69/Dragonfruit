@@ -30,6 +30,7 @@ struct Delivery {
     const uint8_t *channels;
     uint32_t channel_count;
     unsigned reported;
+    bool connected; /* when the scan began */
 };
 
 bool wanted(const Delivery &d, const wlan::Bss &bss) noexcept {
@@ -52,8 +53,17 @@ bool wanted(const Delivery &d, const wlan::Bss &bss) noexcept {
     return false;
 }
 
+/* Every beacon of the access point in use counts against its silence, also the ones a scan reads. */
+void note_beacon(Native &n, const wlan::Bss &bss) noexcept {
+    if (n.link.state == mt::LinkState::kDown || !same_bytes(bss.bssid, n.link.bss.bssid, 6)) return;
+    n.link.quiet_ms = 0;
+    n.link.signal = bss.signal;
+    ++n.link.heard;
+}
+
 void on_beacon(void *context, const wlan::Bss &bss, const uint8_t *ies, uint32_t size) noexcept {
     auto &d = *static_cast<Delivery *>(context);
+    note_beacon(d.n, bss);
     if (!wanted(d, bss)) return;
     ScanBss out{};
     for (unsigned i = 0; i < 6; ++i)
@@ -69,9 +79,18 @@ void on_beacon(void *context, const wlan::Bss &bss, const uint8_t *ies, uint32_t
     d.events.report(out);
 }
 
+/* What the scan reads but does not report belongs to the connection. */
+void pass_to_link(void *context, const uint8_t *buf, uint32_t len) noexcept {
+    mt::receive(static_cast<Delivery *>(context)->n.link, buf, len);
+}
+
 bool scan_stop(void *context) noexcept {
-    Native &n = static_cast<Delivery *>(context)->n;
+    auto &d = *static_cast<Delivery *>(context);
+    Native &n = d.n;
+    deliver_received(n);
     if (stop_requested(n)) return true;
+    /* the link ended during the scan: the command that removed it may have taken the card's "scan done" */
+    if (d.connected && n.link.state == mt::LinkState::kDown) return true;
     kpi_IOLockLock(n.station.lock);
     const bool stop = n.station.scan_abort_pending || !n.station.radio_up || n.station.join_pending ||
                       n.station.leave_pending;
@@ -144,7 +163,7 @@ void service_scan(Native &n) noexcept {
     WclScanRequest request{};
     const bool readable =
         read_wcl_scan_request({station.scan_request, sizeof(station.scan_request)}, request);
-    Delivery delivery{n, events, request, 0, nullptr, 0, 0};
+    Delivery delivery{n, events, request, 0, nullptr, 0, 0, n.link.state != mt::LinkState::kDown};
     IOReturn status = kIOReturnSuccess;
     bool any = false;
     for (const uint8_t band : kBands) {
@@ -157,7 +176,7 @@ void service_scan(Native &n) noexcept {
         delivery.band = band;
         delivery.channels = channels;
         delivery.channel_count = count;
-        const mt::ScanHooks hooks{&delivery, on_beacon, nullptr, scan_stop, channels, count};
+        const mt::ScanHooks hooks{&delivery, on_beacon, pass_to_link, scan_stop, channels, count};
         n.table.count = n.table.dropped = 0;
         mt::ScanStats stats{};
         const mt::Err e = mt::scan(n.dev, band, n.table, stats, nullptr, &hooks);
@@ -167,7 +186,8 @@ void service_scan(Native &n) noexcept {
     }
     kpi_IOLockLock(station.lock);
     const bool off = !station.radio_up || stop_requested(n);
-    const bool aborted = station.scan_abort_pending || station.join_pending || station.leave_pending;
+    const bool aborted = station.scan_abort_pending || station.join_pending || station.leave_pending ||
+                         (delivery.connected && n.link.state == mt::LinkState::kDown);
     kpi_IOLockUnlock(station.lock);
     if (off)
         status = kIOReturnOffline;

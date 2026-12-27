@@ -291,6 +291,23 @@ Err add_interface(Dev &dev, const uint8_t mac[6]) noexcept {
     return uni(dev, kUniBssInfo, bss, sizeof(bss));
 }
 
+Err remove_interface(Dev &dev, const uint8_t mac[6]) noexcept {
+    uint8_t bss[36] = {};
+    bss[0] = kBssIndex;
+    put16(bss + 6, 32); /* UNI_BSS_INFO_BASIC, not active */
+    put32(bss + 12, 1u | 1u << 16);
+    bss[16] = 1;
+    put16(bss + 24, kWlanSelf);
+    put16(bss + 30, kWlanSelf);
+    const Err e = uni(dev, kUniBssInfo, bss, sizeof(bss));
+    if (e != Err::kOk) return e;
+    uint8_t info[16] = {};
+    put16(info + 6, 12);
+    for (int i = 0; i < 6; ++i)
+        info[10 + i] = mac[i];
+    return uni(dev, kUniDevInfo, info, sizeof(info));
+}
+
 Err rx_filter(Dev &dev) noexcept {
     uint8_t req[72] = {}; /* band 0; mode 0: the flags, not a bit map */
     put16(req + 4, 0x0c);

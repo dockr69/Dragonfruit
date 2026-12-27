@@ -1,5 +1,5 @@
-/* See q8b_wifi_native.hpp. This file brings the card up, registers the interface and runs the worker: radio power,
- * scans (q8b_wifi_native_scan.cpp), a join reported as failed, keys and packets discarded. The card is polled.
+/* See q8b_wifi_native.hpp. This file brings the card up, registers the interface and runs the worker; scans are in
+ * q8b_wifi_native_scan.cpp, the connection in q8b_wifi_native_join.cpp. The card is polled.
  * No network name, BSSID or full MAC address goes to the log. */
 #include "q8b_wifi_native.hpp"
 
@@ -11,9 +11,6 @@
 #include "q8b_wifi_native_state.hpp"
 #include "usb_mac.hpp"
 #include "vma2_kpi.hpp"
-#include "wifi_io80211_26b131.hpp"
-#include "wifi_native_skywalk.hpp"
-#include "wifi_native_scan_worker.hpp"
 #include "wifi_native_wcl_kernel.hpp"
 
 namespace malum::q8b_wifi_native {
@@ -26,11 +23,8 @@ namespace {
 
 namespace mt = malum::mt7925;
 namespace hw = malum::q8b_wifi_hw;
-using malum::wifi_native::erase_secret;
-using malum::wifi_native::native::post_stock_scan_event;
 using malum::wifi_native::native::start_mac80211_service;
 using malum::wifi_native::native::StationEndpoint;
-using malum::wifi_native::native::transmit_skywalk_packet;
 
 void release(void *o) noexcept {
     if (o) kpi_OSObject_release(static_cast<const malum::OSObject *>(o));
@@ -57,78 +51,6 @@ void station_mac(uint8_t out[6]) noexcept {
     malum::usb_mac::derive(seed, length, out);
 }
 
-/* What the worker still has to tell macOS once the lock is dropped: the IO80211 command gate never
- * runs while the lock is held. */
-struct Replies {
-    bool join_failed = false;
-    uint8_t bssid[6]{};
-};
-
-/* Takes the queued requests but the scan: power is acknowledged (the registry already set radio_up; off stops
- * scanning and nothing is sent), a join fails, and keys are wiped unused. */
-Replies take_requests(StationEndpoint &station) noexcept {
-    Replies replies;
-    kpi_IOLockLock(station.lock);
-    station.power_pending = false;
-    if (station.join_pending) {
-        station.join_pending = false;
-        replies.join_failed = true;
-        malum::wifi_native::native::WclJoinRequest request{};
-        malum::wifi_native::native::WclJoinCandidate candidate{};
-        if (malum::wifi_native::native::read_wcl_join_request(
-                {station.join_request, sizeof(station.join_request)}, request) ==
-                malum::wifi_native::native::JoinRequestResult::Valid &&
-            request.candidate_at(0, candidate))
-            for (unsigned i = 0; i < 6u; ++i)
-                replies.bssid[i] = candidate.bssid[i];
-        erase_secret(station.join_request, sizeof(station.join_request));
-    }
-    erase_secret(station.cached_pmk, sizeof(station.cached_pmk));
-    station.cached_pmk_len = 0u;
-    while (station.key_head != station.key_tail) {
-        erase_secret(&station.key_ring[station.key_head], sizeof(station.key_ring[0]));
-        station.key_head = (station.key_head + 1u) % StationEndpoint::kKeyRingSize;
-    }
-    station.leave_pending = false;
-    station.leave_involuntary = false;
-    station.join_abort_pending = false;
-    if (station.mac_pending) {
-        station.mac_pending = false;
-        for (unsigned i = 0; i < 6u; ++i)
-            station.radio_address[i] = station.pending_address[i];
-    }
-    station.country_pending = false;
-    kpi_IOLockUnlock(station.lock);
-    return replies;
-}
-
-/* The three events that end a join, with the status and reason the Pi 5's worker reports for a join it
- * could not submit (post_assoc_failure in wifi_native_boot.cpp). */
-void report_join_failure(StationEndpoint &station, const uint8_t *bssid) noexcept {
-    using namespace malum::wifi_native::native;
-    uint8_t assoc[kAssocEventBytes];
-    write_assoc_event(assoc, 1, 1, true, bssid);
-    post_stock_scan_event(&station.wcl, kMessageAssocComplete, {assoc, sizeof(assoc)});
-    uint8_t set_ssid[kSetSsidEventBytes];
-    write_set_ssid_event(set_ssid, 1, 1, bssid);
-    post_stock_scan_event(&station.wcl, kMessageSetSsidComplete, {set_ssid, sizeof(set_ssid)});
-    uint8_t connect[kConnectCompleteBytes];
-    write_connect_complete_event(connect, 1, 1, bssid);
-    post_stock_scan_event(&station.wcl, kMessageConnectComplete, {connect, sizeof(connect)});
-}
-
-/* Completes what macOS has submitted as dropped, so that its packets return to the pool. */
-void drop_packets(StationEndpoint &station) noexcept {
-    for (;;) {
-        kpi_IOLockLock(station.lock);
-        auto *packet = station.tx ? station.tx_waiting.front() : nullptr;
-        if (packet) station.tx_waiting.pop();
-        kpi_IOLockUnlock(station.lock);
-        if (!packet) return;
-        (void)transmit_skywalk_packet(*station.tx, *packet, nullptr, nullptr);
-    }
-}
-
 /* The MT7925 shares one chip between its PCIe WLAN and its USB Bluetooth, and a WLAN reset during the
  * Bluetooth firmware download breaks Bluetooth (bt_wlan_gate.hpp). */
 void wait_for_bluetooth() noexcept {
@@ -153,15 +75,30 @@ void close_card(Native &n) noexcept {
 }
 
 void step(Native &n) noexcept {
-    const Replies replies = take_requests(n.station);
+    take_keys(n);
+    take_leave(n);
+    take_address(n);
+    kpi_IOLockLock(n.station.lock);
+    n.station.country_pending = false; /* the card stays in the world domain */
+    kpi_IOLockUnlock(n.station.lock);
+    complete_dropped_scans(n);
+    service_join(n);
     const uint64_t now = now_usec();
     const uint32_t elapsed = static_cast<uint32_t>((now - n.polled_us) / 1000u);
     n.polled_us += uint64_t{elapsed} * 1000u;
-    (void)mt::poll(n.link, elapsed); /* keeps the card's receive rings empty */
-    if (replies.join_failed) report_join_failure(n.station, replies.bssid);
-    complete_dropped_scans(n);
-    service_scan(n);
-    drop_packets(n.station);
+    (void)mt::poll(n.link, elapsed);
+    deliver_received(n);
+    service_eapol(n);
+    service_link(n);
+    service_tx(n);
+    if (n.phase != Phase::kHandshake) {
+        kpi_IOLockLock(n.station.lock);
+        const bool scanning = n.station.scan_pending;
+        kpi_IOLockUnlock(n.station.lock);
+        service_scan(n);
+        if (scanning) n.polled_us = now_usec(); /* a scan's time is no silence of the access point */
+    }
+    service_report(n);
 }
 
 void worker(void *context) noexcept {
@@ -176,12 +113,14 @@ void worker(void *context) noexcept {
         klog("[Q8B-WIFI-NATIVE] the card did not come up; nothing is published\n");
     } else {
         n.link.dev = &n.dev;
+        n.link.bands = 1u << wlan::kBand2g | (n.cap.has_5ghz ? 1u << wlan::kBand5g : 0u);
+        wire_link(n);
         fill_channels(station->channels, n.cap.has_5ghz);
         /* The station is still owned exclusively here: set the radio "on" before registering, so the menu
          * never sees a window in which the interface exists but reports the radio off. */
         station->radio_up = true;
         station->power_target = true;
-        klog("[Q8B-WIFI-NATIVE] registering the Wi-Fi interface (scan; joining is not connected yet)\n");
+        klog("[Q8B-WIFI-NATIVE] registering the Wi-Fi interface (scan, WPA2-PSK)\n");
         up = start_mac80211_service(*station);
         if (!up) klog("[Q8B-WIFI-NATIVE] registration failed; nothing is published\n");
     }
@@ -189,8 +128,9 @@ void worker(void *context) noexcept {
         n.polled_us = now_usec();
         while (!stop_requested(n)) {
             step(n);
-            kpi_IOSleep(10);
+            kpi_IOSleep(n.phase == Phase::kIdle ? 10 : 1);
         }
+        if (n.phase != Phase::kIdle) drop_connection(n);
     } else {
         kpi_IOLockFree(station->lock);
         station->lock = nullptr;

@@ -3,8 +3,13 @@
  * the card; macOS's requests arrive in `station` under station.lock (wifi_native_registry.cpp). */
 #include "mt7925_link.hpp"
 #include "wifi_native_registry.hpp"
+#include "wifi_native_wpa2.hpp"
 
 namespace malum::q8b_wifi_native {
+
+/* How far a connection is: kHandshake once associated, kConnected once the keys are in. */
+enum class Phase : uint8_t { kIdle, kHandshake, kConnected };
+inline constexpr uint32_t kRxGroup = 32; /* below the receive queue's capacity */
 
 struct Native {
     wifi_native::native::StationEndpoint station;
@@ -14,6 +19,20 @@ struct Native {
     wlan::ScanTable table;
     uint64_t polled_us;
     bool stop, stopped; /* atomic: quiesce() asks, the worker answers */
+    Phase phase;
+    bool address_unset; /* the card did not take macOS's address: nothing can be joined */
+    wifi_native::native::Wpa2Supplicant wpa2;
+    wifi_native::native::PendingEapolReply eapol;
+    wifi_native::native::InstalledKey keys;
+    uint64_t deadline_us, report_us;
+    uint32_t reported_heard;
+    uint64_t reported_rx, reported_tx;
+    ::IOSkywalkPacket *rx_group[kRxGroup];
+    uint32_t rx_grouped;
+    /* the access point a join has found, and its record for macOS */
+    wlan::Bss found;
+    uint8_t found_beacon[wifi_native::native::kWclBeaconBytesMax];
+    size_t found_beacon_len;
 };
 
 bool stop_requested(const Native &n) noexcept;
@@ -27,5 +46,19 @@ wifi_native::ByteView whole_elements(const uint8_t *ies, uint32_t size) noexcept
 void service_scan(Native &n) noexcept;
 /* One "scan done" for every queued scan that was cancelled before it started. */
 void complete_dropped_scans(Native &n) noexcept;
+
+/* q8b_wifi_native_join.cpp */
+void wire_link(Native &n) noexcept;     /* the link's frames go to the handshake and to macOS */
+void take_keys(Native &n) noexcept;     /* the PMK of a join; other keys are not ours to install */
+void take_address(Native &n) noexcept;  /* macOS's setMacAddress */
+void take_leave(Native &n) noexcept;    /* leave, join abort, radio off */
+void service_join(Native &n) noexcept;  /* blocks while it looks for the access point and associates */
+void service_eapol(Native &n) noexcept; /* the handshake's replies and keys */
+void service_link(Native &n) noexcept;  /* connected, refused or lost: macOS is told */
+void service_tx(Native &n) noexcept;
+void deliver_received(Native &n) noexcept;
+void service_report(Native &n) noexcept; /* every few seconds: macOS leaves a link nobody reports on */
+/* Forgets the keys and leaves the network; macOS is not told. */
+void drop_connection(Native &n) noexcept;
 
 } // namespace malum::q8b_wifi_native

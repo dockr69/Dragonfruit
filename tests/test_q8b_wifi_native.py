@@ -13,18 +13,19 @@ TESTS = Path(__file__).resolve().parent
 KEXT = TESTS.parent / "malum-kext"
 
 # The worker, the card driver under it and the shared, chip-independent pieces it links against.
-WORKER_SOURCES = ("q8b_wifi_native.cpp", "q8b_wifi_native_scan.cpp", "wifi_native_scan_events.cpp",
+WORKER_SOURCES = ("q8b_wifi_native.cpp", "q8b_wifi_native_scan.cpp", "q8b_wifi_native_join.cpp",
+                  "wifi_native_wpa2.cpp", "wifi_native_sae.cpp", "wifi_native_scan_events.cpp",
                   "wifi_native_wcl_scan.cpp", "wifi_native_wcl_join.cpp", "mt7925_core.cpp", "mt7925_dma.cpp",
                   "mt7925_mcu.cpp", "mt7925_radio.cpp", "mt7925_sta.cpp", "mt7925_link.cpp", "mt7925_rx.cpp",
                   "wlan_frames.cpp")
 # Added to the Q8B build for the registration path; already part of the Pi 5 build (unchanged there).
 SHARED_SOURCES = ("wifi_native_registry.cpp", "wifi_native_wcl_scan.cpp", "wifi_native_wcl_join.cpp",
                   "wifi_native_wcl_kernel.cpp", "wifi_native_scan_events.cpp", "wifi_sdio_dat1.cpp",
-                  "wifi_native_skywalk.cpp")
+                  "wifi_native_skywalk.cpp", "wifi_native_wpa2.cpp", "wifi_native_sae.cpp")
 # Chip-bound to the Pi 5 (BCM2712/CYW43455); must stay out of the Q8B build.
 PI_ONLY_SOURCES = ("wifi_native.cpp", "wifi_native_boot.cpp", "wifi_native_join_worker.cpp",
-                   "wifi_native_sae.cpp", "wifi_native_sae_join.cpp", "wifi_native_scan_worker.cpp",
-                   "wifi_native_skywalk_radio.cpp", "wifi_native_wpa2.cpp")
+                   "wifi_native_sae_join.cpp", "wifi_native_scan_worker.cpp",
+                   "wifi_native_skywalk_radio.cpp")
 
 
 class TestQ8BWifiNativeWorker(unittest.TestCase):
@@ -50,7 +51,7 @@ class TestQ8BWifiNativeWorker(unittest.TestCase):
     def test_cases(self):
         for case in ("order", "off", "scan", "join", "keys", "tx", "address", "bootarg1", "bootarg0", "absent",
                      "notboard", "errlock", "errthread", "errreg", "channels", "scan_results", "scan_filter",
-                     "scan_broken", "elements", "scan_abort", "scan_off", "scan_dropped", "quiesce", "nocard"):
+                     "scan_broken", "elements", "scan_abort", "scan_off", "scan_dropped", "quiesce", "nocard", "connect", "wrong_password", "handshake_timeout", "no_answer", "unsupported", "leave", "deauthenticated", "power_off_connected", "scan_connected", "private_address", "abort_join"):
             with self.subTest(case):
                 r = subprocess.run([self.exe, case], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

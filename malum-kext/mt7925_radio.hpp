@@ -35,6 +35,8 @@ Err efuse_byte(Dev &dev, uint32_t offset, uint8_t &value) noexcept;
 Err radio_setup(Dev &dev) noexcept;
 /* The station interface with address `mac` (Linux mt76_connac_mcu_uni_add_dev). */
 Err add_interface(Dev &dev, const uint8_t mac[6]) noexcept;
+/* Takes it away again, BSS first: how an interface gets another address. */
+Err remove_interface(Dev &dev, const uint8_t mac[6]) noexcept;
 
 /* Lets the receiver pass frames to the host: without this the card scans and hands over none (Linux
  * mt7925_configure_filter, sent whenever an interface starts). */

@@ -12,6 +12,7 @@
 #include "../malum-kext/mt7925_bt_usb.hpp"
 #include "../malum-kext/mt7925_link.hpp"
 #include "../malum-kext/q8b_wifi_hw.hpp"
+#include "../malum-kext/wifi_native_wpa2.hpp"
 
 namespace card {
 
@@ -40,11 +41,176 @@ void scan_done() {
     CHECK(g_fake.receive(kRxqMcu, e));
 }
 
+using malum::wifi_native::native::aes128_encrypt_block;
+using malum::wifi_native::native::Wpa2Supplicant;
+
+/* The access point of beacon(1, ...) with its half of the WPA2 handshake (IEEE 802.11 12.7). */
+struct AccessPoint {
+    static constexpr uint8_t kBssid[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 1};
+    uint8_t pmk[32], anonce[32], ptk[48], station[6]{}, gtk[16] = {9, 8, 7};
+    uint8_t gtk_index = 1, channel = 36;
+    uint16_t auth_status = 0;
+    bool silent_auth = false, silent_m2 = false;
+    std::atomic<int> auths{0}, m2{0}, m4{0}, g2{0}, deauths{0};
+    uint64_t replay = 0, pn = 0;
+    std::vector<Bytes> data; /* what reached it besides EAPOL */
+    std::vector<bool> data_protected;
+
+    AccessPoint() {
+        for (int i = 0; i < 32; ++i) {
+            pmk[i] = static_cast<uint8_t>(3 * i + 1);
+            anonce[i] = static_cast<uint8_t>(100 + i);
+        }
+    }
+
+    /* a frame onto the card's data ring */
+    void send(const Bytes &b) { CHECK(g_fake.receive(kRxqData, b)); }
+    void management(uint8_t fc, const Bytes &body) {
+        Bytes v = {fc, 0, 0, 0};
+        v.insert(v.end(), station, station + 6);
+        v.insert(v.end(), kBssid, kBssid + 6);
+        v.insert(v.end(), kBssid, kBssid + 6);
+        v.insert(v.end(), {0, 0});
+        v.insert(v.end(), body.begin(), body.end());
+        send(rx_buffer(v, channel, -50));
+    }
+    /* a translated data frame, encrypted once the station has sent message 4 */
+    void ethernet(uint16_t type, const Bytes &body, bool group = false) {
+        Bytes f(station, station + 6);
+        if (group) f.assign(6, 0xff);
+        f.insert(f.end(), kBssid, kBssid + 6);
+        f.push_back(static_cast<uint8_t>(type >> 8));
+        f.push_back(static_cast<uint8_t>(type));
+        f.insert(f.end(), body.begin(), body.end());
+        Bytes v = rx_buffer(f, channel, -50, 0x5, 2, kWlanPeer, m4 ? 4 : 0, true, ++pn);
+        if (m4 && group) v[6] |= static_cast<uint8_t>(gtk_index << 5);
+        send(v);
+    }
+
+    void key_message(uint16_t info, const Bytes &key_data, bool mic, bool nonce) {
+        Bytes e(99, 0);
+        e[0] = 2, e[1] = 3, e[4] = 2;
+        const size_t body = 95 + key_data.size();
+        e[2] = static_cast<uint8_t>(body >> 8), e[3] = static_cast<uint8_t>(body);
+        e[5] = static_cast<uint8_t>(info >> 8), e[6] = static_cast<uint8_t>(info);
+        e[8] = 16;
+        ++replay;
+        for (int i = 0; i < 8; ++i)
+            e[9 + i] = static_cast<uint8_t>(replay >> (56 - 8 * i));
+        if (nonce) memcpy(&e[17], anonce, 32);
+        e[97] = static_cast<uint8_t>(key_data.size() >> 8), e[98] = static_cast<uint8_t>(key_data.size());
+        e.insert(e.end(), key_data.begin(), key_data.end());
+        if (mic) {
+            uint8_t d[20];
+            Wpa2Supplicant::hmac_sha1(ptk, 16, e.data(), e.size(), d);
+            memcpy(&e[81], d, 16);
+        }
+        ethernet(0x888e, e);
+    }
+    /* RFC 3394 with the key encryption key */
+    Bytes wrapped(bool with_rsn) {
+        Bytes p = with_rsn ? element(48, rsn_body({2})) : Bytes();
+        p.insert(p.end(), {0xdd, 22, 0, 15, 172, 1, gtk_index, 0});
+        p.insert(p.end(), gtk, gtk + 16);
+        if (p.size() % 8) {
+            p.push_back(0xdd);
+            while (p.size() % 8)
+                p.push_back(0);
+        }
+        const size_t n = p.size() / 8;
+        Bytes c(8, 0xa6);
+        c.insert(c.end(), p.begin(), p.end());
+        for (unsigned j = 0; j < 6; ++j)
+            for (size_t i = 1; i <= n; ++i) {
+                uint8_t in[16], out[16];
+                memcpy(in, c.data(), 8);
+                memcpy(in + 8, c.data() + 8 * i, 8);
+                aes128_encrypt_block(ptk + 16, in, out);
+                memcpy(c.data(), out, 8);
+                c[7] ^= static_cast<uint8_t>(n * j + i);
+                memcpy(c.data() + 8 * i, out + 8, 8);
+            }
+        return c;
+    }
+    bool mic_ok(const Bytes &f) {
+        Bytes e(f.begin() + 14, f.end());
+        uint8_t got[16], d[20];
+        memcpy(got, &e[81], 16);
+        memset(&e[81], 0, 16);
+        Wpa2Supplicant::hmac_sha1(ptk, 16, e.data(), e.size(), d);
+        return !memcmp(got, d, 16);
+    }
+    void message1() { key_message(0x008a, {}, false, true); }
+    void group_message() { key_message(0x1382, wrapped(false), true, false); }
+
+    /* a frame the station queued */
+    void take(const Bytes &f, bool protect) {
+        if (f.size() >= 24 && f[1] == 0 && (f[0] == 0xb0 || f[0] == 0x00 || f[0] == 0xc0)) {
+            memcpy(station, f.data() + 10, 6);
+            if (f[0] == 0xc0) ++deauths;
+            if (f[0] == 0xb0) {
+                ++auths;
+                if (!silent_auth) management(0xb0, {0, 0, 2, 0, static_cast<uint8_t>(auth_status), 0});
+            }
+            if (f[0] == 0x00) {
+                m4 = 0;
+                management(0x10, {0x11, 0, 0, 0, 3, 0xc0});
+                message1();
+            }
+            return;
+        }
+        CHECK(f.size() >= 14);
+        if (f[12] != 0x88 || f[13] != 0x8e) {
+            data.push_back(f);
+            data_protected.push_back(protect);
+            return;
+        }
+        CHECK(f.size() >= 14 + 99);
+        const uint16_t info = static_cast<uint16_t>(f[19] << 8 | f[20]);
+        if (info == 0x010a) { /* message 2: its nonce completes the pairwise key */
+            ++m2;
+            Wpa2Supplicant::derive_ptk(pmk, kBssid, station, anonce, f.data() + 14 + 17, ptk);
+            if (silent_m2) return;
+            if (!mic_ok(f)) { /* another password: what a real access point does */
+                management(0xc0, {15, 0});
+                return;
+            }
+            key_message(0x13ca, wrapped(true), true, true);
+        } else if (info == 0x030a) {
+            CHECK(mic_ok(f));
+            ++m4;
+        } else if (info == 0x0302) {
+            CHECK(mic_ok(f) && protect);
+            ++g2;
+        }
+    }
+};
+AccessPoint g_ap;
+
+void transmitted(uint32_t q, const Bytes &d) {
+    CHECK(q == kTxqBand0);
+    const uint32_t pa = Fake::le32(&d[40]), len = (d[44] | d[45] << 8) & 0xfff;
+    const uint8_t *p = g_fake.at(pa, len);
+    const Bytes frame(p, p + len);
+    const bool protect = d[12] & 2;
+    Bytes done; /* "that one is done" */
+    word(done, 12 | 1u << 16 | 6u << 27), word(done, 4u << 16);
+    word(done, static_cast<uint32_t>(d[32] | (d[33] & 0x7f) << 8) | 0x7fffu << 15);
+    CHECK(g_fake.receive(kRxqMcu, done));
+    g_ap.take(frame, protect);
+}
+
 void command(const Bytes &m) {
     const uint16_t cid = static_cast<uint16_t>(m[34] | m[35] << 8);
     const Bytes p(m.begin() + kUniHeader, m.end());
     g_fake.event(m[39], {static_cast<uint8_t>(cid), 0, 0, 0, 0, 0, 0, 0});
     if (cid == kUniDevInfo) g_interfaces.push_back(p);
+    if (cid == kUniRoc && p[4] == 0) { /* the channel is granted */
+        Bytes e(kEventHeader + 28, 0);
+        e[kEventEid] = kEventRoc;
+        e[kEventHeader + 9] = kRocToken;
+        CHECK(g_fake.receive(kRxqMcu, e));
+    }
     if (cid != kUniScan) return;
     if (p[4] == 2) { /* cancel */
         ++g_cancels;
@@ -77,6 +243,7 @@ namespace malum::q8b_wifi_hw {
 
 bool open_card(mt7925::Io &io) noexcept {
     card::g_fake.on_uni = card::command;
+    card::g_fake.on_tx = card::transmitted;
     card::g_fake.reg[0xf0140] = kWfsysResetB | kWfsysInitDone;
     io = {&card::g_fake, rd, wr, card::wait_us, nullptr, 0x200000};
     return true;

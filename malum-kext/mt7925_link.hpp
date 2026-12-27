@@ -54,10 +54,16 @@ struct Link {
     uint32_t replayed, no_pn, bad, unprotected;
     uint32_t first_bad[4]; /* the first bad frame's descriptor: flags, no address */
     uint32_t delivered, beacon_loss; /* beacon_loss: the firmware said so */
+    uint32_t heard;                  /* beacons of the joined access point */
+    int8_t signal;                   /* of its latest management frame, dBm; 0: none yet */
 };
 
 /* Scans and joins; returns with the link associated (state kAssociated) or down with `fail` set. */
 void join(Link &link, const uint8_t *ssid, uint32_t ssid_len, wlan::ScanTable &table) noexcept;
+/* The same for a network the caller has already found: authenticates and associates with `bss`. */
+void join_bss(Link &link, const wlan::Bss &bss) noexcept;
+/* One received buffer the caller took from the card itself, during a scan. */
+void receive(Link &link, const uint8_t *buf, uint32_t len) noexcept;
 /* Takes what the card has received; `elapsed_ms` since the last call. True if there was anything. */
 bool poll(Link &link, uint32_t elapsed_ms) noexcept;
 /* An Ethernet frame out: any once the link is up, only EAPOL before. */

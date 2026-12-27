@@ -120,6 +120,10 @@ extern "C" void kpi_OSObject_release(const malum::OSObject *object) {
     if (object == reinterpret_cast<const malum::OSObject *>(host::kFakeNvme)) host::g_nvme_releases++;
 }
 
+struct IOSkywalkPacket {
+    Bytes frame;
+};
+
 extern "C" void kpi_bzero(void *dst, size_t len) {
     std::memset(dst, 0, len);
 }
@@ -252,6 +256,11 @@ bool start_mac80211_service(StationEndpoint &station) noexcept {
     std::memcpy(host::g_address_at_start, station.address, sizeof(host::g_address_at_start));
     host::g_radio_up_at_start = station.radio_up;
     host::g_lock_at_start = station.lock;
+    static char pool, rx, tx;
+    station.pool = reinterpret_cast<::IOSkywalkPacketBufferPool *>(&pool);
+    station.rx = reinterpret_cast<::IOSkywalkRxCompletionQueue *>(&rx);
+    station.tx = reinterpret_cast<::IOSkywalkTxCompletionQueue *>(&tx);
+    station.accepting = true;
     if (host::g_scan_before_start) {
         /* the registry publishes the station and a scan request lands before the worker's first poll */
         kpi_IOLockLock(station.lock);
@@ -274,10 +283,34 @@ void post_stock_scan_event(void *context, uint32_t type, ByteView payload) noexc
     }
 }
 
+std::mutex g_packets_mutex;
+std::vector<Bytes> g_delivered; /* what reached macOS */
+std::vector<std::pair<const void *, PacketTransmission>> g_completed;
+
+::IOSkywalkPacket *fill_skywalk_packet(::IOSkywalkPacketBufferPool &, ByteView frame) noexcept {
+    return new ::IOSkywalkPacket{Bytes(frame.bytes, frame.bytes + frame.count)};
+}
+
+bool deliver_skywalk_packets(::IOSkywalkPacketBufferPool &, ::IOSkywalkRxCompletionQueue &,
+                             ::IOSkywalkPacket *const *packets, unsigned count) noexcept {
+    std::lock_guard<std::mutex> guard(g_packets_mutex);
+    for (unsigned i = 0; i < count; ++i) {
+        g_delivered.push_back(packets[i]->frame);
+        delete packets[i];
+    }
+    return true;
+}
+
 PacketTransmission transmit_skywalk_packet(::IOSkywalkTxCompletionQueue &, ::IOSkywalkPacket &packet,
-                                           SendFrame send, void *) noexcept {
-    if (!send) host::g_dropped[host::g_dropped_count++ % 8] = &packet;
-    return PacketTransmission::Dropped;
+                                           SendFrame send, void *context) noexcept {
+    const auto result = send && !packet.frame.empty()
+                            ? send(context, {packet.frame.data(), packet.frame.size()})
+                            : PacketTransmission::Dropped;
+    if (result != PacketTransmission::Retry) {
+        std::lock_guard<std::mutex> guard(g_packets_mutex);
+        g_completed.push_back({&packet, result});
+    }
+    return result;
 }
 
 } // namespace malum::wifi_native::native
@@ -644,6 +677,8 @@ void case_join() {
     kpi_IOLockUnlock(station->lock);
 }
 
+#include "q8b_wifi_native_join_cases.hpp"
+
 /* Keys macOS hands over are dropped and wiped, so the ring never fills up. */
 void case_keys() {
     StationEndpoint *station = started();
@@ -665,25 +700,6 @@ void case_keys() {
         for (uint8_t byte : station->key_ring[i].key_data)
             CHECK(byte == 0);
     kpi_IOLockUnlock(station->lock);
-}
-
-/* Packets macOS submits are completed as dropped: there is no radio to send them. */
-void case_tx() {
-    StationEndpoint *station = started();
-    static char packets[2], queue;
-    kpi_IOLockLock(station->lock);
-    station->tx = reinterpret_cast<::IOSkywalkTxCompletionQueue *>(&queue);
-    CHECK(station->tx_waiting.push(0, reinterpret_cast<::IOSkywalkPacket *>(&packets[0])));
-    CHECK(station->tx_waiting.push(2, reinterpret_cast<::IOSkywalkPacket *>(&packets[1])));
-    kpi_IOLockUnlock(station->lock);
-    CHECK(wait_for([] { return g_dropped_count.load() == 2; }));
-    CHECK(g_dropped[0] == &packets[0] && g_dropped[1] == &packets[1]);
-    CHECK(wait_for([&] {
-        kpi_IOLockLock(station->lock);
-        const bool done = station->tx_waiting.count() == 0;
-        kpi_IOLockUnlock(station->lock);
-        return done;
-    }));
 }
 
 /* The registry hands the interface radio_address when it is enabled. */
@@ -794,6 +810,28 @@ int main(int argc, char **argv) {
         host::case_quiesce();
     } else if (!std::strcmp(name, "nocard")) {
         host::case_nocard();
+    } else if (!std::strcmp(name, "connect")) {
+        host::case_connect();
+    } else if (!std::strcmp(name, "wrong_password")) {
+        host::case_wrong_password();
+    } else if (!std::strcmp(name, "handshake_timeout")) {
+        host::case_handshake_timeout();
+    } else if (!std::strcmp(name, "no_answer")) {
+        host::case_no_answer();
+    } else if (!std::strcmp(name, "unsupported")) {
+        host::case_unsupported();
+    } else if (!std::strcmp(name, "leave")) {
+        host::case_leave();
+    } else if (!std::strcmp(name, "deauthenticated")) {
+        host::case_deauthenticated();
+    } else if (!std::strcmp(name, "power_off_connected")) {
+        host::case_power_off_connected();
+    } else if (!std::strcmp(name, "scan_connected")) {
+        host::case_scan_connected();
+    } else if (!std::strcmp(name, "private_address")) {
+        host::case_private_address();
+    } else if (!std::strcmp(name, "abort_join")) {
+        host::case_abort_join();
     } else if (!std::strcmp(name, "join")) {
         host::case_join();
     } else if (!std::strcmp(name, "keys")) {

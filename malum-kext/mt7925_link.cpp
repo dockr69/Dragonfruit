@@ -103,7 +103,11 @@ void take(Link &l, const uint8_t *buf, uint32_t len, wlan::MgmtInfo *mgmt) noexc
         deliver(l, rx, rx.data, rx.len);
         return;
     }
-    if (rx.len >= wlan::kMacHeader && same(rx.data + 10, l.bss.bssid, 6)) l.quiet_ms = 0;
+    if (rx.len >= wlan::kMacHeader && same(rx.data + 10, l.bss.bssid, 6)) {
+        l.quiet_ms = 0;
+        if (management && rx.has_signal) l.signal = rx.signal;
+        if (rx.data[0] == 0x80) ++l.heard;
+    }
     const wlan::MgmtInfo m = wlan::parse_mgmt(rx.data, rx.len, l.own, l.bss.bssid);
     if (m.kind == wlan::Mgmt::kDeauth || m.kind == wlan::Mgmt::kDisassoc) {
         l.reason = m.reason;
@@ -227,7 +231,15 @@ void join(Link &l, const uint8_t *ssid, uint32_t ssid_len, wlan::ScanTable &tabl
         l.fail = LinkFail::kNotFound;
         return;
     }
-    l.bss = target.best;
+    join_bss(l, target.best);
+}
+
+void join_bss(Link &l, const wlan::Bss &bss) noexcept {
+    leave(l);
+    l.fail = LinkFail::kNone;
+    l.reason = l.status = 0;
+    l.signal = 0;
+    l.bss = bss;
     l.state = LinkState::kJoining;
     l.quiet_ms = 0;
     l.pairwise_pn = 0;
@@ -239,6 +251,10 @@ void join(Link &l, const uint8_t *ssid, uint32_t ssid_len, wlan::ScanTable &tabl
     } else if (l.state != LinkState::kDown) {
         l.state = LinkState::kAssociated;
     }
+}
+
+void receive(Link &l, const uint8_t *buf, uint32_t len) noexcept {
+    take(l, buf, len, nullptr);
 }
 
 bool poll(Link &l, uint32_t elapsed_ms) noexcept {
