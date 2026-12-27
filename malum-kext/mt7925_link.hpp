@@ -56,6 +56,7 @@ struct Link {
     uint32_t first_bad[4]; /* the first bad frame's descriptor: flags, no address */
     uint32_t delivered, beacon_loss; /* beacon_loss: the firmware said so */
     uint32_t heard;                  /* beacons of the joined access point */
+    uint32_t amsdu;                  /* A-MSDU frames dropped */
     int8_t signal;                   /* of its latest management frame, dBm; 0: none yet */
     /* 802.11n: offered only if the caller gives a reorder buffer */
     Reorder *reorder;

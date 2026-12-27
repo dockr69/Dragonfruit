@@ -71,6 +71,12 @@ void reorder_age(Reorder &r, uint32_t elapsed_ms, ReorderSink sink, void *contex
     in_order(r, sink, context);
 }
 
+void reorder_drop(Reorder &r) noexcept {
+    for (auto &s : r.slot)
+        s.used = false;
+    r.held = r.waited_ms = 0;
+}
+
 void reorder_stop(Reorder &r, ReorderSink sink, void *context) noexcept {
     if (!r.active) return;
     for (uint32_t i = 0; i < kBaWindow && r.held; ++i)

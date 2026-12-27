@@ -93,7 +93,38 @@ struct World {
         v[6] |= static_cast<uint8_t>(key_id << 5);
         CHECK(f.receive(kRxqData, v));
     }
+    /* A QoS data frame of TID 0 as the card translates it: group 4 carries the sequence and QoS control. */
+    void qos(const Bytes &e, uint16_t sn, uint64_t pn, uint8_t qos_control = 0, uint8_t payload_format = 0,
+             bool encrypted = true) {
+        Bytes v = rx_buffer(e, 36, -50, 0x5 | 1u << 3, 2, kWlanPeer, encrypted ? 4 : 0, true, pn);
+        v[16] = payload_format; /* the fifth descriptor word */
+        v[32] = 0x88, v[33] = 0x02;
+        v[40] = static_cast<uint8_t>(sn << 4), v[41] = static_cast<uint8_t>(sn >> 4);
+        v[42] = qos_control;
+        CHECK(f.receive(kRxqData, v));
+    }
+    /* what came up, by the fill byte of each frame */
+    std::vector<uint8_t> fills() const {
+        std::vector<uint8_t> v;
+        for (const Bytes &d : data)
+            v.push_back(d.back());
+        return v;
+    }
 };
+
+const uint8_t kTk[16] = {1, 2, 3}, kGtk[16] = {4, 5, 6}, kRsc[6] = {10, 0, 0, 0, 0, 0};
+Reorder g_reorder{};
+
+/* Both keys in, the link up, and a block-ack session from sequence number 1. */
+void up(Link &l, bool session) {
+    CHECK(install_key(l, true, 0, kTk, nullptr) == Err::kOk &&
+          install_key(l, false, 1, kGtk, kRsc) == Err::kOk);
+    CHECK(authorize(l));
+    if (!session) return;
+    l.reorder = &g_reorder;
+    l.ht = true;
+    reorder_start(g_reorder, 1);
+}
 
 ScanTable g_table{};
 
@@ -107,7 +138,6 @@ void bring(World &w, Dev &d, Link &l) {
 void join_net(Link &l) {
     join(l, reinterpret_cast<const uint8_t *>("net"), 3, g_table);
 }
-const uint8_t kTk[16] = {1, 2, 3}, kGtk[16] = {4, 5, 6}, kRsc[6] = {10, 0, 0, 0, 0, 0};
 
 } // namespace
 
@@ -181,6 +211,58 @@ int main(int argc, char **argv) {
         CHECK(install_key(l, false, 0, kGtk, kRsc) != Err::kOk && install_key(l, true, 1, kTk, nullptr) != Err::kOk);
         leave(l);
         CHECK(l.state == LinkState::kDown && w.sent.back()[0] == 0xc0 && !l.pairwise_in && !l.pairwise_key[0]);
+    } else if (s == "amsdu") {
+        /* we do not take A-MSDUs, and the card splits one into frames of the sender's choosing: all dropped */
+        join_net(l);
+        up(l, false);
+        w.qos(eth(0x0800, kOwn, 1), 1, 1, 0x80);
+        for (uint8_t format = 1; format <= 3; ++format)
+            w.qos(eth(0x0800, kOwn, 1), 1, 1, 0, format);
+        Bytes plain =
+            rx_buffer(eth(0x0800, kOwn, 1), 36, -50, 0x5, 2, kWlanPeer, 4, true, 1); /* no group 4 */
+        plain[16] = 3;
+        CHECK(w.f.receive(kRxqData, plain));
+        poll(l, 1);
+        CHECK(w.data.empty() && l.amsdu == 5);
+        w.qos(eth(0x0800, kOwn, 2), 2, 1); /* their packet number was not used up */
+        poll(l, 1);
+        CHECK(w.fills() == std::vector<uint8_t>({2}));
+    } else if (s == "number_before_address") {
+        join_net(l);
+        up(l, false);
+        const uint8_t other[6] = {2, 7, 7, 7, 7, 7};
+        w.from_ap(eth(0x0800, other, 1), true, 9);
+        w.from_ap(eth(0x0800, kOwn, 2), true, 9); /* the same packet, readdressed */
+        poll(l, 1);
+        CHECK(w.data.empty() && l.replayed == 1);
+    } else if (s == "rekey") {
+        join_net(l);
+        up(l, true);
+        static const uint8_t kNewTk[16] = {42};
+        w.qos(eth(0x0800, kOwn, 2), 2, 100), w.qos(eth(0x0800, kOwn, 3), 3, 101); /* held: 1 is missing */
+        poll(l, 1);
+        CHECK(w.data.empty());
+        w.qos(eth(0x0800, kOwn, 9), 5, 500); /* old key, still in the ring when the new one goes in */
+        CHECK(install_key(l, true, 0, kNewTk, nullptr) == Err::kOk);
+        CHECK(l.reorder->active && l.reorder->head == 1 && !l.reorder->held);
+        w.qos(eth(0x0800, kOwn, 11), 1, 1), w.qos(eth(0x0800, kOwn, 12), 2, 2),
+            w.qos(eth(0x0800, kOwn, 13), 3, 3);
+        poll(l, 1);
+        CHECK(w.fills() == std::vector<uint8_t>({11, 12, 13}) && !l.replayed);
+    } else if (s == "window") {
+        /* what would not be delivered must not move the window */
+        join_net(l);
+        up(l, true);
+        w.qos(eth(0x0800, kOwn, 1), 1, 5);
+        w.qos(eth(0x0800, kOwn, 66), 1000, 6, 0, 0, false); /* in the clear */
+        w.qos(eth(0x0800, kOwn, 66), 1000, 5);              /* a replay */
+        w.qos(eth(0x0800, kOwn, 66), 1000, 0);
+        poll(l, 1);
+        CHECK(l.reorder->head == 2 && !l.reorder->held && l.unprotected == 1 && l.replayed == 2);
+        w.qos(eth(0x888e), 1000, 0, 0, 0, false); /* EAPOL in the clear goes up at once, window or not */
+        w.qos(eth(0x0800, kOwn, 2), 2, 6);
+        poll(l, 1);
+        CHECK(w.eapol.size() == 1 && w.fills() == std::vector<uint8_t>({1, 2}) && l.reorder->head == 3);
     } else if (s == "buffers") {
         join_net(l);
         CHECK(install_key(l, true, 0, kTk, nullptr) == Err::kOk && install_key(l, false, 1, kGtk, kRsc) == Err::kOk);

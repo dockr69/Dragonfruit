@@ -75,8 +75,8 @@ bool fresh(Link &l, const RxFrame &rx, bool group, bool eapol) noexcept {
 
 void deliver(Link &l, const RxFrame &rx, const uint8_t *eth, uint32_t len) noexcept {
     const bool eapol = (uint32_t(eth[12]) << 8 | eth[13]) == wlan::kEtherEapol, group = eth[0] & 1u;
+    if (!fresh(l, rx, group, eapol)) return; /* first: a packet addressed elsewhere uses up its number too */
     if (!group && !same(eth, l.own, 6)) return;
-    if (!fresh(l, rx, group, eapol)) return;
     if (eapol) {
         if (l.host.eapol) l.host.eapol(l.host.ctx, eth, len);
     } else if (l.state == LinkState::kUp && l.host.data) {
@@ -87,6 +87,14 @@ void deliver(Link &l, const RxFrame &rx, const uint8_t *eth, uint32_t len) noexc
 
 void reordered(void *context, const RxFrame &rx) noexcept {
     deliver(*static_cast<Link *>(context), rx, rx.data, rx.len);
+}
+
+/* Whether a frame may move the reorder window: only one that would be delivered in its turn. The sequence number
+ * is not authenticated, so a forged, clear or repeated frame must not get there. */
+bool may_reorder(const Link &l, const RxFrame &rx) noexcept {
+    return l.ht && l.reorder->active && !(rx.data[0] & 1u) && rx.has_sn && rx.tid == 0 &&
+           rx.sec_mode == kCipherCcmpMcu && rx.key_id <= 3 && l.pairwise_in && rx.has_pn &&
+           pn_of(rx.pn) > l.pairwise_pn[0];
 }
 
 /* The access point wants to aggregate: TID 0 is accepted, others are declined and arrive one by one. */
@@ -119,12 +127,18 @@ void take(Link &l, const uint8_t *buf, uint32_t len, wlan::MgmtInfo *mgmt) noexc
         ++l.bad;
         return;
     }
+    if (rx.amsdu) {
+        /* Not supported and never agreed to. Its A-MSDU bit is not authenticated, and the card splits the payload
+         * accordingly: a sender on the network could make frames of its own choosing (CVE-2020-24588). */
+        ++l.amsdu;
+        return;
+    }
     if (rx.header_translated) {
         /* assumption: a translated unicast frame carries the access point's station index */
         if (rx.len < wlan::kEthHeader || rx.len > wlan::kEthMax || (!(rx.data[0] & 1u) && rx.wlan_idx != kWlanPeer))
             return;
         l.quiet_ms = 0;
-        if (l.ht && l.reorder->active && !(rx.data[0] & 1u) && rx.has_sn && rx.tid == 0)
+        if (may_reorder(l, rx))
             reorder_push(*l.reorder, rx.sn, rx, reordered, &l);
         else
             deliver(l, rx, rx.data, rx.len);
@@ -183,6 +197,24 @@ bool drain(Link &l, wlan::MgmtInfo *mgmt, bool *roc_granted) noexcept {
             take(l, buf, len, mgmt);
         }
     return any;
+}
+
+/* Takes what the card has decrypted so far off the data ring and drops the unicast frames, held ones included. */
+void discard_unicast(Link &l) noexcept {
+    uint8_t *const buf = l.dev->work->frame;
+    for (uint32_t i = 0; i < kRxEntries; ++i) {
+        uint32_t len = 0;
+        if (ring_receive(*l.dev, l.dev->rx_data, buf, kRxBufBytes, len, 0) != Err::kOk) break;
+        if (len > kRxBufBytes) len = kRxBufBytes;
+        RxFrame rx;
+        if (parse_rx(buf, len, rx) &&
+            (rx.header_translated
+                 ? !(rx.data[0] & 1u)
+                 : rx.len >= wlan::kMacHeader && (rx.data[0] & 0x0cu) == 0x08u && !(rx.data[4] & 1u)))
+            continue;
+        take(l, buf, len, nullptr);
+    }
+    if (l.reorder) reorder_drop(*l.reorder);
 }
 
 /* Sends `frame` and waits for the answer of kind `want`, a few times. */
@@ -324,8 +356,13 @@ Err install_key(Link &l, bool pairwise, uint8_t index, const uint8_t key[16], co
     uint8_t *have = pairwise ? l.pairwise_key : l.group_key[index];
     bool &in = pairwise ? l.pairwise_in : l.group_in[index];
     if (in && same(have, key, 16)) return Err::kOk;
+    const bool renewed = pairwise && in;
     const Err e = set_key(*l.dev, l.bss.bssid, pairwise, index, key, rsc);
     if (e != Err::kOk) return e;
+    if (renewed) { /* before the numbers start over: nothing the old key decrypted may meet them */
+        discard_unicast(l);
+        if (l.state != LinkState::kAssociated && l.state != LinkState::kUp) return Err::kNotReady;
+    }
     copy(have, key, 16);
     in = true;
     if (pairwise)

@@ -42,12 +42,14 @@ bool parse_rx(const uint8_t *buf, uint32_t size, RxFrame &out) noexcept {
     at += 2u * ((d2 >> 13) & 7u); /* padding in front of the frame */
     if (at >= len) return false;
 
+    out.amsdu = le32(buf + 16) & 3u; /* the payload format: first, middle or last subframe */
     if (g4) { /* the 802.11 header's frame control, then in the third word sequence and QoS control */
         const uint32_t fc = le32(buf + g4) & 0xffffu, v = le32(buf + g4 + 8);
         if ((fc & 0x008cu) == 0x0088u) {
             out.has_sn = true;
             out.sn = static_cast<uint16_t>((v & 0xffffu) >> 4);
             out.tid = static_cast<uint8_t>((v >> 16) & 0xfu);
+            out.amsdu = out.amsdu || (v & (1u << 23)); /* QoS control: A-MSDU present */
         }
     }
     out.data = buf + at;

@@ -9,6 +9,7 @@ struct RxFrame {
     const uint8_t *data; /* inside the given buffer: an 802.11 frame, or 802.3 when header_translated */
     uint32_t len;
     bool header_translated;
+    bool amsdu;            /* an A-MSDU, or one of the frames the card split it into */
     uint8_t band, channel; /* band 1..3 */
     bool has_signal;
     int8_t signal; /* dBm, the strongest chain */

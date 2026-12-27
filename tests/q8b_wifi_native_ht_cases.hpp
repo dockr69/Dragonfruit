@@ -57,6 +57,7 @@ void case_ht() {
         const uint8_t *ht = element_of(assoc, 45), *wmm = element_of(assoc, 221, {0x00, 0x50, 0xf2, 2});
         CHECK(ht && ht[1] == 26 && wmm && wmm[1] == 7);
         CHECK(!(ht[2] & 0x02) && ht[5] == 0xff && ht[6] == 0xff && !ht[7]); /* 20 MHz, two streams */
+        CHECK(!(ht[3] & 0x08));                     /* no A-MSDU beyond the mandatory size */
         const Bytes &sta = card::g_stations.back(); /* the last before the keys is the associated one */
         const Bytes *joined = nullptr;
         for (const Bytes &r : card::g_stations)

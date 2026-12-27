@@ -31,6 +31,8 @@ void reorder_start(Reorder &r, uint16_t ssn) noexcept;
 void reorder_push(Reorder &r, uint16_t sn, const RxFrame &rx, ReorderSink sink, void *context) noexcept;
 /* `elapsed_ms` passed: after kReorderWaitMs with frames held, the first gap is skipped. */
 void reorder_age(Reorder &r, uint32_t elapsed_ms, ReorderSink sink, void *context) noexcept;
+/* Forgets what is held; the session and the number expected next stay. */
+void reorder_drop(Reorder &r) noexcept;
 /* Ends the session; what is held comes out in order. A null sink drops it. */
 void reorder_stop(Reorder &r, ReorderSink sink, void *context) noexcept;
 

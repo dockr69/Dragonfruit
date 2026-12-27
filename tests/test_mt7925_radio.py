@@ -94,6 +94,18 @@ class Drivers(unittest.TestCase):
     def test_deauth_and_lost_signal(self):
         self.run_scenario(self.link, "loss")
 
+    def test_amsdu_is_dropped(self):
+        self.run_scenario(self.link, "amsdu")
+
+    def test_packet_number_counts_before_the_address_filter(self):
+        self.run_scenario(self.link, "number_before_address")
+
+    def test_no_old_key_frame_meets_fresh_counters(self):
+        self.run_scenario(self.link, "rekey")
+
+    def test_only_deliverable_frames_move_the_reorder_window(self):
+        self.run_scenario(self.link, "window")
+
 
 if __name__ == "__main__":
     unittest.main()
