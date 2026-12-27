@@ -80,7 +80,7 @@ def wifi_level(cmdline: str) -> int:
     """How much the kext needs of the MT7925 hand-over: the probe's level, and everything for the driver."""
     for a in cmdline.split():
         if a.startswith("malum_q8b_wifi="):
-            if a == "malum_q8b_wifi=1":
+            if a in ("malum_q8b_wifi=1", "malum_q8b_wifi=2"):
                 return 8
             break
     return wifi_probe_level(cmdline)

@@ -223,7 +223,7 @@ class TestDeviceTree(unittest.TestCase):
 
     def test_the_wifi_driver_switch_brings_everything_the_card_needs(self) -> None:
         import make_bundle
-        for args, want in (("", 0), ("malum_q8b_wifi=0", 0), ("malum_q8b_wifi=1", 8),
+        for args, want in (("", 0), ("malum_q8b_wifi=0", 0), ("malum_q8b_wifi=1", 8), ("malum_q8b_wifi=2", 8),
                            ("malum_q8b_wifi=1 malum_wifi_probe=2", 8), ("malum_wifi_probe=3", 3),
                            ("malum_wifi=native", 0)):
             with self.subTest(args):
