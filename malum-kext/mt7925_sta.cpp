@@ -55,7 +55,8 @@ Record sta_record(Dev &dev, uint8_t wlan, uint8_t muar) noexcept {
     return {{p, kRecordBytes, 8, false}, 0};
 }
 
-constexpr uint32_t kInfraStation = 1u | 1u << 16;
+/* mt76_connac_mcu.h CONNECTION_INFRA_STA and _AP: a BSS record names our side, a station record the other one */
+constexpr uint32_t kInfraStation = 1u | 1u << 16, kInfraAccessPoint = 1u << 1 | 1u << 16;
 
 Err queue(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint32_t txwi[8]) noexcept {
     uint32_t token = 0;
@@ -157,7 +158,7 @@ Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bo
     const bool g = bss.band == wlan::kBand2g;
     Record r = sta_record(dev, kWlanPeer, 0);
     if (uint8_t *p = r.add(0, 16)) {
-        put32(p, kInfraStation);
+        put32(p, kInfraAccessPoint);
         p[4] = 2; /* port secure, as Linux says it for every enabled station */
         p[5] = ht; /* QoS */
         put16(p + 6, aid);

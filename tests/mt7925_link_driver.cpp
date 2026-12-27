@@ -177,6 +177,10 @@ int main(int argc, char **argv) {
                 CHECK(at == p.size());
                 /* the count, except in the power saving command, which Linux sends without */
                 CHECK(p[2] == n || (u.first == kUniBssInfo && p[4] == 21 && !p[2]));
+                /* the record of the BSS says what we are, the station's what the other side is: the access point */
+                const size_t head = u.first == kUniBssInfo ? 4 : 8, type = head + (head == 4 ? 8 : 4);
+                if (!p[head] && !p[head + 1])
+                    CHECK(Fake::le32(&p[type]) == (head == 4 ? 0x10001u : 0x10002u));
             }
     } else if (s == "failures") {
         join(l, reinterpret_cast<const uint8_t *>("other"), 5, g_table);

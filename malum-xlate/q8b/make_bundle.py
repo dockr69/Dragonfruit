@@ -227,7 +227,8 @@ def main() -> None:
     ap.add_argument("--bt-fw", type=Path, metavar="FILE",
                     help="BT_RAM_CODE_MT7925_1_1_hdr.bin for /chosen/malum-bt-fw (not committed)")
     ap.add_argument("--wifi-fw", type=Path, metavar="DIR",
-                    help="directory with the MT7925 Wi-Fi patch and RAM code for /chosen/malum-wifi-fw (not committed)")
+                    help="directory with the MT7925 Wi-Fi patch and RAM code for /chosen/malum-wifi-fw (not committed; "
+                         "which release: malum_q8b_wifi_ht in malum-kext/README.md)")
     ap.add_argument("-o", "--output", type=Path, required=True)
     args = ap.parse_args()
     blob = make_bundle(el2_elf=args.el2_elf.read_bytes(), el2_bin=args.el2_bin.read_bytes(),
