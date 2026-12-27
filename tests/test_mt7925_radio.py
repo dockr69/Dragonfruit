@@ -94,6 +94,9 @@ class Drivers(unittest.TestCase):
     def test_deauth_and_lost_signal(self):
         self.run_scenario(self.link, "loss")
 
+    def test_receive_counters(self):
+        self.run_scenario(self.link, "counters")
+
     def test_amsdu_is_dropped(self):
         self.run_scenario(self.link, "amsdu")
 

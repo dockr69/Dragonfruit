@@ -120,9 +120,26 @@ void frames() {
     CHECK((out[29] | out[30] << 8) == (2 | 16 << 6) && !out[31] && !out[32]);
 }
 
+/* What the worker reports: frames that had to wait, repetitions, numbers given up. */
+void counters() {
+    auto r = std::make_unique<Reorder>();
+    reorder_start(*r, 0);
+    push(*r, 0), push(*r, 2), push(*r, 2), push(*r, 1), push(*r, 0);
+    CHECK(r->reordered == 1 && r->stale == 2 && !r->missed);
+    push(*r, 5); /* 3 and 4 never come */
+    reorder_age(*r, kReorderWaitMs, sink, nullptr);
+    CHECK(r->reordered == 2 && r->missed == 2);
+    push(*r, 100); /* a jump: 6 to 84 are given up at once */
+    CHECK(r->missed == 2 + 79);
+    reorder_start(*r, 200); /* a new session counts on */
+    CHECK(r->reordered == 3 && r->stale == 2 && r->missed == 81);
+    took();
+}
+
 } // namespace
 
 int main() {
+    counters();
     order();
     window();
     timeout();

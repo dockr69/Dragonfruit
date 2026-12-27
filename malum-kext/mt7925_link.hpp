@@ -58,6 +58,10 @@ struct Link {
     uint32_t heard;                  /* beacons of the joined access point */
     uint32_t amsdu;                  /* A-MSDU frames dropped */
     int8_t signal;                   /* of its latest management frame, dBm; 0: none yet */
+    /* what the worker reports about reception: block-ack requests, translated unicast data frames with and without
+     * a sequence number, and how full one pass found the data ring (the reader of `burst` resets it) */
+    uint32_t addba_taken, addba_declined, addba_failed, numbered, unnumbered;
+    uint32_t burst, ring_full;
     /* 802.11n: offered only if the caller gives a reorder buffer */
     Reorder *reorder;
     bool ht; /* negotiated with this access point */

@@ -17,6 +17,8 @@ struct Reorder {
     bool active;
     uint16_t head; /* the next sequence number expected */
     uint32_t held, waited_ms;
+    /* over all sessions: frames that came ahead of their turn, repetitions dropped, numbers given up */
+    uint32_t reordered, stale, missed;
     struct Slot {
         bool used;
         RxFrame rx; /* data points at the copy */

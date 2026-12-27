@@ -105,9 +105,13 @@ void answer_addba(Link &l) noexcept {
         static_cast<uint16_t>(l.addba.size && l.addba.size < kBaWindow ? l.addba.size : kBaWindow);
     if (take_it) {
         reorder_stop(*l.reorder, reordered, &l);
-        if (sta_rx_ba(*l.dev, 0, l.addba.ssn, window) != Err::kOk) return; /* unanswered: asked again */
+        if (sta_rx_ba(*l.dev, 0, l.addba.ssn, window) != Err::kOk) { /* unanswered: asked again */
+            ++l.addba_failed;
+            return;
+        }
         reorder_start(*l.reorder, l.addba.ssn);
     }
+    ++(take_it ? l.addba_taken : l.addba_declined);
     uint8_t frame[wlan::kMgmtMax];
     const uint32_t n = wlan::build_addba_response(frame, l.own, l.bss.bssid, l.addba.dialog, l.addba.tid,
                                                   take_it ? 0 : kStatusDeclined, take_it ? window : 0);
@@ -138,6 +142,7 @@ void take(Link &l, const uint8_t *buf, uint32_t len, wlan::MgmtInfo *mgmt) noexc
         if (rx.len < wlan::kEthHeader || rx.len > wlan::kEthMax || (!(rx.data[0] & 1u) && rx.wlan_idx != kWlanPeer))
             return;
         l.quiet_ms = 0;
+        if (!(rx.data[0] & 1u)) ++(rx.has_sn ? l.numbered : l.unnumbered);
         if (may_reorder(l, rx))
             reorder_push(*l.reorder, rx.sn, rx, reordered, &l);
         else
@@ -180,6 +185,10 @@ bool drain(Link &l, wlan::MgmtInfo *mgmt, bool *roc_granted) noexcept {
             uint32_t len = 0;
             if (ring_receive(*l.dev, *ring, buf, kRxBufBytes, len, 0) != Err::kOk) break;
             any = true;
+            if (ring == &l.dev->rx_data) {
+                if (i + 1 > l.burst) l.burst = i + 1;
+                if (i + 1 == kRxEntries - 1) ++l.ring_full; /* the card had no buffer left */
+            }
             if (len > kRxBufBytes) len = kRxBufBytes;
             /* events of the firmware carry packet type 7 without the frame flag, which parse_rx refuses */
             RxFrame probe;

@@ -113,8 +113,29 @@ template <typename Pred> bool wait_for(Pred pred, int timeout_ms = 3000) {
 
 /* ---- KPI stubs (extern "C" to match the declarations in vma2_kpi.hpp) ---- */
 
-extern "C" void malum_darwin_iolog_tramp(const char *fmt, const uint64_t *, size_t) {
-    std::fprintf(stderr, "[klog] %s\n", fmt);
+std::mutex g_klog_mutex;
+std::vector<std::string> g_klog; /* every line, with its values filled in */
+
+extern "C" void malum_darwin_iolog_tramp(const char *fmt, const uint64_t *args, size_t count) {
+    uint64_t a[12] = {};
+    for (size_t i = 0; i < count && i < 12; ++i)
+        a[i] = args[i];
+    char line[512];
+    /* every argument is one 64-bit variadic slot, as on the target */
+    std::snprintf(line, sizeof(line), fmt, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10],
+                  a[11]);
+    std::fprintf(stderr, "[klog] %s", line);
+    std::lock_guard<std::mutex> guard(g_klog_mutex);
+    g_klog.emplace_back(line);
+}
+
+/* How many log lines hold `part`. */
+size_t logged(const std::string &part) {
+    std::lock_guard<std::mutex> guard(g_klog_mutex);
+    size_t n = 0;
+    for (const std::string &line : g_klog)
+        n += line.find(part) != std::string::npos;
+    return n;
 }
 
 extern "C" void kpi_OSObject_release(const malum::OSObject *object) {

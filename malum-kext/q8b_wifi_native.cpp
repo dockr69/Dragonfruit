@@ -99,6 +99,8 @@ void step(Native &n) noexcept {
     const uint64_t now = now_usec();
     const uint32_t elapsed = static_cast<uint32_t>((now - n.polled_us) / 1000u);
     n.polled_us += uint64_t{elapsed} * 1000u;
+    ++n.rounds;
+    if (elapsed > n.longest_gap_ms) n.longest_gap_ms = elapsed;
     (void)mt::poll(n.link, elapsed);
     deliver_received(n);
     service_eapol(n);
@@ -109,7 +111,10 @@ void step(Native &n) noexcept {
         const bool scanning = n.station.scan_pending;
         kpi_IOLockUnlock(n.station.lock);
         service_scan(n);
-        if (scanning) n.polled_us = now_usec(); /* a scan's time is no silence of the access point */
+        if (scanning) {
+            ++n.scans;
+            n.polled_us = now_usec(); /* a scan's time is no silence of the access point */
+        }
     }
     service_report(n);
 }

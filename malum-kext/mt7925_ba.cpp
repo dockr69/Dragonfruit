@@ -15,7 +15,10 @@ uint16_t ahead(uint16_t sn, uint16_t head) noexcept {
 void advance(Reorder &r, ReorderSink sink, void *context) noexcept {
     Reorder::Slot &s = r.slot[r.head % kBaWindow];
     r.head = static_cast<uint16_t>((r.head + 1u) & kSnMask);
-    if (!s.used) return;
+    if (!s.used) {
+        ++r.missed;
+        return;
+    }
     s.used = false;
     --r.held;
     if (sink) sink(context, s.rx);
@@ -40,15 +43,25 @@ void reorder_push(Reorder &r, uint16_t sn, const RxFrame &rx, ReorderSink sink, 
     if (!r.active || rx.len > kBaFrameBytes) return;
     sn &= kSnMask;
     uint16_t d = ahead(sn, r.head);
-    if (d >= kSnHalf) return; /* behind the window: a repetition */
+    if (d >= kSnHalf) { /* behind the window: a repetition */
+        ++r.stale;
+        return;
+    }
     if (d >= kBaWindow) {     /* past it: the window ends at this frame */
         const uint16_t start = static_cast<uint16_t>((sn - kBaWindow + 1u) & kSnMask);
         for (uint32_t i = 0; i < kBaWindow && r.held && r.head != start; ++i)
             advance(r, sink, context);
-        if (!r.held || ahead(sn, r.head) >= kBaWindow) r.head = start;
+        if (!r.held || ahead(sn, r.head) >= kBaWindow) {
+            r.missed += ahead(start, r.head);
+            r.head = start;
+        }
     }
     Reorder::Slot &s = r.slot[sn % kBaWindow];
-    if (s.used) return;
+    if (s.used) {
+        ++r.stale;
+        return;
+    }
+    if (sn != r.head) ++r.reordered;
     s.rx = rx;
     for (uint32_t i = 0; i < rx.len; ++i)
         s.data[i] = rx.data[i];

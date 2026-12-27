@@ -52,6 +52,7 @@ std::vector<unsigned> numbers() {
 void case_ht() {
     StationEndpoint *station = join_on_the_air(true, true);
     CHECK(station->cached_rate_mbps == 144);
+    CHECK(logged("link: band=5 GHz channel=36 ap_ht=1 ap_wmm=1 ht=1") == 1);
     on_worker([] {
         const Bytes &assoc = g_ap.assocs.back();
         const uint8_t *ht = element_of(assoc, 45), *wmm = element_of(assoc, 221, {0x00, 0x50, 0xf2, 2});
@@ -105,6 +106,17 @@ void case_ht() {
     CHECK(delivered() == 4);
     CHECK(wait_for([] { return delivered() == 5; })); /* the hole is given up in time */
     CHECK(numbers().back() == 6);
+    CHECK(!logged("ht rx:"));
+    g_clock_skip_us += 10000000;
+    CHECK(wait_for([] { return logged("ht rx:") == 1; }));
+    CHECK(logged("addba accepted=1 declined=1 failed=0"));
+    CHECK(logged("reordered=3 missed=1"));
+    CHECK(logged("ht drops: replayed=1 old=0 unprotected=0 bad=0 no_pn=0 amsdu=0"));
+    CHECK(logged("ht loop: rounds="));
+    CHECK(!logged("longest_gap_ms=0 ")); /* the clock's jump is in it */
+    g_clock_skip_us += 10000000;
+    usleep(50000);
+    CHECK(logged("ht rx:") == 1); /* no traffic, no lines */
 }
 
 /* Without malum_q8b_wifi_ht the station is the legacy one, whatever the access point offers. */
@@ -120,6 +132,10 @@ void case_ht_off() {
     });
     CHECK(wait_for([] { return delivered() == 1; })); /* nothing is held back */
     on_worker([] { CHECK(g_ap.actions.empty()); });
+    CHECK(logged("link: band=5 GHz channel=36 ap_ht=1 ap_wmm=1 ht=0"));
+    g_clock_skip_us += 10000000;
+    usleep(50000);
+    CHECK(!logged("ht rx:"));
 }
 
 /* An access point without 802.11n gets the legacy association. */
@@ -127,4 +143,5 @@ void case_ht_old_ap() {
     StationEndpoint *station = join_on_the_air(true, false);
     CHECK(station->cached_rate_mbps == 54);
     on_worker([] { CHECK(!element_of(g_ap.assocs.back(), 45)); });
+    CHECK(logged("link: band=5 GHz channel=36 ap_ht=0 ap_wmm=0 ht=0"));
 }

@@ -28,6 +28,9 @@ struct Native {
     uint64_t deadline_us, report_us;
     uint32_t reported_heard;
     uint64_t reported_rx, reported_tx;
+    /* the 802.11n report: the worker's rounds since the last one, and the traffic then */
+    uint64_t stats_us, stats_rx, stats_tx;
+    uint32_t rounds, longest_gap_ms, scans;
     ::IOSkywalkPacket *rx_group[kRxGroup];
     uint32_t rx_grouped;
     /* the access point a join has found, and its record for macOS */

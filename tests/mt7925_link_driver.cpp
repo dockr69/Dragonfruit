@@ -227,6 +227,23 @@ int main(int argc, char **argv) {
         w.qos(eth(0x0800, kOwn, 2), 2, 1); /* their packet number was not used up */
         poll(l, 1);
         CHECK(w.fills() == std::vector<uint8_t>({2}));
+    } else if (s == "counters") {
+        join_net(l);
+        up(l, true);
+        l.addba = {true, 1, 0, 1, 16};
+        poll(l, 1);
+        l.addba = {true, 2, 5, 0, 0};
+        poll(l, 1);
+        CHECK(l.addba_taken == 1 && l.addba_declined == 1 && !l.addba_failed);
+        w.qos(eth(0x0800, kOwn, 1), 1, 1), w.qos(eth(0x0800, kOwn, 3), 3, 3),
+            w.qos(eth(0x0800, kOwn, 2), 2, 2);
+        w.from_ap(eth(0x0800, kOwn, 4), true, 4); /* the card gave no sequence number for this one */
+        poll(l, 1);
+        CHECK(l.numbered == 3 && l.unnumbered == 1 && l.burst == 4 && !l.ring_full);
+        for (uint16_t i = 0; i < kRxEntries - 1; ++i) /* every buffer the card has */
+            w.qos(eth(0x0800, kOwn, 5), static_cast<uint16_t>(4 + i), 10u + i);
+        poll(l, 1);
+        CHECK(l.burst == kRxEntries - 1 && l.ring_full == 1);
     } else if (s == "number_before_address") {
         join_net(l);
         up(l, false);
