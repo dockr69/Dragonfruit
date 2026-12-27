@@ -1,9 +1,9 @@
 /* Halt/restart quiesce for the Q8B (see shutdown_q8b.hpp), the Pi 5's shutdown_pi5.cpp with the Q8B's masters.
  *
- * IOService::registerService() queues a service carrying an OSNumber under "IOPlatformHaltRestartAction" on the
- * halt/restart action list; IOPMrootDomain runs that list from the shutting-down thread (drivers alive,
- * filesystems synced) and calls the service's callPlatformFunction() with the action name and the type. Only that
- * vtable slot is overridden on a plain IOService; every other call is forwarded.
+ * It runs from malum_halt_hook(), which build_malum_kext.py puts in front of the PSCI call that replaces
+ * halt_all_cpus(): on the shutting-down thread, with the filesystems unmounted and the drivers alive. The original
+ * halt_all_cpus() ran the "IOPlatformHaltRestartAction" list there, the replacement does not; the service below
+ * stays for kernels with the original. Only its callPlatformFunction() is overridden, other calls are forwarded.
  *
  * Order: Ethernet, Wi-Fi, audio (the DSP only reads; bounded at 100 ms), the USB gadget and the USB host first (quick;
  * xHCI's halt is bounded at 16 ms), the NVMe last
@@ -32,6 +32,7 @@ constexpr const char kHaltRestartActionKey[] = "IOPlatformHaltRestartAction";
 
 CallPlatformFunctionFn g_base_call = nullptr;
 bool g_quiesced = false;
+bool g_registered = false;
 
 bool name_is(const OSObject *sym, const char *want) noexcept {
     const char *s = sym ? kpi_OSString_getCStringNoCopy(sym) : nullptr;
@@ -103,9 +104,41 @@ bool register_quiesce() noexcept {
         return false;
     }
     kpi_IOService_registerService(svc, 0u);
+    __atomic_store_n(&g_registered, true, __ATOMIC_RELEASE);
     klog("[Q8B-QUIESCE] halt/restart action registered (priority %u)\n", quiesce::kActionPriority);
     if (mode == 2u) quiesce_all("test (malum_quiesce=2)");
     return true;
 }
 
 } // namespace malum::shutdown_q8b
+
+namespace {
+
+/* Every step above has its own limit, but a lock held by a stuck thread has none, and nothing else would end the
+ * wait: the board would stay on until somebody pulls the plug. The steps' limits add up to less than this. */
+constexpr uint32_t kDeadlineMs = 25000;
+
+void deadline(void *function) noexcept {
+    kpi_IOSleep(kDeadlineMs);
+    malum::klog("[Q8B-QUIESCE] not done after %u ms: going down without it\n", kDeadlineMs);
+    for (;;) {
+        register uint64_t x0 __asm__("x0") = reinterpret_cast<uintptr_t>(function);
+        __asm__ volatile("hvc #0" : "+r"(x0) : : "x1", "x2", "x3", "memory");
+        kpi_IOSleep(1000);
+    }
+}
+
+} // namespace
+
+/* Called by the patched halt_all_cpus(reboot); see hook_halt() in build_malum_kext.py. */
+extern "C" void malum_halt_hook(uint32_t reboot) {
+    using namespace malum;
+    uint64_t daif = 0u;
+    __asm__ volatile("mrs %0, daif" : "=r"(daif));
+    /* With interrupts masked this is not reboot(2): no locks, the board just goes down. */
+    if ((daif & 0x80u) || !__atomic_load_n(&shutdown_q8b::g_registered, __ATOMIC_ACQUIRE)) return;
+    const uintptr_t psci = reboot ? 0x84000009u : 0x84000008u; /* SYSTEM_RESET, SYSTEM_OFF */
+    if (!kpi_IOCreateThread(deadline, reinterpret_cast<void *>(psci)))
+        klog("[Q8B-QUIESCE] no thread for the deadline\n");
+    shutdown_q8b::quiesce_all(reboot ? "restart" : "halt");
+}

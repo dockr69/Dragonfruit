@@ -725,7 +725,7 @@ def main() -> None:
     subprocess.run(
         ["ld.lld", "-T", str(ld_path), "--gc-sections", "--icf=safe", "-z", "max-page-size=16384",
          "-u", "malum_hv_vmm_present_hook",
-         *(["-u", "malum_halt_hook"] if pi5 else []),
+         "-u", "malum_halt_hook",
          *[str(o) for o in objs], "-o", str(elf_path)],
         check=True,
     )
@@ -863,9 +863,8 @@ def main() -> None:
         rt_va = kpi_rt_quantum.raise_max_rt_quantum(kc, limit_va, VIRT_BASE)
         print(f"{tag} real-time limit: timer/16 instead of timer/20 @ {rt_va:#x}")
 
-    if pi5:
-        halt_va = hook_halt(kc, syms["malum_halt_hook"])
-        print(f"[PI5-KEXT] halt hook: {f'{halt_va:#x}' if halt_va else 'none, halt_all_cpus is not the shim version'}")
+    halt_va = hook_halt(kc, syms["malum_halt_hook"])
+    print(f"{tag} halt hook: {f'{halt_va:#x}' if halt_va else 'none, halt_all_cpus is not the shim version'}")
 
     if args.apple_usb:
         import apple_usb_patches
