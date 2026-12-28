@@ -567,11 +567,24 @@ void case_six() {
     const auto &c = station->channels;
     CHECK(c.count == 13 + 25 + 24 && c.entries[38].chanspec == 0x5001 && c.entries[61].chanspec == 0x505d);
     CHECK(c.entries[38].flags == (0x2000 | 0x02));
+    static uint8_t table[kChannelTableBytes + 1];
+    table[kChannelTableBytes] = 0xaa;
+    write_channel_table(c, table);
+    CHECK(table[3200] == c.count && !table[3201] && table[3202] == '0' && table[3205] == 1);
+    CHECK(table[kChannelTableBytes] == 0xaa);
+    CHECK(table[0] == 1 && table[1] == 0x10 && table[6] == 1 && !table[7]); /* channel 1 at 2.4 GHz */
+    CHECK(table[38 * 8] == 1 && table[38 * 8 + 1] == 0x50 && table[38 * 8 + 6] == 1 &&
+          table[38 * 8 + 7] == 4);
+    auto without = c;
+    without.count = 38;
+    write_channel_table(without, table);
+    CHECK(!table[3205] && !table[38 * 8 + 6]);
     CHECK(chanspec_band(0x5025) == 0x2000 && wcl_primary_channel(0x5025) == 37 &&
           !wcl_primary_channel(0x5026));
     queue_scan(*station);
     CHECK(scan_end() == 0);
     CHECK((card::g_six == std::vector<uint8_t>{5, 21, 37, 53, 69, 85}));
+    CHECK(g_events[0].type == kWclCountryChanged && g_events[0].payload[0] == '0');
     const int first = g_event_count.load();
     queue_scan(*station, {{1, 0x2000}, {37, 0x2000}, {97, 0x2000}});
     CHECK(scan_end(first) == 0);

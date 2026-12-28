@@ -110,6 +110,7 @@ class TestGenVma2Kpi(unittest.TestCase):
                 "kVtableSlotsIO80211InfraProtocol",
                 "kSlotWifiStaScan",
                 "kSlotWifiStaLinkUpDone",
+                "kSlotWifiStaChannelTable",
                 "kSlotWifiFaultRegisterCallbacks",
                 "kSlotWifiFaultUnregisterCallbacks",
             ):

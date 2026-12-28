@@ -9,6 +9,8 @@ inline constexpr uint32_t kWclScanRequest = 441;
 inline constexpr size_t kWclScanRequestBytes = 0x1550;
 inline constexpr uint32_t kWclBeacon = 0xc9;
 inline constexpr uint32_t kWclScanDone = 0xed;
+/* WCL's managers answer it by loading the channel table (write_channel_table) again. */
+inline constexpr uint32_t kWclCountryChanged = 0xe0;
 inline constexpr size_t kWclBeaconHeaderBytes = 0x44;
 inline constexpr size_t kWclBeaconIeMax = 2048;
 inline constexpr size_t kWclBeaconBytesMax = kWclBeaconHeaderBytes + kWclBeaconIeMax;

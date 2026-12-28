@@ -107,6 +107,11 @@ void step(Native &n) noexcept {
         if (scanning && !n.scanner_announced) {
             n.scanner_announced = true;
             (void)malum::wifi_native::native::publish_mac80211_availability(true);
+            /* Nothing else makes WCL load the channel table, and without it every 6 GHz scan is refused. */
+            if (has_band(n, wlan::kBand6g))
+                post_stock_scan_event(&n.station.wcl, malum::wifi_native::native::kWclCountryChanged,
+                                      {reinterpret_cast<const uint8_t *>(n.station.channels.country),
+                                       sizeof(n.station.channels.country)});
         }
         service_scan(n);
         if (scanning) {

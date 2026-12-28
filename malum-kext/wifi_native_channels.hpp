@@ -126,6 +126,31 @@ constexpr unsigned write_supported_channels(const FirmwareScanChannels &channels
     return count;
 }
 
+#ifdef MALUM_Q8B
+/* apple80211ChannelInfo, which WCL reads once: 400 entries of 8 bytes (chanspec, four bytes left 0, channel, flags),
+ * their number, the country and whether that allows 6 GHz. Without the last macOS never scans there. The entry's flags
+ * are named by the log line "indoorRestricted radarDFS passive" of AppleBCMWLANCore; ours are 20 MHz channels. */
+inline constexpr size_t kChannelTableBytes = 3206, kChannelTableMax = 400;
+constexpr void write_channel_table(const FirmwareScanChannels &channels, uint8_t *data) noexcept {
+    for (size_t i = 0; i < kChannelTableBytes; ++i)
+        data[i] = 0;
+    for (unsigned i = 0; i < channels.count; ++i) {
+        const auto c = channels.entries[i];
+        uint8_t *const entry = data + 8 * i;
+        entry[0] = static_cast<uint8_t>(c.chanspec);
+        entry[1] = static_cast<uint8_t>(c.chanspec >> 8);
+        entry[6] = static_cast<uint8_t>(c.chanspec);
+        entry[7] = static_cast<uint8_t>((c.flags & kChannelDfs ? 2 : 0) | (c.flags & kChannelActive ? 0 : 4));
+        if (c.flags & kChannel6Ghz) data[3205] = 1;
+    }
+    data[3200] = static_cast<uint8_t>(channels.count);
+    data[3201] = static_cast<uint8_t>(channels.count >> 8);
+    for (int i = 0; i < 3; ++i)
+        data[3202 + i] = static_cast<uint8_t>(channels.country[i]);
+}
+static_assert(kFirmwareScanChannelMax <= kChannelTableMax);
+#endif
+
 static_assert(8 + 12 * kFirmwareScanChannelMax <= kChannelIncludeFlagsOffset);
 static_assert(kChannelCountryOffset + 3 <= kSupportedChannelBytes);
 

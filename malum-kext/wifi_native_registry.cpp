@@ -279,6 +279,20 @@ IOReturn supported_channels(void *, uint8_t *data) noexcept {
     return rc;
 }
 
+#ifdef MALUM_Q8B
+IOReturn channel_table(void *, uint8_t *data) noexcept {
+    if (!data) return kIOReturnBadArgument;
+    auto &station = *registry.endpoint;
+    kpi_IOLockLock(station.lock);
+    const bool known = station.channels.count;
+    if (known) write_channel_table(station.channels, data);
+    const unsigned count = station.channels.count;
+    kpi_IOLockUnlock(station.lock);
+    klog("[MALUM-WIFI-NATIVE] channel table: %u channels, 6 GHz %u\n", count, known ? data[3205] : 0u);
+    return known ? kIOReturnSuccess : kIOReturnNotReady;
+}
+#endif
+
 IOReturn regulatory_country(void *, void *, uint8_t *data) noexcept {
     if (!data) return kIOReturnBadArgument;
     auto &station = *registry.endpoint;
@@ -790,6 +804,9 @@ IOReturn read_station_rssi(void *, uint8_t *data) noexcept {
     set_vslot(station_table, kpi::kSlotWifiStaRSSI, read_station_rssi);
     set_vslot(station_table, kpi::kSlotWifiStaSupportedChannels, supported_channels);
     set_vslot(station_table, kpi::kSlotWifiStaHwAddr, station_hw_addr);
+#ifdef MALUM_Q8B
+    set_vslot(station_table, kpi::kSlotWifiStaChannelTable, channel_table);
+#endif
     set_vslot(station_table, kpi::kSlotWifiStaBssInfo, station_bss_info);
     set_vslot(station_table, kpi::kSlotWifiStaTrafficCounters, station_traffic_counters);
     set_vslot(station_table, 544u, station_extended_bss_info);
