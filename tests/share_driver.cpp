@@ -31,6 +31,8 @@ struct System {
     std::set<std::string> members;
     std::map<std::string, std::string> method{
         {"en2", "DHCP"}, {"en3", "DHCP"}, {"en4", "DHCP"}, {"en6", "DHCP"}};
+    bool usb_up = true, slept = false,
+         fresh = true; /* fresh: the Mac's address is from the network it is in */
     size_t calls = 0, fail_at = SIZE_MAX;
     bool run(const Command &c) {
         if (calls++ == fail_at) return false;
@@ -40,7 +42,16 @@ struct System {
             method[c[2]] = c[3];
             return true;
         }
-        CHECK(c[0] == "/sbin/ifconfig" && c[1] == kBridge);
+        if (c[0] == "/bin/sleep") return slept = true;
+        CHECK(c[0] == "/sbin/ifconfig");
+        if (c[1] == "en4") {
+            CHECK(c[2] == "up" || c[2] == "down");
+            if (c[2] == "up" && !usb_up && slept) fresh = true;
+            usb_up = c[2] == "up", slept = false;
+            return true;
+        }
+        CHECK(c[1] == kBridge);
+        if (c[2] == "addm" || c[2] == "deletem") fresh = false;
         if (c[2] == "create") {
             CHECK(!bridge);
             return bridge = true;
@@ -55,7 +66,7 @@ struct System {
     bool untouched() const {
         for (const auto &[name, how] : method)
             if (how != "DHCP") return false;
-        return !bridge && members.empty();
+        return !bridge && members.empty() && usb_up;
     }
 };
 
@@ -65,13 +76,15 @@ void on_and_off() {
     const Plan plan = plan_bridge(kBoard, false);
     CHECK(plan.error.empty() && carry_out(plan, run));
     CHECK((s.members == std::set<std::string>{"en2", "en3", "en4"}));
+    CHECK(s.fresh && s.usb_up);
     CHECK(s.mac == "02:00:00:00:00:03"); /* of the port with the lease */
     CHECK(s.method[kBridge] == "DHCP" && s.method["en3"] == "NONE" && s.method["en6"] == "DHCP");
     for (const Command &c :
          plan_off(members_of("bridge77: flags=8863<UP>\n\tmember: en2 flags=3<LEARNING>\n\tmember: en3 "
-                             "flags=3<LEARNING>\n\tmember: en4 flags=3<LEARNING>\n")))
+                             "flags=3<LEARNING>\n\tmember: en4 flags=3<LEARNING>\n"),
+                  {"en4"}))
         CHECK(s.run(c));
-    CHECK(s.untouched());
+    CHECK(s.untouched() && s.fresh);
 }
 
 void failures() {
@@ -111,7 +124,7 @@ void one_port() { /* no address to keep without a lease */
     auto lan = kBoard[1];
     lan.address = false;
     for (const Step &s : plan_bridge({lan, kBoard[2]}, false).steps)
-        CHECK(s.run[2] != "lladdr");
+        CHECK(s.run.size() < 3 || s.run[2] != "lladdr");
 }
 
 void names() {

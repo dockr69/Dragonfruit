@@ -214,8 +214,11 @@ int bridge_off() {
         fprintf(stderr, "malum-share: cannot read %s\n", kBridge);
         return 1;
     }
+    std::vector<std::string> usb;
+    for (const Port &p : find_ports())
+        if (p.kind == Kind::kUsb) usb.push_back(p.name);
     bool ok = true;
-    for (const Command &c : plan_off(members_of(text)))
+    for (const Command &c : plan_off(members_of(text), usb))
         if (!run(c)) ok = false;
     puts(ok ? "the bridge is off"
             : "the bridge is off, but not every step worked; a restart restores the ports");

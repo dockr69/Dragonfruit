@@ -29,6 +29,12 @@ struct Plan {
     std::vector<Step> steps;
 };
 
+/* Takes the link away from the computer on the USB-C cable for three seconds, so that it asks for an address again.
+ * Without it a Mac keeps the router's address as its default route after the bridge has gone, and is offline. */
+inline std::vector<Command> replug(const std::string &usb) {
+    return {{"/sbin/ifconfig", usb, "down"}, {"/bin/sleep", "3"}, {"/sbin/ifconfig", usb, "up"}};
+}
+
 inline Plan plan_bridge(const std::vector<Port> &ports, bool exists) {
     const auto refuse = [](std::string why) { return Plan{std::move(why), {}}; };
     if (exists) return refuse("the bridge is already on");
@@ -62,6 +68,10 @@ inline Plan plan_bridge(const std::vector<Port> &ports, bool exists) {
         plan.steps.push_back({{ipconfig, "set", p->name, "NONE"}, {ipconfig, "set", p->name, "DHCP"}});
     plan.steps.push_back({{ifconfig, b, "up"}, {}});
     plan.steps.push_back({{ipconfig, "set", b, "DHCP"}, {ipconfig, "set", b, "NONE"}});
+    for (const Port *p : members)
+        if (p->kind == Kind::kUsb)
+            for (const Command &c : replug(p->name))
+                plan.steps.push_back({c, c.back() == "down" ? Command{ifconfig, p->name, "up"} : Command{}});
     return plan;
 }
 
@@ -87,14 +97,18 @@ inline bool carry_out(const Plan &plan, const Run &run) {
     return true;
 }
 
-/* Ends a bridge that an earlier run made: `members` are what the bridge itself lists. */
-inline std::vector<Command> plan_off(const std::vector<std::string> &members) {
+/* Ends a bridge that an earlier run made: `members` are what the bridge itself lists, `usb` the USB-C ports. */
+inline std::vector<Command> plan_off(const std::vector<std::string> &members,
+                                     const std::vector<std::string> &usb) {
     std::vector<Command> out{{"/usr/sbin/ipconfig", "set", kBridge, "NONE"}};
     for (const std::string &m : members)
         out.push_back({"/sbin/ifconfig", kBridge, "deletem", m});
     out.push_back({"/sbin/ifconfig", kBridge, "destroy"});
     for (const std::string &m : members)
         out.push_back({"/usr/sbin/ipconfig", "set", m, "DHCP"});
+    for (const std::string &u : usb)
+        for (const Command &c : replug(u))
+            out.push_back(c);
     return out;
 }
 
