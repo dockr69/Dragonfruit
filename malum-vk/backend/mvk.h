@@ -184,6 +184,7 @@ struct mvk_use {
     struct mvk_draw_times *times; /* mvk_draw_times.c */
 };
 bool mvk_use_begin(struct mvk_use *u, char *err, size_t err_size);
+void mvk_objects_end(struct mvk_object *first); /* destroys the list, and what nobody else shares */
 void mvk_use_end(struct mvk_use *u);
 bool mvk_use_copy(struct mvk_use *u, void *to, const void *from, uint64_t size); /* in mvk_run */
 /* Memory for an image that lives as long as its pass; what is there from before is undefined. The driver takes long
@@ -266,11 +267,15 @@ VkFormat mvk_vertex_format(uint32_t mtl, unsigned wants);
 
 /* --- mvk_lasting.c -------------------------------------------------------- */
 struct mvk_image;
-/* Batched passes only sample these: large textures' images that outlive a submission, until their memory is written. */
-struct mvk_image *mvk_lasting_find(const struct mfcs_texture *t, const struct mvk_bo *bo);
-/* Takes the image and its memory out of 'o'. false: not such a texture, or no room */
+/* Passes only sample these: large textures' images that outlive a submission, until their memory is written.
+ * 'app' NULL: a batched pass. Else the pass, which gets a share of the image, and 'copy' to put the answer in. */
+struct mvk_image *mvk_lasting_find(const struct mfcs_texture *t, const struct mvk_bo *bo, struct mvk_use *app,
+                                   struct mvk_image *copy);
+/* Takes the image and its memory out of 'o', or with 'app' a share of them; false: not such a texture, or no room */
 bool mvk_lasting_keep(const struct mvk_image *img, struct mvk_object *o, const struct mvk_bo *bo, uint64_t lo,
-                      uint64_t hi);
+                      uint64_t hi, struct mvk_use *app);
+bool mvk_lasting_stale(const struct mvk_image *img); /* its memory was written since: a pass has to read it again */
+void mvk_lasting_filled(const struct mvk_use *u, bool ran); /* the job of 'u' has ended, or never ran */
 void mvk_lasting_written(VkBuffer buffer, uint64_t lo, uint64_t hi);
 void mvk_lasting_touched(const struct mvk_bo *bo); /* perhaps written, by whomever */
 void mvk_lasting_drop(void);                       /* all of them: a job failed */
@@ -289,6 +294,7 @@ struct mvk_image {
     uint64_t base;   /* what the offsets in 't' count from */
     bool written;    /* copied back at the end */
     bool direct;     /* it is the memory itself: nothing to copy */
+    bool lasts;      /* an application's, that outlives the pass (mvk_lasting.c) */
 };
 struct mvk_images {
     struct mvk_image *first;

@@ -4,11 +4,16 @@
  * Which textures: those whose memory was made for a texture alone (mvk_bo_texture). The app has no pointer into it, so
  * whatever writes it is known here: a GPU job that names the memory as written (mvk_use_range), or as a buffer
  * (mvk_use_address), and the CPU, which waits for the GPU first (mvk_batch_wait, mvk_batch_wait_writes). Each ends the
- * image's use. Besides, words all over the memory are compared once per submission. */
+ * image's use. Besides, words all over the memory are compared once per submission.
+ *
+ * In an application passes are not batched, and several threads may encode them. There a pass that samples such an
+ * image shares it (mvk_use_share), so it goes with its last user, and nobody but the pass that fills it gets it before
+ * that pass has run (filled). A game samples the same few textures in every pass: Minecraft's blocks, 22 MB, were
+ * copied 14 times a picture. */
 #include "mvk.h"
 
-enum { MOST = 32, WORDS = 1024, IDLE = 240 };
-static const uint64_t least = 4ull << 20, most_bytes = 768ull << 20;
+enum { MOST = 128, WORDS = 1024, IDLE = 240, APP_IDLE = 4000 /* passes */ };
+static const uint64_t least = 4ull << 20, app_least = 64ull << 10, most_bytes = 768ull << 20;
 
 static struct {
     pthread_mutex_t lock; /* no other is taken with it held */
@@ -19,6 +24,8 @@ static struct {
         uint32_t type;
         const uint8_t *map;
         bool gone; /* not handed out any more; destroyed when no job uses it */
+        struct mvk_object *own;     /* an application's: this list's share of the image, NULL: WindowServer's */
+        const struct mvk_use *fills; /* the open pass that copies it from memory; NULL: it has run */
         uint32_t word[WORDS];
     } e[MOST];
     uint32_t count;
@@ -30,13 +37,15 @@ static void words(const struct lasting *l, uint32_t *to) {
     for (unsigned i = 0; i < WORDS; i++)
         memcpy(&to[i], l->map + ((l->lo + 3) & ~3ull) + step * i, 4);
 }
-struct mvk_image *mvk_lasting_find(const struct mfcs_texture *t, const struct mvk_bo *bo) {
+struct mvk_image *mvk_lasting_find(const struct mfcs_texture *t, const struct mvk_bo *bo, struct mvk_use *app,
+                                   struct mvk_image *copy) {
     struct mvk_image *found = NULL;
     if (!bo->texture) return NULL;
     pthread_mutex_lock(&all.lock);
     for (unsigned i = 0; i < MOST && !found; i++) {
         struct lasting *l = &all.e[i];
         if (!l->img.image || l->gone || l->address != bo->address || !mvk_same_texture(&l->img.t, t)) continue;
+        if (!l->own != !app || (l->fills && l->fills != app)) continue;
         if (l->compared != all.now) {
             uint32_t word[WORDS];
             words(l, word);
@@ -47,15 +56,20 @@ struct mvk_image *mvk_lasting_find(const struct mfcs_texture *t, const struct mv
                 continue;
             }
         }
+        if (app && !mvk_use_share(app, l->own)) break;
         l->used = all.now;
         found = &l->img;
+        if (app) *copy = *found, found = copy;
     }
     pthread_mutex_unlock(&all.lock);
     return found;
 }
 bool mvk_lasting_keep(const struct mvk_image *img, struct mvk_object *o, const struct mvk_bo *bo, uint64_t lo,
-                      uint64_t hi) {
-    if (!bo->texture || !bo->map || hi > bo->size || hi - lo < least || mvk_switched("nolasting")) return false;
+                      uint64_t hi, struct mvk_use *app) {
+    if (!bo->texture || !bo->map || hi > bo->size || hi - lo < (app ? app_least : least) || mvk_switched("nolasting"))
+        return false;
+    struct mvk_use mine = {0};
+    if (app && !mvk_use_share(&mine, o)) return false;
     struct lasting *l = NULL;
     pthread_mutex_lock(&all.lock);
     for (unsigned i = 0; i < MOST && !l && all.bytes + o->size <= most_bytes; i++)
@@ -67,13 +81,34 @@ bool mvk_lasting_keep(const struct mvk_image *img, struct mvk_object *o, const s
         l->lo = lo, l->hi = hi, l->address = bo->address, l->map = bo->map;
         l->used = l->compared = all.now;
         l->gone = false;
+        l->own = mine.objects, l->fills = app;
         words(l, l->word);
-        o->image = VK_NULL_HANDLE, o->memory = VK_NULL_HANDLE; /* the pass no longer destroys them */
+        if (!app) o->image = VK_NULL_HANDLE, o->memory = VK_NULL_HANDLE; /* the pass no longer destroys them */
         all.bytes += l->size;
         all.count++;
     }
     pthread_mutex_unlock(&all.lock);
+    if (!l && app) mvk_objects_end(mine.objects);
     return l != NULL;
+}
+bool mvk_lasting_stale(const struct mvk_image *img) {
+    bool current = false; /* not in the list any more: written as well */
+    pthread_mutex_lock(&all.lock);
+    for (unsigned i = 0; i < MOST && !current; i++)
+        current = all.e[i].img.image == img->image && !all.e[i].gone;
+    pthread_mutex_unlock(&all.lock);
+    return !current;
+}
+void mvk_lasting_filled(const struct mvk_use *u, bool ran) {
+    if (!__atomic_load_n(&all.count, __ATOMIC_RELAXED)) return;
+    pthread_mutex_lock(&all.lock);
+    for (unsigned i = 0; i < MOST; i++) {
+        struct lasting *l = &all.e[i];
+        if (!l->img.image || l->fills != u) continue;
+        l->fills = NULL;
+        if (!ran) l->gone = true;
+    }
+    pthread_mutex_unlock(&all.lock);
 }
 static void end(VkBuffer buffer, uint64_t address, uint64_t lo, uint64_t hi, bool every) {
     if (!__atomic_load_n(&all.count, __ATOMIC_RELAXED)) return;
@@ -108,12 +143,18 @@ void mvk_lasting_collect(uint64_t done) {
     pthread_mutex_lock(&all.lock);
     for (unsigned i = 0; i < MOST; i++) {
         struct lasting *l = &all.e[i];
-        if (l->img.image && l->used <= done && (l->gone || all.now - l->used > IDLE)) l->gone = true, old[n++] = l;
+        if (l->img.image && !l->fills && l->used <= done &&
+            (l->gone || all.now - l->used > (l->own ? APP_IDLE : IDLE)))
+            l->gone = true, l->used = UINT64_MAX /* nobody else collects it */, old[n++] = l;
     }
     pthread_mutex_unlock(&all.lock);
     for (unsigned i = 0; i < n; i++) {
-        vk.DestroyImage(gpu.dev, old[i]->img.image, NULL);
-        mvk_memory_put(old[i]->memory, old[i]->size, old[i]->type);
+        if (old[i]->own)
+            mvk_objects_end(old[i]->own); /* a pass that still samples it has a share of its own */
+        else {
+            vk.DestroyImage(gpu.dev, old[i]->img.image, NULL);
+            mvk_memory_put(old[i]->memory, old[i]->size, old[i]->type);
+        }
         pthread_mutex_lock(&all.lock);
         old[i]->img.image = VK_NULL_HANDLE;
         all.bytes -= old[i]->size;

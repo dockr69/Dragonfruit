@@ -306,11 +306,22 @@ struct mvk_image *mvk_image_get(struct mvk_images *list, struct mvk_use *u, VkCo
             MVK_COUNT(kept_textures, (uint64_t)kept->t.pitch * kept->t.height);
             return kept;
         }
-        kept = mvk_lasting_find(t, &bo);
+        kept = mvk_lasting_find(t, &bo, NULL, NULL);
         if (kept) {
             MVK_COUNT(kept_textures, hi - lo);
             return kept;
         }
+    }
+    const bool app = fill && usage == VK_IMAGE_USAGE_SAMPLED_BIT && !mvk_batch_on();
+    if (app) {
+        struct mvk_image *mine = calloc(1, sizeof *mine);
+        if (mine && mvk_lasting_find(t, &bo, u, mine)) {
+            MVK_COUNT(kept_textures, hi - lo);
+            mine->next = list->first;
+            mine->lasts = true;
+            return list->first = mine;
+        }
+        free(mine);
     }
     const uint32_t layers = is_3d(t) ? 1 : at_least_one(t->layers);
     const bool cube = t->kind == MFCS_TEX_CUBE || t->kind == MFCS_TEX_CUBE_ARRAY;
@@ -355,8 +366,9 @@ struct mvk_image *mvk_image_get(struct mvk_images *list, struct mvk_use *u, VkCo
                      t->pixel_format, (double)(hi - lo) / 1e6, bo.surface ? "a surface's" : bo.texture ? "its own" : "other");
             mvk_log(line);
         }
-        if (!mvk_lasting_keep(i, o, &bo, lo, hi)) mvk_batch_keep_texture(i, &bo, lo, hi);
+        if (!mvk_lasting_keep(i, o, &bo, lo, hi, NULL)) mvk_batch_keep_texture(i, &bo, lo, hi);
     }
+    if (app) i->lasts = mvk_lasting_keep(i, o, &bo, lo, hi, u);
     return i;
 memory:
     free(i);

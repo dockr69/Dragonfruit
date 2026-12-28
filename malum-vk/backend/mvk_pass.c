@@ -312,6 +312,11 @@ static void end_segment(struct mfrp_pass *p, bool last) {
     vk.CmdEndRendering(draw);
     p->open = false;
     mvk_barrier(copy);
+    for (const struct mvk_image *i = p->textures.first; i; i = i->next)
+        if (i->lasts && mvk_lasting_stale(i)) { /* written by another thread since the draw that samples it */
+            MVK_COUNT(texture_in, mvk_image_load(copy, i, NULL));
+            mvk_barrier(copy);
+        }
     mvk_barrier(draw);
     if (d->samples > 1 && last) end_resolve(p, draw);
     for (unsigned i = 0; i < MFRP_MAX_RTS && d->samples <= 1; i++)

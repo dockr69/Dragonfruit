@@ -450,8 +450,8 @@ static void block_put(struct mvk_block *b) {
     vk.FreeMemory(gpu.dev, b->bo.memory, NULL);
     free(b);
 }
-void mvk_use_end(struct mvk_use *u) {
-    for (struct mvk_object *o = u->objects, *n; o; o = n) {
+void mvk_objects_end(struct mvk_object *first) {
+    for (struct mvk_object *o = first, *n; o; o = n) {
         n = o->next;
         vk.DestroyImageView(gpu.dev, o->view, NULL);
         const bool last = !o->shared || !__atomic_sub_fetch(o->shared, 1, __ATOMIC_ACQ_REL);
@@ -464,6 +464,10 @@ void mvk_use_end(struct mvk_use *u) {
         vk.DestroyQueryPool(gpu.dev, o->queries, NULL);
         free(o);
     }
+}
+void mvk_use_end(struct mvk_use *u) {
+    mvk_lasting_filled(u, false); /* what it was to fill and has not */
+    mvk_objects_end(u->objects);
     for (struct mvk_block *b = u->upload, *n; b; b = n) {
         n = b->next;
         block_put(b);
@@ -679,6 +683,8 @@ bool mvk_run_many(struct mvk_use **u, uint32_t uses, VkCommandBuffer *cb, uint32
     MVK_COUNT(jobs, 1);
     vk.DestroyFence(gpu.dev, done, NULL);
     sync_held(u, uses, true); /* what the CPU read ahead meanwhile is old */
+    for (uint32_t i = 0; i < uses; i++)
+        mvk_lasting_filled(u[i], r == VK_SUCCESS);
     mvk_stats_report();
     return r == VK_SUCCESS || mvk_fail(err, err_size, "the GPU did not run the job: VkResult %d", r);
 }
