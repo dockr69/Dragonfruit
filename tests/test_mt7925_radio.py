@@ -2,6 +2,7 @@
 (tests/mt7925_radio_driver.cpp, tests/wlan_driver.cpp)."""
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,9 +16,9 @@ FLAGS = ["-std=c++20", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=a
          "-fno-sanitize-recover=all"]
 
 
-def build(out, driver, sources):
+def build(out, driver, sources, extra=()):
     cxx = shutil.which("clang++") or shutil.which("g++")
-    subprocess.run([cxx, *FLAGS, *[str(ROOT / s) for s in [driver, *sources]], "-o", out], check=True)
+    subprocess.run([cxx, *FLAGS, *extra, *[str(ROOT / s) for s in [driver, *sources]], "-o", out], check=True)
 
 
 class Drivers(unittest.TestCase):
@@ -53,6 +54,15 @@ class Drivers(unittest.TestCase):
     def test_access_point_beacon_and_commands(self) -> None:
         r = subprocess.run([self.ap], capture_output=True, text=True, timeout=60)
         self.assertEqual((r.returncode, r.stdout), (0, "ap: OK\n"), r.stderr)
+
+    def test_access_point_handshake(self) -> None:
+        exe = str(Path(self.tmp.name) / "authenticator")
+        subprocess.run([sys.executable, str(ROOT / "malum-kext/gen_vma2_kpi.py"), "--synthetic", "--out-dir",
+                        self.tmp.name], capture_output=True, check=True)
+        build(exe, "tests/authenticator_driver.cpp",
+              ["malum-kext/wlan_authenticator.cpp", "malum-kext/wifi_native_wpa2.cpp", "malum-kext/wifi_native_sae.cpp"], ["-I", self.tmp.name])
+        r = subprocess.run([exe], capture_output=True, text=True, timeout=120)
+        self.assertEqual((r.returncode, r.stdout), (0, "authenticator: OK\n"), r.stderr)
 
     def test_beacons_and_security_types(self):
         self.run_scenario(self.parsers, "beacons")

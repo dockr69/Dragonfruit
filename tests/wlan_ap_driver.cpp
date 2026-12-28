@@ -49,6 +49,79 @@ void beacons() {
         CHECK(!wlan::build_beacon_body(body, n, tim));
 }
 
+const uint8_t kSta[6] = {2, 0, 0, 0, 0, 0x77};
+
+/* our own station's frames in, our answers through its parser */
+void exchange() {
+    const auto net = network(1, 6);
+    wlan::Bss b{};
+    b.band = 1, b.channel = 6, b.ssid_len = net.ssid_len;
+    memcpy(b.ssid, net.ssid, b.ssid_len), memcpy(b.bssid, kOwn, 6);
+    uint8_t f[wlan::kMgmtMax], out[wlan::kMacHeader + 12 + wlan::kApBodyMax];
+    uint32_t n = wlan::build_auth(f, kSta, kOwn);
+    auto r = wlan::parse_request(f, n, kOwn, net);
+    CHECK(r.kind == wlan::Ask::kAuth && !r.algorithm && r.sequence == 1 && !memcmp(r.from, kSta, 6));
+    auto got = wlan::parse_mgmt(out, wlan::build_auth_answer(out, kOwn, kSta, 0), kSta, kOwn);
+    CHECK(got.kind == wlan::Mgmt::kAuth && !got.status && got.sequence == 2);
+    n = wlan::build_assoc(f, kSta, b);
+    r = wlan::parse_request(f, n, kOwn, net);
+    CHECK(r.kind == wlan::Ask::kAssoc && r.rsn_len == wlan::kRsnElement && r.rsn[0] == 48 && r.rates == 0x3fcf);
+    CHECK(wlan::judge_association(r, net) == wlan::kStatusOk);
+    got = wlan::parse_mgmt(out, wlan::build_assoc_answer(out, net, kOwn, kSta, 0, 3, true), kSta, kOwn);
+    CHECK(got.kind == wlan::Mgmt::kAssoc && !got.status && (got.aid & 0x3fff) == 3 && got.has_edca);
+    got = wlan::parse_mgmt(out, wlan::build_assoc_answer(out, net, kOwn, kSta, 43, 3, false), kSta, kOwn);
+    CHECK(got.status == 43);
+    /* cut anywhere: nothing, or an association that is refused */
+    for (uint32_t i = 0; i < n; ++i) {
+        const Bytes cut(f, f + i);
+        const auto c = wlan::parse_request(cut.data(), i, kOwn, net);
+        CHECK(c.kind == wlan::Ask::kNone || (c.kind == wlan::Ask::kAssoc && wlan::judge_association(c, net)));
+    }
+    auto other = r;
+    other.rsn[19] = 8;
+    CHECK(wlan::judge_association(other, net) == wlan::kStatusAkm);
+    other = r, other.rsn[7] = 2;
+    CHECK(wlan::judge_association(other, net) == wlan::kStatusGroupCipher);
+    other = r, other.rsn_len = 0;
+    CHECK(wlan::judge_association(other, net) == wlan::kStatusBadRsn);
+    other = r, other.rates = 0x3fc0;
+    CHECK(wlan::judge_association(other, net) == wlan::kStatusRates);
+    CHECK(wlan::parse_request(f, n, kOwn, network(1, 6, "other")).kind == wlan::Ask::kNone);
+    CHECK(wlan::parse_request(f, n, kSta, net).kind == wlan::Ask::kNone);
+    f[1] = 0x40; /* protected */
+    CHECK(wlan::parse_request(f, n, kOwn, net).kind == wlan::Ask::kNone);
+    n = wlan::build_deauth(f, kSta, kOwn, 3);
+    CHECK(wlan::parse_request(f, n, kOwn, net).kind == wlan::Ask::kLeave);
+    /* a search for any network, for ours, for another one */
+    Bytes probe = {0x40, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+    probe.insert(probe.end(), kSta, kSta + 6);
+    probe.insert(probe.end(), 6, 0xff);
+    probe.insert(probe.end(), {0, 0});
+    for (const auto &[name, want] : {std::pair<std::string, bool>{"", true}, {"malum", true}, {"mal", false}}) {
+        Bytes p = probe;
+        const Bytes e = element(0, Bytes(name.begin(), name.end()));
+        p.insert(p.end(), e.begin(), e.end());
+        CHECK((wlan::parse_request(p.data(), static_cast<uint32_t>(p.size()), kOwn, net).kind == wlan::Ask::kProbe) == want);
+    }
+    n = wlan::build_probe_answer(out, net, kOwn, kSta);
+    wlan::Bss seen{};
+    CHECK(n && n <= sizeof(out) && wlan::parse_beacon(out, n, seen) && seen.channel == 6);
+    seen.band = 1;
+    CHECK(wlan::joinable(seen) && seen.interval == 100);
+    srand(1);
+    for (int i = 0; i < 200000; ++i) {
+        Bytes z(static_cast<size_t>(rand() % 120));
+        for (auto &c : z) c = static_cast<uint8_t>(rand());
+        if (z.size() > 24) {
+            static const uint8_t kKinds[] = {0x00, 0x20, 0x40, 0xb0, 0xc0};
+            z[0] = kKinds[rand() % 5], z[1] = 0;
+            memcpy(&z[4], kOwn, 6), memcpy(&z[16], kOwn, 6), z[10] = 2;
+        }
+        const auto q = wlan::parse_request(z.data(), static_cast<uint32_t>(z.size()), kOwn, net);
+        if (q.kind == wlan::Ask::kAssoc) (void)wlan::judge_association(q, net);
+    }
+}
+
 void commands() {
     static Fake f;
     std::vector<std::pair<uint16_t, Bytes>> seen;
@@ -91,6 +164,7 @@ void commands() {
 
 int main() {
     beacons();
+    exchange();
     commands();
     puts("ap: OK");
 }

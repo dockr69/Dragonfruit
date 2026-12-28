@@ -23,4 +23,32 @@ inline constexpr uint32_t kApBodyMax = 160;
  * kApBodyMax bytes. Returns the length, 0 if the network is not valid. */
 uint32_t build_beacon_body(uint8_t *out, const ApNetwork &net, uint32_t &tim_at) noexcept;
 
+/* What a station wants from us. kLeave: a deauthentication or disassociation. */
+enum class Ask : uint8_t { kNone, kProbe, kAuth, kAssoc, kLeave };
+struct Request {
+    Ask kind;
+    uint8_t from[6];
+    uint16_t algorithm, sequence;       /* kAuth */
+    uint16_t capability;                /* kAssoc */
+    uint16_t rates;                     /* kAssoc: a bit per rate, in the order of the card's table */
+    bool wmm;                           /* kAssoc */
+    uint8_t rsn_len, rsn[kRsnMax];      /* kAssoc: the whole element; 0: none, or one that is too long */
+};
+/* A management frame to our network `net` at address `own`; kNone for everything else, for a protected frame, and
+ * for a probe or association that names another network. */
+Request parse_request(const uint8_t *frame, uint32_t len, const uint8_t own[6], const ApNetwork &net) noexcept;
+
+/* 802.11-2020, table 9-50 */
+inline constexpr uint16_t kStatusOk = 0, kStatusRefused = 1, kStatusAlgorithm = 13, kStatusSequence = 14,
+                          kStatusFull = 17, kStatusRates = 18, kStatusBadRsn = 40, kStatusGroupCipher = 41,
+                          kStatusPairwiseCipher = 42, kStatusAkm = 43;
+/* The status for an association: only WPA2-PSK with CCMP, as the beacon says. */
+uint16_t judge_association(const Request &r, const ApNetwork &net) noexcept;
+
+/* The answers; `out` needs kMacHeader + 12 + kApBodyMax bytes. Return the length. */
+uint32_t build_probe_answer(uint8_t *out, const ApNetwork &net, const uint8_t own[6], const uint8_t to[6]) noexcept;
+uint32_t build_auth_answer(uint8_t *out, const uint8_t own[6], const uint8_t to[6], uint16_t status) noexcept;
+uint32_t build_assoc_answer(uint8_t *out, const ApNetwork &net, const uint8_t own[6], const uint8_t to[6],
+                            uint16_t status, uint16_t aid, bool wmm) noexcept;
+
 } // namespace malum::wlan

@@ -5,6 +5,14 @@ namespace malum::wlan {
 
 namespace {
 
+constexpr uint8_t kSsid = 0, kRates = 1, kMoreRates = 50, kRsn = 48, kVendor = 221;
+
+bool same(const uint8_t *a, const uint8_t *b, uint32_t n) noexcept {
+    for (uint32_t i = 0; i < n; ++i)
+        if (a[i] != b[i]) return false;
+    return true;
+}
+
 struct Out {
     uint8_t *p;
     uint32_t at;
@@ -15,6 +23,21 @@ struct Out {
             byte(body[i]);
     }
 };
+
+/* From an access point to one station: both its addresses are the network's. */
+Out answer(uint8_t *out, uint8_t kind, const uint8_t own[6], const uint8_t to[6]) noexcept {
+    Out o{out, 0};
+    o.byte(kind), o.byte(0), o.byte(0), o.byte(0);
+    const uint8_t *const addresses[] = {to, own, own};
+    for (const uint8_t *a : addresses)
+        for (int i = 0; i < 6; ++i)
+            o.byte(a[i]);
+    o.byte(0), o.byte(0);
+    return o;
+}
+void two(Out &o, uint32_t v) noexcept {
+    o.byte(v), o.byte(v >> 8);
+}
 
 /* basic rates with the high bit: 1, 2, 5.5, 11 at 2.4 GHz; 6, 12, 24 at 5 GHz */
 constexpr uint8_t k2g[] = {0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24}, k2gMore[] = {0x30, 0x48, 0x60, 0x6c};
@@ -51,6 +74,102 @@ uint32_t build_beacon_body(uint8_t *out, const ApNetwork &n, uint32_t &tim_at) n
     }
     o.at += build_rsn(out + o.at);
     o.element(221, kWmm, sizeof(kWmm));
+    return o.at;
+}
+
+Request parse_request(const uint8_t *f, uint32_t len, const uint8_t own[6], const ApNetwork &net) noexcept {
+    constexpr Request kNothing{};
+    static constexpr uint8_t kAll[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+    if (len < kMacHeader || (f[0] & 0x0f) || f[1] & 0x47) return kNothing; /* management; no DS, no piece, clear */
+    const uint32_t kind = f[0] >> 4;
+    const bool to_all = same(f + 4, kAll, 6);
+    if (!(same(f + 4, own, 6) || (kind == 4 && to_all)) || f[10] & 1 || same(f + 10, own, 6)) return kNothing;
+    if (!same(f + 16, own, 6) && !(kind == 4 && same(f + 16, kAll, 6))) return kNothing;
+    Request r{};
+    for (int i = 0; i < 6; ++i)
+        r.from[i] = f[10 + i];
+    const uint8_t *const body = f + kMacHeader;
+    const uint32_t size = len - kMacHeader;
+    const auto word = [body](uint32_t at) { return static_cast<uint16_t>(body[at] | body[at + 1] << 8); };
+    uint32_t n = 0;
+    if (kind == 4) {
+        const uint8_t *const name = find_element(body, size, kSsid, n);
+        if (!name || (n && (n != net.ssid_len || !same(name, net.ssid, n)))) return kNothing;
+        r.kind = Ask::kProbe;
+    } else if (kind == 11) {
+        if (size < 6 || word(4)) return kNothing;
+        r.algorithm = word(0), r.sequence = word(2);
+        r.kind = Ask::kAuth;
+    } else if (kind == 0 || kind == 2) { /* association; reassociation with the old network's address */
+        const uint32_t fixed = kind ? 10 : 4;
+        if (size < fixed) return kNothing;
+        const uint8_t *const ies = body + fixed;
+        const uint32_t left = size - fixed;
+        const uint8_t *const name = find_element(ies, left, kSsid, n);
+        if (!name || n != net.ssid_len || !same(name, net.ssid, n)) return kNothing;
+        r.capability = word(0);
+        static constexpr uint8_t kLists[] = {kRates, kMoreRates};
+        for (const uint8_t id : kLists) {
+            static constexpr uint8_t kTable[] = {2, 4, 11, 22, 0, 0, 12, 18, 24, 36, 48, 72, 96, 108};
+            const uint8_t *const rates = find_element(ies, left, id, n);
+            for (uint32_t i = 0; rates && i < n; ++i)
+                for (uint32_t k = 0; k < sizeof(kTable); ++k)
+                    if (kTable[k] && (rates[i] & 0x7f) == kTable[k]) r.rates |= static_cast<uint16_t>(1u << k);
+        }
+        const uint8_t *const rsn = find_element(ies, left, kRsn, n);
+        if (rsn && n + 2 <= sizeof(r.rsn)) {
+            r.rsn_len = static_cast<uint8_t>(n + 2);
+            for (uint32_t i = 0; i < r.rsn_len; ++i)
+                r.rsn[i] = rsn[static_cast<int32_t>(i) - 2];
+        }
+        for (uint32_t at = 0; at + 2 <= left && at + 2 + ies[at + 1] <= left; at += 2u + ies[at + 1])
+            if (ies[at] == kVendor && ies[at + 1] >= 5 && same(ies + at + 2, kWmm, 4)) r.wmm = true;
+        r.kind = Ask::kAssoc;
+    } else if (kind == 10 || kind == 12) {
+        r.kind = Ask::kLeave;
+    }
+    return r.kind == Ask::kNone ? kNothing : r;
+}
+
+uint16_t judge_association(const Request &r, const ApNetwork &net) noexcept {
+    const uint16_t needed = net.band == kBand2g ? 0x000f : 0x0540; /* our basic rates */
+    if ((r.rates & needed) != needed) return kStatusRates;
+    Rsn rsn{};
+    if (r.rsn_len < 2 || !parse_rsn(r.rsn + 2, r.rsn_len - 2u, rsn)) return kStatusBadRsn;
+    if (rsn.group != kCipherCcmp) return kStatusGroupCipher;
+    if (rsn.pairwise != 1u << kCipherCcmp) return kStatusPairwiseCipher;
+    if (rsn.akm != kAkmPsk) return kStatusAkm;
+    return kStatusOk;
+}
+
+uint32_t build_probe_answer(uint8_t *out, const ApNetwork &net, const uint8_t own[6], const uint8_t to[6]) noexcept {
+    uint8_t body[kApBodyMax];
+    uint32_t tim = 0;
+    const uint32_t n = build_beacon_body(body, net, tim);
+    if (!n) return 0;
+    Out o = answer(out, 0x50, own, to);
+    for (int i = 0; i < 8; ++i)
+        o.byte(0); /* the card fills the time in */
+    two(o, net.interval);
+    for (uint32_t i = 0; i < n; ++i) /* the beacon without its TIM */
+        if (i < tim || i >= tim + 6) o.byte(body[i]);
+    return o.at;
+}
+
+uint32_t build_auth_answer(uint8_t *out, const uint8_t own[6], const uint8_t to[6], uint16_t status) noexcept {
+    Out o = answer(out, 0xb0, own, to);
+    two(o, 0), two(o, 2), two(o, status); /* open system, second of two */
+    return o.at;
+}
+
+uint32_t build_assoc_answer(uint8_t *out, const ApNetwork &net, const uint8_t own[6], const uint8_t to[6],
+                            uint16_t status, uint16_t aid, bool wmm) noexcept {
+    const bool g = net.band == kBand2g;
+    Out o = answer(out, 0x10, own, to);
+    two(o, g ? 0x0431 : 0x0011), two(o, status), two(o, status ? 0 : aid | 0xc000);
+    o.element(kRates, g ? k2g : k5g, 8);
+    if (g) o.element(kMoreRates, k2gMore, sizeof(k2gMore));
+    if (wmm) o.element(kVendor, kWmm, sizeof(kWmm));
     return o.at;
 }
 
