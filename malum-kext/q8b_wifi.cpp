@@ -10,6 +10,7 @@
 #include "q8b_wifi_hw.hpp"
 #include "q8b_wifi_net.hpp"
 #include "vma2_kpi.hpp"
+#include "wlan_ap.hpp"
 
 namespace malum::q8b_wifi {
 
@@ -25,6 +26,7 @@ mt::Capability g_cap{};
 /* on the heap: the kext's static memory is small */
 wlan::ScanTable *g_scan_table = nullptr;
 mt::Link g_link{};
+bool g_access_point = false; /* malum_q8b_wifi_ap=1 */
 
 uint32_t bands() noexcept {
     return 1u << wlan::kBand2g | (g_cap.has_5ghz ? 1u << wlan::kBand5g : 0u) |
@@ -68,6 +70,33 @@ void wait_for_bluetooth() noexcept {
          static_cast<unsigned long long>(o.waited_us / 1000u), gate::why(o.bt));
 }
 
+/* malum_q8b_wifi_ap=1, an experiment: the card as an access point that only sends its beacon on channel 6. Nobody can
+ * join yet: nothing answers an authentication. Runs until the restart. */
+bool announce_network() noexcept {
+    constexpr char kName[] = "malum-q8b";
+    wlan::ApNetwork net{};
+    net.ssid_len = sizeof(kName) - 1;
+    for (uint32_t i = 0; i < net.ssid_len; ++i)
+        net.ssid[i] = static_cast<uint8_t>(kName[i]);
+    net.band = wlan::kBand2g, net.channel = 6, net.interval = 100, net.dtim = 1;
+    uint8_t body[wlan::kApBodyMax];
+    uint32_t tim_at = 0;
+    const uint32_t len = wlan::build_beacon_body(body, net, tim_at);
+    wlan::Bss bss{};
+    bss.band = net.band, bss.channel = bss.centre = net.channel, bss.interval = net.interval;
+    for (int i = 0; i < 6; ++i)
+        bss.bssid[i] = g_cap.mac[i];
+    return len && hw::stage("station interface off", mt::remove_interface(g_dev, g_cap.mac)) &&
+           hw::stage("access point interface", mt::add_interface(g_dev, g_cap.mac, true)) &&
+           hw::stage("fixed rates", mt::set_fixed_rates(g_dev.io)) &&
+           hw::stage("access point BSS", mt::ap_bss_update(g_dev, bss, g_cap.mac, false)) &&
+           hw::stage("beacon times", mt::ap_beacon_times(g_dev, net.interval, net.dtim)) &&
+           hw::stage("group record", mt::ap_group_update(g_dev)) &&
+           hw::stage("beacon", mt::ap_beacon(g_dev, body, len, tim_at)) &&
+           /* as Linux has it: only after the BSS record, or the firmware does not send */
+           hw::stage("channel access", mt::set_edca(g_dev, wlan::kApEdca));
+}
+
 void run(void *) noexcept {
     wait_for_bluetooth();
     mt::Io io{};
@@ -75,6 +104,10 @@ void run(void *) noexcept {
     if (!hw::open_card(io) || !hw::state_readable(io)) return;
     if (hw::bring_up(g_dev, io, g_cap, nullptr) &&
         hw::stage("channel list", mt::set_domain(g_dev, bands()))) {
+        if (g_access_point) {
+            klog("[Q8B-WIFI] access point: %s\n", announce_network() ? "the beacon is on" : "failed");
+            return; /* the card goes on by itself until quiesce() */
+        }
         scan_all();
         g_link.dev = &g_dev;
         g_link.bands = bands();
@@ -97,11 +130,17 @@ void run(void *) noexcept {
 void start_if_requested() noexcept {
     int on = 0;
     if (!kpi_PE_parse_boot_argn("malum_q8b_wifi", &on, sizeof(on)) || on != 1) return;
+    int ap = 0;
+    g_access_point = kpi_PE_parse_boot_argn("malum_q8b_wifi_ap", &ap, sizeof(ap)) && ap == 1;
     if (!malum::q8b_pcie::on_board()) {
         klog("[Q8B-WIFI] not an SC8280XP: driver skipped\n");
         return;
     }
     if (!kpi_IOCreateThread(run, nullptr)) klog("[Q8B-WIFI] no thread for the driver\n");
+}
+
+void quiesce() noexcept {
+    if (g_access_point && hw::mastering()) hw::master_off(g_dev.io);
 }
 
 } // namespace malum::q8b_wifi

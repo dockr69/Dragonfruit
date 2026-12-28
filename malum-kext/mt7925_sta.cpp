@@ -70,7 +70,8 @@ Record sta_record(Dev &dev, uint8_t wlan, uint8_t muar) noexcept {
 }
 
 /* mt76_connac_mcu.h CONNECTION_INFRA_STA and _AP: a BSS record names our side, a station record the other one */
-constexpr uint32_t kInfraStation = 1u | 1u << 16, kInfraAccessPoint = 1u << 1 | 1u << 16;
+constexpr uint32_t kInfraStation = 1u | 1u << 16, kInfraAccessPoint = 1u << 1 | 1u << 16,
+                   kInfraGroup = 1u << 5 | 1u << 16;
 
 Err queue(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint32_t txwi[8]) noexcept {
     uint32_t token = 0;
@@ -126,12 +127,15 @@ Err set_fixed_rates(const Io &io) noexcept {
     return Err::kOk;
 }
 
-Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connected, bool ht) noexcept {
+namespace {
+
+Err bss_send(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connected, bool ht, bool ap) noexcept {
     const bool g = bss.band == wlan::kBand2g, six = bss.band == wlan::kBand6g;
     Record r = bss_record(dev);
     if (uint8_t *p = r.add(0, 28)) { /* basic: must be first */
         p[0] = 1;                    /* active; own MAC, hardware BSS and band 0 */
-        put32(p + 4, kInfraStation);
+        put32(p + 4, ap ? kInfraAccessPoint : kInfraStation);
+        if (ap) p[3] = kAnyRadio;
         p[8] = connected ? 0 : 1;
         copy(p + 10, bss.bssid, 6);
         put16(p + 16, kWlanSelf);
@@ -142,7 +146,7 @@ Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connec
         if (ht && bss.he) p[21] |= g ? 64 : 128; /* and 802.11ax */
         if (ht && six) p[21] |= 32, p[26] = 1;   /* at 6 GHz, as Linux has it: also ac, and "ax in 6 GHz" */
         if (ht && bss.eht) p[26] |= g ? 2 : six ? 8 : 4; /* 802.11be, by band */
-        put16(p + 22, kWlanPeer);
+        put16(p + 22, ap ? kWlanSelf : kWlanPeer);
         put16(p + 24, g ? 1 : 3);    /* basic PHY: ERP or OFDM */
     }
     if (uint8_t *p = r.add(16, 4)) p[0] = 7, p[1] = 6, p[2] = kCipherCcmpMcu; /* WPA2-PSK */
@@ -168,7 +172,63 @@ Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connec
         if (uint8_t *p = r.add(4, 4)) p[0] = connected && bss.he_color, p[1] = connected ? bss.he_color : 0;
     }
     add_channel(r, bss, ht);
+    if (ap) (void)r.add(6, 4); /* UNI_BSS_INFO_11V_MBSSID: only one network */
     return r.send(dev, kUniBssInfo);
+}
+
+} // namespace
+
+Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connected, bool ht) noexcept {
+    return bss_send(dev, bss, own, connected, ht, false);
+}
+
+Err ap_bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool ht) noexcept {
+    return bss_send(dev, bss, own, true, ht, true);
+}
+
+Err ap_group_update(Dev &dev) noexcept {
+    Record r = sta_record(dev, kWlanSelf, 0xe);
+    if (uint8_t *p = r.add(0, 16)) {
+        put32(p, kInfraGroup);
+        p[4] = 2; /* port secure */
+        for (int i = 0; i < 6; ++i)
+            p[8 + i] = 0xff;
+        put16(p + 14, 3); /* version, new */
+    }
+    if (uint8_t *p = r.add(0x2b, 4)) p[0] = 1; /* from the DS */
+    return r.send(dev, kUniStaRec);
+}
+
+Err ap_beacon_times(Dev &dev, uint16_t interval, uint8_t dtim) noexcept {
+    uint8_t off[8] = {kBssIndex};
+    put16(off + 4, 27); /* UNI_BSS_INFO_PM_DISABLE */
+    put16(off + 6, 4);
+    const Err e = uni(dev, kUniBssInfo, off, sizeof(off));
+    if (e != Err::kOk) return e;
+    uint8_t req[16] = {kBssIndex};
+    put16(req + 4, 22); /* UNI_BSS_INFO_BCNFT */
+    put16(req + 6, 12);
+    put16(req + 8, interval);
+    req[10] = dtim;
+    return uni(dev, kUniBssInfo, req, sizeof(req));
+}
+
+Err ap_beacon(Dev &dev, const uint8_t *body, uint32_t len, uint32_t tim_at) noexcept {
+    constexpr uint32_t kHead = 4, kBytes = kHead + 14 + kBeaconMax;
+    static_assert(kBytes <= kUniMax);
+    if (len > kBeaconMax || tim_at >= len) return Err::kTooLong;
+    uint8_t *const req = dev.work->cmd;
+    for (uint32_t i = 0; i < kBytes; ++i)
+        req[i] = 0;
+    req[0] = kBssIndex;
+    put16(req + kHead, 7); /* UNI_BSS_INFO_BCN_CONTENT, always at its full length */
+    put16(req + kHead + 2, kBytes - kHead);
+    put16(req + kHead + 4, tim_at);
+    req[kHead + 10] = 1; /* on */
+    req[kHead + 11] = 1; /* the body only, no descriptor in front */
+    put16(req + kHead + 12, len);
+    copy(req + kHead + 14, body, len);
+    return uni(dev, kUniBssInfo, req, kBytes);
 }
 
 Err bss_channel(Dev &dev, const wlan::Bss &bss, bool ht) noexcept {

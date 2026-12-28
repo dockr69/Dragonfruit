@@ -17,6 +17,16 @@ Err set_fixed_rates(const Io &io) noexcept;
 /* The BSS record: the network's address, channel and security; `connected` once associated. */
 Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connected,
                bool ht = false) noexcept;
+/* The same record with this card as the access point: `bss` is our own network, `own` its address. */
+Err ap_bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool ht) noexcept;
+/* The record frames to all stations are sent with. */
+Err ap_group_update(Dev &dev) noexcept;
+/* Tells the firmware that this BSS does not sleep between beacons, then when they come (mt7925_mcu_set_bss_pm). */
+Err ap_beacon_times(Dev &dev, uint16_t interval, uint8_t dtim) noexcept;
+/* What the card sends by itself every interval: a beacon from its capability field on, with the TIM element at
+ * `tim_at`. The firmware keeps the TIM up to date. */
+inline constexpr uint32_t kBeaconMax = 510;
+Err ap_beacon(Dev &dev, const uint8_t *body, uint32_t len, uint32_t tim_at) noexcept;
 /* Only the BSS's channel again. The first association after the card's start keeps the radio at 20 MHz until this is
  * sent once the granted time is over, and the access point's wider frames are lost. */
 Err bss_channel(Dev &dev, const wlan::Bss &bss, bool ht) noexcept;

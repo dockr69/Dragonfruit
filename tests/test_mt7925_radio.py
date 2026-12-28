@@ -33,6 +33,10 @@ class Drivers(unittest.TestCase):
         cls.ba = str(Path(cls.tmp.name) / "ba")
         build(cls.ba, "tests/mt7925_ba_driver.cpp", ["malum-kext/mt7925_ba.cpp", "malum-kext/wlan_frames.cpp"])
 
+        cls.ap = str(Path(cls.tmp.name) / "ap")
+        build(cls.ap, "tests/wlan_ap_driver.cpp", [*CARD, "malum-kext/mt7925_sta.cpp", "malum-kext/mt7925_diag.cpp",
+                                                  "malum-kext/wlan_ap.cpp"])
+
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
@@ -45,6 +49,10 @@ class Drivers(unittest.TestCase):
     def test_receive_reorder_and_block_ack_frames(self):
         r = subprocess.run([self.ba], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_access_point_beacon_and_commands(self) -> None:
+        r = subprocess.run([self.ap], capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, r.stdout), (0, "ap: OK\n"), r.stderr)
 
     def test_beacons_and_security_types(self):
         self.run_scenario(self.parsers, "beacons")

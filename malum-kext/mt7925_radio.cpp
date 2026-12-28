@@ -282,8 +282,9 @@ Err radio_setup(Dev &dev) noexcept {
     return e != Err::kOk ? e : mac_setup(dev.io);
 }
 
-Err add_interface(Dev &dev, const uint8_t mac[6]) noexcept {
-    uint8_t info[16] = {}; /* omac 0, band 0; DEV_INFO_ACTIVE */
+Err add_interface(Dev &dev, const uint8_t mac[6], bool ap) noexcept {
+    uint8_t info[16] = {}; /* omac 0; DEV_INFO_ACTIVE */
+    info[1] = ap ? kAnyRadio : 0;
     put16(info + 6, 12);
     info[8] = 1;
     for (int i = 0; i < 6; ++i)
@@ -294,7 +295,8 @@ Err add_interface(Dev &dev, const uint8_t mac[6]) noexcept {
     bss[0] = kBssIndex;
     put16(bss + 6, 32); /* UNI_BSS_INFO_BASIC */
     bss[8] = 1;         /* active */
-    put32(bss + 12, 1u | 1u << 16); /* infrastructure station */
+    bss[11] = ap ? kAnyRadio : 0;
+    put32(bss + 12, (ap ? 1u << 1 : 1u) | 1u << 16); /* infrastructure: access point or station */
     bss[16] = 1;                    /* not connected */
     put16(bss + 24, kWlanSelf);
     put16(bss + 30, kWlanSelf);
