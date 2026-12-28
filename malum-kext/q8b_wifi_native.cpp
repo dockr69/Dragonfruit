@@ -69,8 +69,9 @@ bool open_radio(Native &n, bool ht) noexcept {
     if (!hw::open_card(io) || !hw::state_readable(io) ||
         !hw::bring_up(n.dev, io, n.cap, n.station.address, ht))
         return false;
-    const uint32_t bands = 1u << wlan::kBand2g | (n.cap.has_5ghz ? 1u << wlan::kBand5g : 0u);
-    return hw::stage("channel list", mt::set_domain(n.dev, bands));
+    n.link.bands = 1u << wlan::kBand2g | (n.cap.has_5ghz ? 1u << wlan::kBand5g : 0u) |
+                   (n.six && n.cap.has_6ghz ? 1u << wlan::kBand6g : 0u);
+    return hw::stage("channel list", mt::set_domain(n.dev, n.link.bands));
 }
 
 void close_card(Native &n) noexcept {
@@ -127,21 +128,23 @@ void worker(void *context) noexcept {
     n.link.own_tx_ba = want_ht && ht >= 2;
     n.link.wide = want_ht && ht >= 3;
     n.link.use_he = want_ht && ht == 4;
+    int wpa3 = 0, six = 0;
+    station->wpa3 = kpi_PE_parse_boot_argn("malum_wifi_wpa3", &wpa3, sizeof(wpa3)) && wpa3 == 1;
+    /* malum_q8b_wifi_6g=1: also 6 GHz, which has only 802.11ax and WPA3 */
+    n.six = station->wpa3 && n.link.use_he &&
+            kpi_PE_parse_boot_argn("malum_q8b_wifi_6g", &six, sizeof(six)) && six == 1;
     bool up = !stop_requested(n) && open_radio(n, want_ht);
     if (!up) {
         klog("[Q8B-WIFI-NATIVE] the card did not come up; nothing is published\n");
     } else {
         n.link.dev = &n.dev;
-        n.link.bands = 1u << wlan::kBand2g | (n.cap.has_5ghz ? 1u << wlan::kBand5g : 0u);
         wire_link(n);
         if (want_ht) {
             n.link.reorder = kheap::array<mt7925::Reorder>(1);                 /* no memory: legacy */
             if (n.link.reorder) n.link.diag = kheap::array<mt7925::RxDiag>(1); /* no memory: no counts */
             if (n.link.diag) n.link.tx.status_every = 64; /* what rate the card sends with */
         }
-        int wpa3 = 0;
-        station->wpa3 = kpi_PE_parse_boot_argn("malum_wifi_wpa3", &wpa3, sizeof(wpa3)) && wpa3 == 1;
-        fill_channels(station->channels, n.cap.has_5ghz);
+        fill_channels(station->channels, n.link.bands);
         /* The station is still owned exclusively here: set the radio "on" before registering, so the menu
          * never sees a window in which the interface exists but reports the radio off. */
         station->radio_up = true;

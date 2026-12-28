@@ -21,6 +21,7 @@ struct Native {
     uint64_t polled_us;
     bool stop, stopped; /* atomic: quiesce() asks, the worker answers */
     Phase phase;
+    bool six;               /* 6 GHz is asked for */
     bool scanner_announced; /* the first scan was answered with the availability event */
     bool address_unset; /* the card did not take macOS's address: nothing can be joined */
     wifi_native::native::Wpa2Supplicant wpa2;
@@ -50,7 +51,10 @@ void nap(Native &n) noexcept; /* 100 us */
 
 /* q8b_wifi_native_scan.cpp */
 /* The channels macOS is told about: 2.4 and 5 GHz of the card's world domain. */
-void fill_channels(wifi_native::native::FirmwareScanChannels &channels, bool has_5ghz) noexcept;
+inline constexpr uint8_t kBands[] = {wlan::kBand2g, wlan::kBand5g, wlan::kBand6g};
+uint16_t band_flag(uint8_t band) noexcept; /* macOS's channel flag; 0: no such band */
+bool has_band(const Native &n, uint8_t band) noexcept;
+void fill_channels(wifi_native::native::FirmwareScanChannels &channels, uint32_t bands) noexcept;
 /* The elements of a beacon that fit the record macOS takes: whole ones only, at most kWclBeaconIeMax bytes. */
 wifi_native::ByteView whole_elements(const uint8_t *ies, uint32_t size) noexcept;
 /* A queued scan, from the request to exactly one "scan done". Blocks while the card scans. */

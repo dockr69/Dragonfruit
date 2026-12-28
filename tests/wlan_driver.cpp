@@ -148,6 +148,48 @@ void he() {
     CHECK(!b.he);
 }
 
+/* 6 GHz: no HT or VHT elements; its own say the channel and its width. */
+void six() {
+    const auto net = [](const Bytes &x) {
+        wlan::Bss b = parse(beacon(1, "x", 0, true, x));
+        b.band = wlan::kBand6g;
+        return b;
+    };
+    const Bytes good = six_elements(37, 39, 47);
+    wlan::Bss b = net(good);
+    CHECK(b.six && b.he && !b.ht && !b.vht && b.channel == 37 && b.width == wlan::Width::k160 && b.centre == 47);
+    CHECK(b.six_capability == 0x063d && b.he_color == 0x2a && wlan::joinable_sae(b) && !wlan::joinable(b));
+    /* the same elements at 5 GHz are no reason to join there differently, and WPA2 is none at 6 GHz */
+    Bytes psk = good;
+    psk[2 + 17] = 2;
+    CHECK(!wlan::joinable(net(psk)) && !wlan::joinable_sae(net(psk)));
+    Bytes no_h2e = good;
+    no_h2e[2 + good[1] + 2] = 0;
+    CHECK(net(no_h2e).six && !wlan::joinable_sae(net(no_h2e)));
+    CHECK(!wlan::joinable_sae(net(six_elements(101, 103, 111)))); /* above the channels we use */
+    /* centres that do not hold the primary channel: narrower */
+    b = net(six_elements(37, 39, 79));
+    CHECK(b.six && b.width == wlan::Width::k80 && b.centre == 39);
+    b = net(six_elements(37, 87, 47));
+    CHECK(b.six && b.width == wlan::Width::k20 && b.centre == 37);
+    CHECK(!net(six_elements(38, 39, 47)).six); /* no channel of 6 GHz */
+    for (size_t n = 0; n < good.size(); ++n) { /* cut anywhere: no read past the end (sanitizers) */
+        const wlan::Bss c = net(Bytes(good.begin(), good.begin() + static_cast<long>(n)));
+        CHECK(!c.six);
+    }
+    /* what we ask for: HE and its 6 GHz element, no HT and no VHT */
+    uint8_t out[wlan::kMgmtMax];
+    b = net(good);
+    const uint32_t n = wlan::build_assoc(out, b.bssid, b, true, true, wlan::Proof::kSaeH2e);
+    bool he = false, own = false;
+    for (uint32_t at = wlan::kMacHeader + 4; at + 2 <= n; at += 2 + out[at + 1]) {
+        CHECK(at + 2 + out[at + 1] <= n && out[at] != 45 && out[at] != 191);
+        he |= out[at] == 255 && out[at + 2] == 35 && out[at + 1] == 26;
+        own |= out[at] == 255 && out[at + 2] == 59 && out[at + 3] == 0x18 && out[at + 4] == 0x06;
+    }
+    CHECK(he && own);
+}
+
 void table() {
     static wlan::ScanTable t{};
     wlan::Bss b = parse(beacon(1, "a", 1, false));
@@ -330,6 +372,7 @@ void fuzz() {
 int main(int argc, char **argv) {
     const std::string s = argc > 1 ? argv[1] : "";
     if (s == "beacons") beacons();
+    else if (s == "six") six();
     else if (s == "widths")
         widths();
     else if (s == "he")

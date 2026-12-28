@@ -14,7 +14,20 @@ inline constexpr size_t kChannelCountryRequestedOffset = 0x12d1;
 inline constexpr size_t kChannelCountryOffset = 0x12d2;
 inline constexpr uint16_t kChannel20Mhz = 0x02, kChannel2Ghz = 0x08, kChannel5Ghz = 0x10;
 inline constexpr uint16_t kChannelActive = 0x80, kChannelDfs = 0x100;
+#ifdef MALUM_Q8B
+inline constexpr uint16_t kChannel6Ghz = 0x2000;
+inline constexpr unsigned kFirmwareScanChannelMax = 14 + (196 - 34 + 1) + 59;
+#else
 inline constexpr unsigned kFirmwareScanChannelMax = 14 + (196 - 34 + 1);
+#endif
+
+/* The band flag of a D11 chanspec. */
+constexpr uint16_t chanspec_band(uint32_t chanspec) noexcept {
+#ifdef MALUM_Q8B
+    if ((chanspec & 0xc000u) == 0x4000u) return kChannel6Ghz;
+#endif
+    return (chanspec & 0xc000u) == 0xc000u ? kChannel5Ghz : kChannel2Ghz;
+}
 
 struct FirmwareScanChannel {
     uint16_t chanspec;
@@ -28,6 +41,10 @@ struct FirmwareScanChannels {
 };
 
 constexpr uint16_t primary_scan_chanspec(uint32_t number, uint32_t flags) noexcept {
+#ifdef MALUM_Q8B
+    if ((flags & (kChannel2Ghz | kChannel5Ghz | kChannel6Ghz)) == kChannel6Ghz)
+        return number <= 233 && (number & 3u) == 1 ? static_cast<uint16_t>(0x5000u | number) : 0;
+#endif
     switch (flags & (kChannel2Ghz | kChannel5Ghz)) {
     case kChannel2Ghz:
         return number >= 1 && number <= 14 ? static_cast<uint16_t>(0x1000u | number) : 0;

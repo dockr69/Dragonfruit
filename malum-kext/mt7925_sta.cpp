@@ -113,7 +113,7 @@ Err set_fixed_rates(const Io &io) noexcept {
 }
 
 Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connected, bool ht) noexcept {
-    const bool g = bss.band == wlan::kBand2g;
+    const bool g = bss.band == wlan::kBand2g, six = bss.band == wlan::kBand6g;
     Record r = bss_record(dev);
     if (uint8_t *p = r.add(0, 28)) { /* basic: must be first */
         p[0] = 1;                    /* active; own MAC, hardware BSS and band 0 */
@@ -126,6 +126,7 @@ Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connec
         /* B and G, or A, and their 802.11n and ac forms */
         p[21] = static_cast<uint8_t>(g ? 2 | 4 | (ht ? 8 : 0) : 1 | (ht ? 16 : 0) | (ht && bss.vht ? 32 : 0));
         if (ht && bss.he) p[21] |= g ? 64 : 128; /* and 802.11ax */
+        if (ht && six) p[21] |= 32, p[26] = 1;   /* at 6 GHz, as Linux has it: also ac, and "ax in 6 GHz" */
         put16(p + 22, kWlanPeer);
         put16(p + 24, g ? 1 : 3);    /* basic PHY: ERP or OFDM */
     }
@@ -168,6 +169,7 @@ Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connec
 
 Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bool ht) noexcept {
     const bool g = bss.band == wlan::kBand2g, vht = ht && bss.vht, he = ht && bss.he;
+    const bool six = ht && bss.band == wlan::kBand6g;
     Record r = sta_record(dev, kWlanPeer, 0);
     if (uint8_t *p = r.add(0, 16)) {
         put32(p, kInfraAccessPoint);
@@ -179,7 +181,7 @@ Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bo
     }
     if (uint8_t *p = r.add(0x15, 8)) {
         put16(p, g ? 0xfu : 0x15u); /* basic rates as places in the band's table: 6, 12 and 24 Mbit/s */
-        p[2] = static_cast<uint8_t>((g ? 1 | 2 : 8) | (ht ? 16 : 0) | (vht ? 32 : 0) |
+        p[2] = static_cast<uint8_t>((g ? 1 | 2 : 8) | (ht && !six ? 16 : 0) | (vht ? 32 : 0) |
                                     (he ? 64 : 0)); /* HR-DSSS and ERP, or OFDM; HT; VHT; HE */
         if (ht) {
             /* the longest A-MPDU it takes, 2^(13 + n) - 1 bytes, and the spacing of the frames in it */
@@ -187,8 +189,12 @@ Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bo
             p[6] = static_cast<uint8_t>(longest > by_ht ? longest : by_ht);
             p[3] = static_cast<uint8_t>((bss.ht_ampdu & 0x1cu) | (p[6] & 3u));
         }
+        if (six) {
+            p[6] = (bss.six_capability >> 3) & 7u;
+            p[3] = static_cast<uint8_t>((bss.six_capability & 7u) << 2 | (p[6] & 3u));
+        }
     }
-    if (ht)
+    if (ht && !six)
         if (uint8_t *p = r.add(9, 4)) put16(p, bss.ht_capability);
     if (vht)
         if (uint8_t *p = r.add(10, 12)) { /* STA_REC_VHT */
@@ -196,6 +202,10 @@ Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bo
             put16(p + 4, bss.vht_rx_map | 0xfff0u); /* we have two streams */
             put16(p + 6, bss.vht_tx_map | 0xfff0u);
         }
+    if (six) {
+        (void)r.add(10, 12); /* STA_REC_VHT, empty: Linux says the card needs it here */
+        if (uint8_t *p = r.add(0x17, 4)) put16(p, bss.six_capability); /* STA_REC_HE_6G */
+    }
     if (he)
         if (uint8_t *p = r.add(0x19, 24)) { /* STA_REC_HE_V2 */
             copy(p, bss.he_mac, 6);

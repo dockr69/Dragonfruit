@@ -173,7 +173,7 @@ void on_candidate(void *context, const wlan::Bss &bss, const uint8_t *ies, uint3
     auto &s = *static_cast<Search *>(context);
     const ByteView ssid = s.request.ssid;
     if (bss.ssid_len != ssid.count || !same_bytes(bss.ssid, ssid.bytes, ssid.count) ||
-        (bss.band != wlan::kBand2g && bss.band != wlan::kBand5g))
+        !band_flag(bss.band))
         return;
     const bool sae = s.password && wlan::joinable_sae(bss);
     /* A request for WPA3 is never answered with WPA2, and where both are allowed SAE wins. */
@@ -183,7 +183,7 @@ void on_candidate(void *context, const wlan::Bss &bss, const uint8_t *ies, uint3
     for (unsigned i = 0; i < 6; ++i)
         seen.bssid[i] = bss.bssid[i];
     seen.chanspec =
-        primary_scan_chanspec(bss.channel, bss.band == wlan::kBand2g ? kChannel2Ghz : kChannel5Ghz);
+        primary_scan_chanspec(bss.channel, band_flag(bss.band));
     const uint32_t rank = s.request.candidate_rank(seen);
     if (rank == UINT32_MAX) return;
     if (sae == s.sae && (rank > s.rank || (rank == s.rank && bss.signal <= s.n.found.signal))) return;
@@ -213,18 +213,16 @@ void pass_to_link(void *context, const uint8_t *buf, uint32_t len) noexcept {
 bool find_access_point(Native &n, const WclJoinRequest &request, bool password, bool &sae) noexcept {
     Search search{n, request, password, false, UINT32_MAX};
     for (unsigned pass = 0; pass < 2 && search.rank == UINT32_MAX; ++pass) {
-        constexpr uint8_t kBands[] = {wlan::kBand2g, wlan::kBand5g};
         for (const uint8_t band : kBands) {
-            if (band == wlan::kBand5g && !n.cap.has_5ghz) continue;
+            if (!has_band(n, band)) continue;
             if (search_stop(&search)) return false;
             uint8_t channels[16]; /* at most 10 candidates */
             uint32_t count = 0;
             for (unsigned i = 0; pass == 0 && i < request.candidate_count && count < sizeof(channels); ++i) {
                 WclJoinCandidate candidate{};
                 if (!request.candidate_at(i, candidate)) continue;
-                const bool five = (candidate.chanspec & 0xc000u) == 0xc000u;
                 const unsigned primary = wcl_primary_channel(candidate.chanspec);
-                if (primary && five == (band == wlan::kBand5g))
+                if (primary && chanspec_band(candidate.chanspec) == band_flag(band))
                     channels[count++] = static_cast<uint8_t>(primary);
             }
             if (pass == 0 && !count) continue;
@@ -404,7 +402,7 @@ void join(Native &n, const Join &j) noexcept {
     klog("[Q8B-WIFI-NATIVE] link: band=%s GHz channel=%u ap_ht=%u ap_wmm=%u ht=%u edca=%u ps_off=%u vht=%u "
          "he=%u "
          "width=%u centre=%u\n",
-         n.found.band == wlan::kBand2g ? "2.4" : "5", n.found.channel, n.found.ht, n.found.wmm, n.link.ht,
+         n.found.band == wlan::kBand2g ? "2.4" : n.found.band == wlan::kBand5g ? "5" : "6", n.found.channel, n.found.ht, n.found.wmm, n.link.ht,
          n.link.edca_sent, n.link.ps_off, n.link.ht && n.link.bss.vht, n.link.ht && n.link.bss.he,
          20u << static_cast<unsigned>(n.link.bss.width), n.link.bss.centre);
     post_association(n, n.found.bssid, 0, 0);

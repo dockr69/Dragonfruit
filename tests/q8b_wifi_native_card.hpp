@@ -25,6 +25,7 @@ struct OnAir {
 
 Fake g_fake;
 std::vector<OnAir> g_air;
+std::vector<uint8_t> g_six; /* the 6 GHz channels of the last scan there */
 bool g_bring_up_fails = false;
 std::atomic<bool> g_hold_scan{false}; /* the card never says a scan is done */
 std::atomic<int> g_scans{0}, g_cancels{0}, g_master_offs{0};
@@ -319,6 +320,11 @@ void command(const Bytes &m) {
     for (size_t at = 4; at + 4 <= p.size(); at += p[at + 2] | p[at + 3] << 8) {
         if (p[at] != 12) continue;
         const uint8_t band = p[at + 8];
+        if (band == 3) {
+            g_six.clear();
+            for (unsigned i = 0; i < p[at + 5]; ++i)
+                g_six.push_back(p[at + 9 + 2 * i]);
+        }
         for (unsigned i = 0; i < p[at + 5]; ++i) {
             const uint8_t number = p[at + 9 + 2 * i];
             for (const auto &a : g_air)
@@ -362,6 +368,7 @@ bool bring_up(mt7925::Dev &dev, mt7925::Io &io, mt7925::Capability &cap, const u
     if (card::g_bring_up_fails) return false;
     CHECK(address);
     cap.has_5ghz = 1;
+    cap.has_6ghz = 1;
     return mt7925::wfsys_reset(dev.io) == mt7925::Err::kOk && mt7925::dma_start(dev) == mt7925::Err::kOk &&
            mt7925::add_interface(dev, address) == mt7925::Err::kOk;
 }

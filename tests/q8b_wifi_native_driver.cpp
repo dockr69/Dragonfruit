@@ -56,6 +56,7 @@ namespace host {
 
 /* Stub-controlled state, set by each scenario before start_if_requested(). */
 int g_boot_arg = -1;       /* value of malum_q8b_wifi; -1: the argument is absent */
+int g_six_arg = -1;        /* value of malum_q8b_wifi_6g */
 int g_ht_arg = -1;         /* value of malum_q8b_wifi_ht */
 int g_wpa3_arg = -1;       /* value of malum_wifi_wpa3 */
 bool g_on_board = true;    /* the DeviceTree names an SC8280XP */
@@ -177,6 +178,7 @@ extern "C" void kpi_IOLockFree(malum::IOLock *lock) {
 extern "C" int kpi_PE_parse_boot_argn(const char *name, void *out, int max_len) {
     const int *value = !std::strcmp(name, "malum_q8b_wifi")      ? &host::g_boot_arg
                        : !std::strcmp(name, "malum_q8b_wifi_ht") ? &host::g_ht_arg
+                       : !std::strcmp(name, "malum_q8b_wifi_6g") ? &host::g_six_arg
                        : !std::strcmp(name, "malum_wifi_wpa3")   ? &host::g_wpa3_arg
                                                                  : nullptr;
     if (!value || *value < 0 || max_len < static_cast<int>(sizeof(int))) return 0;
@@ -506,6 +508,7 @@ void queue_scan(StationEndpoint &station, const std::vector<std::pair<unsigned, 
     for (size_t i = 0; i < channels.size(); ++i) {
         r[0x58 + 12 * i + 4] = static_cast<uint8_t>(channels[i].first);
         r[0x58 + 12 * i + 8] = static_cast<uint8_t>(channels[i].second); /* 0x08: 2.4 GHz, 0x10: 5 GHz */
+        r[0x58 + 12 * i + 9] = static_cast<uint8_t>(channels[i].second >> 8); /* 0x2000: 6 GHz */
     }
     if (!ssid.empty()) {
         r[0x1318] = 1;
@@ -553,6 +556,24 @@ void case_channels() {
     CHECK(station->channels.entries[11].flags == (0x08 | 0x02)); /* 12: no transmit */
     CHECK(station->channels.entries[13].chanspec == 0xd024);
     CHECK(station->channels.entries[13 + 4].flags == (0x10 | 0x02 | 0x100)); /* 52: radar */
+}
+
+/* 6 GHz is offered up to channel 93, and scanned on its preferred channels unless a request names others. */
+void case_six() {
+    using namespace malum::wifi_native::native;
+    g_six_arg = 1, g_ht_arg = 4, g_wpa3_arg = 1;
+    StationEndpoint *station = started();
+    const auto &c = station->channels;
+    CHECK(c.count == 13 + 25 + 24 && c.entries[38].chanspec == 0x5001 && c.entries[61].chanspec == 0x505d);
+    CHECK(c.entries[38].flags == (0x2000 | 0x02));
+    CHECK(chanspec_band(0x5025) == 0x2000 && wcl_primary_channel(0x5025) == 37 && !wcl_primary_channel(0x5026));
+    queue_scan(*station);
+    CHECK(scan_end() == 0);
+    CHECK((card::g_six == std::vector<uint8_t>{5, 21, 37, 53, 69, 85}));
+    const int first = g_event_count.load();
+    queue_scan(*station, {{1, 0x2000}, {37, 0x2000}, {97, 0x2000}});
+    CHECK(scan_end(first) == 0);
+    CHECK((card::g_six == std::vector<uint8_t>{1, 37}));
 }
 
 void case_scan_results() {
@@ -868,6 +889,8 @@ int main(int argc, char **argv) {
         host::case_off();
     } else if (!std::strcmp(name, "scan")) {
         host::case_scan();
+    } else if (!std::strcmp(name, "six")) {
+        host::case_six();
     } else if (!std::strcmp(name, "channels")) {
         host::case_channels();
     } else if (!std::strcmp(name, "scan_results")) {

@@ -16,12 +16,6 @@ using malum::wifi_native::ByteView;
 using malum::wifi_native::same_bytes;
 using malum::wifi_native::ScanBss;
 
-constexpr uint8_t kBands[] = {wlan::kBand2g, wlan::kBand5g};
-
-uint16_t band_flag(uint8_t band) noexcept {
-    return band == wlan::kBand2g ? kChannel2Ghz : kChannel5Ghz;
-}
-
 struct Delivery {
     Native &n;
     ScanEvents &events;
@@ -105,7 +99,10 @@ uint32_t requested_channels(const WclScanRequest &request, uint8_t band,
     const uint32_t n = mt::band_channels(band, all);
     uint32_t count = 0;
     for (uint32_t i = 0; i < n; ++i) {
-        bool selected = !request.channel_count;
+        if (band == wlan::kBand6g && all[i].number > wlan::kLast6gChannel) break;
+        /* Without a list 6 GHz means its preferred scanning channels, 5, 21, 37 and so on: networks have to use one
+         * of them, or be named by a neighbour on another band, which is not read here. */
+        bool selected = !request.channel_count && (band != wlan::kBand6g || all[i].number % 16u == 5u);
         for (unsigned item = 0; !selected && item < request.channel_count; ++item) {
             WclChannel asked{};
             selected =
@@ -129,14 +126,23 @@ malum::wifi_native::ByteView whole_elements(const uint8_t *ies, uint32_t size) n
     return {ies, at};
 }
 
-void fill_channels(FirmwareScanChannels &channels, bool has_5ghz) noexcept {
+uint16_t band_flag(uint8_t band) noexcept {
+    return band == wlan::kBand2g ? kChannel2Ghz : band == wlan::kBand5g ? kChannel5Ghz : band == wlan::kBand6g ? kChannel6Ghz : 0;
+}
+
+bool has_band(const Native &n, uint8_t band) noexcept {
+    return n.link.bands & (1u << band);
+}
+
+void fill_channels(FirmwareScanChannels &channels, uint32_t bands) noexcept {
     channels.count = 0;
     channels.country[0] = channels.country[1] = '0'; /* the world domain the card is in */
     for (const uint8_t band : kBands) {
-        if (band == wlan::kBand5g && !has_5ghz) continue;
+        if (!(bands & (1u << band))) continue;
         mt::Channel all[mt::kMaxBandChannels];
         const uint32_t n = mt::band_channels(band, all);
         for (uint32_t i = 0; i < n; ++i) {
+            if (band == wlan::kBand6g && all[i].number > wlan::kLast6gChannel) break;
             uint16_t flags = static_cast<uint16_t>(band_flag(band) | kChannel20Mhz);
             if (all[i].flags & mt::kRadar) flags |= kChannelDfs;
             if (!(all[i].flags & mt::kNoTransmit)) flags |= kChannelActive;
@@ -184,7 +190,7 @@ void service_scan(Native &n) noexcept {
     bool any = false;
     for (const uint8_t band : kBands) {
         if (!readable || status != kIOReturnSuccess || scan_stop(&delivery)) break;
-        if (band == wlan::kBand5g && !n.cap.has_5ghz) continue;
+        if (!has_band(n, band)) continue;
         uint8_t channels[mt::kMaxBandChannels];
         const uint32_t count = requested_channels(request, band, channels);
         if (!count) continue;

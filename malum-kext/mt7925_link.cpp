@@ -534,12 +534,12 @@ LinkFail associate(Link &l) noexcept {
     } else if (const LinkFail why = authenticate_sae(l); why != LinkFail::kNone) {
         return why;
     }
-    const bool offer = l.reorder && l.bss.ht && l.bss.wmm;
+    const bool offer = l.reorder && ((l.bss.ht && l.bss.wmm) || (l.bss.six && l.bss.he));
     n = wlan::build_assoc(frame, l.own, l.bss, offer, dev.rx_data.entries == kRxLargeEntries, l.proof);
     if (!exchange(l, frame, n, wlan::Mgmt::kAssoc, got)) return LinkFail::kNoAssoc;
     l.status = got.status;
     if (got.status || !got.aid || got.aid > 2007) return LinkFail::kAssocRefused;
-    l.ht = offer && got.ht;
+    l.ht = offer && (l.bss.six ? got.he : got.ht);
     l.bss.he = l.bss.he && got.he;
     if (l.bss.vht && !got.vht) {
         l.bss.vht = false;

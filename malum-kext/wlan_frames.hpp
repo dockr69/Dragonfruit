@@ -66,7 +66,12 @@ struct Bss {
     uint16_t he_rx_80, he_rx_160;
     uint8_t he_color, he_packet_extension;
     uint16_t he_rts_threshold; /* in 32 us; 1023: none */
+    /* 6 GHz has 802.11ax without the elements of 802.11n and ac; its own capabilities say what those would */
+    bool six;
+    uint16_t six_capability;
 };
+/* The channels of 6 GHz we join on: 5945 to 6425 MHz, open to indoor stations in Europe and the Americas. */
+inline constexpr uint8_t kLast6gChannel = 93;
 /* What is left of `bss` for an 802.11n station in 20 MHz. */
 void narrow(Bss &bss) noexcept;
 /* The highest rate of two streams in Mbit/s: 802.11n (up to 40 MHz), 802.11ac or 802.11ax. */

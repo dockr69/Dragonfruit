@@ -425,7 +425,7 @@ IOReturn station_extended_bss_info(void *, uint8_t *data) noexcept {
     auto &station = *registry.endpoint;
     kpi_IOLockLock(station.lock);
     const bool active = station.associated || station.connected;
-    const bool is_5g = (station.active_bss.chanspec & 0xc000u) == 0xc000u;
+    const bool is_5g = chanspec_band(station.active_bss.chanspec) != kChannel2Ghz;
     const size_t rsn_len = station.active_rsn_len;
     IOReturn result = static_cast<IOReturn>(0xe0822403u);
     if (active) {
@@ -467,7 +467,7 @@ IOReturn station_tx_power(void *, uint8_t *data) noexcept {
     auto &station = *registry.endpoint;
     kpi_IOLockLock(station.lock);
     const bool active = station.associated || station.connected;
-    const bool is_5g = (station.active_bss.chanspec & 0xc000u) == 0xc000u;
+    const bool is_5g = chanspec_band(station.active_bss.chanspec) != kChannel2Ghz;
     const uint32_t mw =
         reported_tx_power_mw(station.tx_quarter_dbm, station.board_quarter_dbm[is_5g ? 1 : 0]);
     kpi_IOLockUnlock(station.lock);
@@ -540,9 +540,8 @@ IOReturn station_channel(void *, uint8_t *data) noexcept {
     kpi_IOLockUnlock(station.lock);
     if (!active || !chanspec) return kIOReturnNotReady;
     const unsigned ch = wcl_primary_channel(chanspec);
-    const bool is_5g = (chanspec & 0xc000u) == 0xc000u;
     const unsigned bw = (chanspec >> 11) & 7u;
-    uint32_t flags = is_5g ? 0x10u : 0x08u; // 5GHz : 2GHz
+    uint32_t flags = chanspec_band(chanspec);
     if (bw == 4)
         flags |= 0x400u; // 80MHz
     else if (bw == 3)

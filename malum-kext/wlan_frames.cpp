@@ -8,7 +8,7 @@ namespace {
 constexpr uint8_t kIeHtCapability = 45, kIeRsnxe = 244, kCategoryBlockAck = 3, kCategorySaQuery = 8;
 constexpr uint8_t kIeSsid = 0, kIeDsParams = 3, kIeRsn = 48, kIeHtOperation = 61, kIeVendor = 221,
                   kIeVhtCapability = 191, kIeVhtOperation = 192, kIeExtension = 255, kExtHeCapability = 35,
-                  kExtHeOperation = 36;
+                  kExtHeOperation = 36, kExtHe6gCapability = 59;
 /* HE PHY capabilities, first byte: 40 and 80 MHz, and 160 MHz, above 2.4 GHz */
 constexpr uint8_t kHe80 = 1u << 2, kHe160 = 1u << 3;
 constexpr uint16_t kHt40 = 1u << 1, kHtShortGuard40 = 1u << 6, kHtLdpc = 1u << 0;
@@ -139,6 +139,17 @@ void find_he(const uint8_t *ies, uint32_t size, Bss &bss) noexcept {
     bss.he_color = op[3] & 0x80u ? 0 : op[3] & 0x3fu; /* bit 7: colours are off */
 }
 
+/* The 6 GHz part of the HE operation element (802.11-2024 9.4.2.249): primary channel, control, and the centres of
+ * the 80 MHz and of the 160 MHz channel. Null: none. */
+const uint8_t *six_operation(const uint8_t *ies, uint32_t size) noexcept {
+    uint32_t n = 0;
+    const uint8_t *const op = find_extension(ies, size, kExtHeOperation, n);
+    if (!op || n < 6) return nullptr;
+    const uint32_t params = le16(op) | uint32_t(op[2]) << 16;
+    const uint32_t skip = 6u + (params & (1u << 14) ? 3u : 0u) + (params & (1u << 15) ? 1u : 0u);
+    return (params & (1u << 17)) && n >= skip + 5u ? op + skip : nullptr;
+}
+
 /* Whether a channel of `span` channel numbers around `centre` holds the 20 MHz channel `primary`. */
 bool holds(uint32_t centre, uint32_t primary, uint32_t span) noexcept {
     const uint32_t apart = centre > primary ? centre - primary : primary - centre;
@@ -171,6 +182,25 @@ void find_width(const uint8_t *ies, uint32_t size, Bss &bss) noexcept {
     } else if (vht[0] == 2 && holds(first, bss.channel, 32)) {
         bss.width = Width::k160;
         bss.centre = vht[1];
+    }
+}
+
+void find_six(const uint8_t *ies, uint32_t size, Bss &bss) noexcept {
+    uint32_t n = 0;
+    const uint8_t *const cap = find_extension(ies, size, kExtHe6gCapability, n);
+    const uint8_t *const op = six_operation(ies, size);
+    if (!cap || n < 2 || !op || op[0] != bss.channel || (bss.channel & 3u) != 1) return;
+    find_he(ies, size, bss);
+    if (!bss.he) return;
+    bss.six = true;
+    bss.six_capability = static_cast<uint16_t>(le16(cap));
+    const uint32_t width = op[1] & 3u;
+    if (width == 1 && holds(op[2], bss.channel, 8)) {
+        bss.width = Width::k40, bss.centre = op[2];
+    } else if (width >= 2 && holds(op[2], bss.channel, 16)) {
+        const bool full = width == 3 && holds(op[3], bss.channel, 32) && (bss.he_phy[0] & kHe160);
+        bss.width = full ? Width::k160 : Width::k80;
+        bss.centre = op[full ? 3 : 2];
     }
 }
 
@@ -207,6 +237,8 @@ bool parse_beacon(const uint8_t *frame, uint32_t len, Bss &bss) noexcept {
         bss.channel = e[0];
     else if ((e = find_element(ies, size, kIeHtOperation, n)) && n >= 1)
         bss.channel = e[0];
+    else if ((e = six_operation(ies, size)))
+        bss.channel = e[0];
 
     bool wpa1 = false, bad_rsn = false, seen_rsn = false;
     for (uint32_t at = 0; size - at >= 2;) {
@@ -227,12 +259,6 @@ bool parse_beacon(const uint8_t *frame, uint32_t len, Bss &bss) noexcept {
         if (id == kIeVendor && bytes >= 5 && body[0] == 0x00 && body[1] == 0x50 && body[2] == 0xf2 &&
             body[3] == 2 && (body[4] == 0 || body[4] == 1)) /* WMM information or parameters */
             bss.wmm = true;
-        /* HE operation: id, parameters(3), color(1), MCS(2), then VHT info(3), co-hosted(1), 6 GHz info, by flags */
-        if (id == kIeExtension && bytes >= 7 && body[0] == kExtHeOperation && !bss.channel) {
-            const uint32_t params = uint32_t(body[1]) | uint32_t(body[2]) << 8 | uint32_t(body[3]) << 16;
-            const uint32_t skip = 7u + (params & (1u << 14) ? 3u : 0u) + (params & (1u << 15) ? 1u : 0u);
-            if ((params & (1u << 17)) && bytes > skip) bss.channel = body[skip];
-        }
         at += 2 + bytes;
     }
     if ((e = find_element(ies, size, kIeHtCapability, n)) && n >= 26) {
@@ -255,6 +281,7 @@ bool parse_beacon(const uint8_t *frame, uint32_t len, Bss &bss) noexcept {
     }
     if (bss.ht) find_he(ies, size, bss);
     find_width(ies, size, bss);
+    if (!bss.ht) find_six(ies, size, bss);
     bss.security = bad_rsn && !bss.rsn.present ? Security::kOther : classify(bss, wpa1);
     if (bad_rsn) bss.rsn = {};
     return true;
@@ -306,12 +333,16 @@ uint32_t build_rsn(uint8_t *out, Proof proof) noexcept {
 }
 
 bool joinable(const Bss &b) noexcept {
-    return (b.security == Security::kWpa2Psk || b.security == Security::kWpa2Wpa3) && (b.rsn.akm & kAkmPsk) &&
+    return b.band != kBand6g && (b.security == Security::kWpa2Psk || b.security == Security::kWpa2Wpa3) && (b.rsn.akm & kAkmPsk) &&
            b.rsn.group == kCipherCcmp && (b.rsn.pairwise & (1u << kCipherCcmp)) &&
            !(b.rsn.capabilities & kMfpRequired) && b.rsn_len;
 }
 
 bool joinable_sae(const Bss &b) noexcept {
+    /* 6 GHz (802.11-2024 12.12.2): SAE only with hash-to-element, and no WPA2 beside it */
+    if (b.band == kBand6g &&
+        (!b.six || !b.sae_h2e || b.security != Security::kWpa3Sae || b.channel > kLast6gChannel))
+        return false;
     return (b.security == Security::kWpa3Sae || b.security == Security::kWpa2Wpa3) && (b.rsn.akm & kAkmSae) &&
            b.rsn.group == kCipherCcmp && (b.rsn.pairwise & (1u << kCipherCcmp)) &&
            (b.rsn.capabilities & kMfpCapable) && b.rsn_len;
@@ -383,6 +414,8 @@ uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &b, bool ht, 
     }
     at += build_rsn(out + at, proof);
     if (!ht) return at;
+    const bool six = b.band == kBand6g;
+    if (!six) {
     /* HT capabilities: 20 MHz, short guard interval, no power saving of streams, A-MSDU up to 3839 bytes;
      * MCS 0 to 15. A-MPDU up to 32 KiB with 2 us between frames; with the large receive ring 64 KiB and Linux's
      * spacing (mt76: none at 5 GHz, mt7925/init.c: 1 us at 2.4 GHz). */
@@ -394,7 +427,8 @@ uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &b, bool ht, 
     out[at + 2] = !long_ampdu ? 0x12 : b.band == kBand2g ? 0x0f : 0x03;
     out[at + 3] = out[at + 4] = 0xff;
     at += 26;
-    if (b.vht) {
+    }
+    if (b.vht && !six) {
         /* MPDUs up to 3895 bytes, LDPC, short guard interval at 80 MHz (and 160), A-MPDU up to what the receive
          * ring holds: 2^(13 + n) - 1 bytes. Two streams with MCS 0 to 9 both ways. No beamforming. */
         const bool full = b.width == Width::k160;
@@ -419,6 +453,11 @@ uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &b, bool ht, 
         at += 17;
         for (int i = 0; i < (full ? 4 : 2); ++i, at += 2)
             put16(out + at, 0xfffa); /* two streams with MCS 0 to 11: reception, transmission */
+    }
+    if (six) { /* no gap between the frames of an A-MPDU, its length as for VHT, no power saving of streams */
+        out[at++] = kIeExtension, out[at++] = 3, out[at++] = kExtHe6gCapability;
+        put16(out + at, (long_ampdu ? 3u : 2u) << 3 | 3u << 9);
+        at += 2;
     }
     static constexpr uint8_t kWmmInfo[] = {221, 7, 0x00, 0x50, 0xf2, 2, 0, 1, 0};
     copy(out + at, kWmmInfo, sizeof(kWmmInfo));
@@ -543,7 +582,7 @@ MgmtInfo parse_mgmt(const uint8_t *frame, uint32_t len, const uint8_t own[6], co
         uint32_t bytes = 0;
         m.ht = find_element(body + 6, n - 6, kIeHtCapability, bytes) && bytes >= 26;
         m.vht = m.ht && find_element(body + 6, n - 6, kIeVhtCapability, bytes) && bytes >= 12;
-        m.he = m.ht && find_extension(body + 6, n - 6, kExtHeCapability, bytes) && bytes >= 21;
+        m.he = find_extension(body + 6, n - 6, kExtHeCapability, bytes) && bytes >= 21;
         m.has_edca = wmm_parameters(body + 6, n - 6, m.edca);
     } else if (frame[0] == 0xc0 || frame[0] == 0xa0) {
         m.kind = frame[0] == 0xc0 ? Mgmt::kDeauth : Mgmt::kDisassoc;
