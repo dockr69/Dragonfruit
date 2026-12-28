@@ -25,7 +25,8 @@ mt::Capability g_cap{};
 /* on the heap: the kext's static memory is small */
 wlan::ScanTable *g_scan_table = nullptr;
 mt::Link g_link{};
-bool g_access_point = false; /* malum_q8b_wifi_ap=1 */
+bool g_access_point = false;                 /* malum_q8b_wifi_ap=1 */
+mt::Country g_country = mt::Country::kWorld; /* malum_q8b_wifi_country, for the access point */
 
 uint32_t bands() noexcept {
     return 1u << wlan::kBand2g | (g_cap.has_5ghz ? 1u << wlan::kBand5g : 0u) |
@@ -74,7 +75,7 @@ void run(void *) noexcept {
     mt::Io io{};
     if (!(g_scan_table = kheap::array<wlan::ScanTable>(1))) return;
     if (!hw::open_card(io) || !hw::state_readable(io)) return;
-    if (hw::bring_up(g_dev, io, g_cap, nullptr) &&
+    if (hw::bring_up(g_dev, io, g_cap, nullptr, false, g_country) &&
         hw::stage("channel list", mt::set_domain(g_dev, bands()))) {
         if (g_access_point) {
             /* on the heap: the kext's static memory is small */
@@ -116,6 +117,9 @@ void start_if_requested() noexcept {
     if (!kpi_PE_parse_boot_argn("malum_q8b_wifi", &on, sizeof(on)) || on != 1) return;
     int ap = 0;
     g_access_point = kpi_PE_parse_boot_argn("malum_q8b_wifi_ap", &ap, sizeof(ap)) && ap == 1;
+    char where[4] = {};
+    if (g_access_point && kpi_PE_parse_boot_argn("malum_q8b_wifi_country", where, sizeof(where)))
+        g_country = mt::country_from(where);
     if (!malum::q8b_pcie::on_board()) {
         klog("[Q8B-WIFI] not an SC8280XP: driver skipped\n");
         return;

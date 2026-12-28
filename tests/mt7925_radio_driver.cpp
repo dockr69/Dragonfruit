@@ -69,7 +69,7 @@ Bytes clc_record(uint8_t idx, uint8_t encap, const char *alpha2, uint32_t seg_le
     const uint32_t offset = 16 + 2 * 8;
     word(body, offset), word(body, seg_len);
     body.insert(body.end(), 4, 0);
-    body.insert(body.end(), {'D', 'E', 'x', 'y', 1, 0, 0, 0});
+    body.insert(body.end(), {'F', 'R', 'x', 'y', 1, 0, 0, 0});
     body.insert(body.end(), {static_cast<uint8_t>(alpha2[0]), static_cast<uint8_t>(alpha2[1]), '2', 'D', 1, 9, 0, 0});
     for (uint32_t i = 0; i < seg_len; ++i) body.push_back(static_cast<uint8_t>(0xa0 + idx));
     Bytes v;
@@ -134,6 +134,20 @@ int main(int argc, char **argv) {
         const Bytes &p = c.uni[1].second;
         CHECK(p.size() == 84 + 300 && p[4] == 3 && p[8] == 2 /* ver */ && p[10] == (300 & 0xff) && p[12] == 0 &&
               p[16] == '0' && p[18] == '2' && p[84] == 0xa0 && p.back() == 0xa0);
+        /* another country: only its rules; one without rules leaves the world's */
+        const Bytes home = clc_record(1, 1, "DE", 60);
+        c.uni.clear();
+        CHECK(load_clc(d, ram.data(), ram.size(), sent, Country::kGermany) == Err::kOk && sent == 1);
+        CHECK(d.country == Country::kWorld && c.uni.back().second[16] == '0');
+        clc.insert(clc.end(), home.begin(), home.end());
+        const Bytes german = ram_with_clc(clc);
+        CHECK(load_clc(d, german.data(), german.size(), sent, Country::kGermany) == Err::kOk && sent == 1);
+        CHECK(d.country == Country::kGermany && c.uni.back().second[16] == 'D' &&
+              c.uni.back().second[17] == 'E');
+        CHECK(load_clc(d, german.data(), german.size(), sent) == Err::kOk && sent == 1 &&
+              d.country == Country::kWorld);
+        CHECK(country_from("DE") == Country::kGermany && country_from("") == Country::kWorld &&
+              country_from("DEU") == Country::kWorld && country_from("US") == Country::kWorld);
         /* broken tables: a length past the region, a segment outside its record, a rule's segment number */
         for (int broken = 0; broken < 3; ++broken) {
             Bytes b = clc_record(0, 1, "00", 40);
@@ -154,6 +168,15 @@ int main(int argc, char **argv) {
         Channel ch[kMaxBandChannels];
         CHECK(band_channels(1, ch) == 13 && ch[0].flags == 0 && ch[11].flags == kNoTransmit);
         CHECK(band_channels(2, ch) == 25 && ch[0].flags == kNoTransmit && ch[4].flags == (kNoTransmit | kRadar));
+        CHECK(band_channels(1, ch, Country::kGermany) == 13 && !ch[12].flags);
+        CHECK(band_channels(2, ch, Country::kGermany) == 25 && ch[3].number == 48 && !ch[0].flags &&
+              !ch[3].flags);
+        for (uint32_t i = 4; i < 25; ++i)
+            CHECK(ch[i].flags & kNoTransmit);
+        d.country = Country::kGermany;
+        CHECK(set_domain(d, 1u << 2) == Err::kOk && c.uni.back().second[0] == 'D' &&
+              c.uni.back().second[1] == 'E');
+        CHECK(Fake::le32(&c.uni.back().second[20]) == 0);
         CHECK(band_channels(3, ch) == 59 && ch[0].number == 1 && ch[58].number == 233 && band_channels(4, ch) == 0);
     } else if (s == "scan") {
         up(d);

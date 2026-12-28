@@ -78,8 +78,9 @@ const uint8_t *clc_region(const uint8_t *file, size_t size, uint32_t &len, Err &
     return nullptr;
 }
 
-/* The rules for "00" of one table (mt7925_mcu_set_clc). */
-Err send_clc(Dev &dev, const uint8_t *record, uint32_t record_len, uint32_t &sent) noexcept {
+/* The rules for `code` of one table (mt7925_mcu_set_clc). */
+Err send_clc(Dev &dev, const uint8_t *record, uint32_t record_len, const char *code,
+             uint32_t &sent) noexcept {
     const uint8_t idx = record[4], ver = record[5];
     const uint32_t segments = record[8];
     const uint8_t *data = record + kClcHeader;
@@ -90,7 +91,7 @@ Err send_clc(Dev &dev, const uint8_t *record, uint32_t record_len, uint32_t &sen
 
     for (uint32_t at = rules; rules_end - at >= kClcRule; at += kClcRule) {
         const uint8_t *rule = data + at;
-        if (rule[0] != '0' || rule[1] != '0') continue;
+        if (rule[0] != code[0] || rule[1] != code[1]) continue;
         const uint32_t seg = rule[4];
         if (!seg || seg > segments) return Err::kBadClc;
         const uint8_t *s = data + (seg - 1) * kClcSegment;
@@ -104,7 +105,7 @@ Err send_clc(Dev &dev, const uint8_t *record, uint32_t record_len, uint32_t &sen
         put16(cmd + 10, len);
         cmd[12] = idx;
         cmd[13] = kEnvIndoor;
-        cmd[16] = '0', cmd[17] = '0';
+        cmd[16] = static_cast<uint8_t>(code[0]), cmd[17] = static_cast<uint8_t>(code[1]);
         cmd[18] = rule[2], cmd[19] = rule[3];
         for (uint32_t i = 0; i < len; ++i)
             cmd[kClcCommand + i] = data[offset + i];
@@ -358,8 +359,9 @@ Err wtbl_clear(const Io &io, uint32_t wlan) noexcept {
     return e;
 }
 
-Err load_clc(Dev &dev, const uint8_t *ram, size_t size, uint32_t &sent) noexcept {
+Err load_clc(Dev &dev, const uint8_t *ram, size_t size, uint32_t &sent, Country country) noexcept {
     sent = 0;
+    dev.country = Country::kWorld;
     uint32_t len = 0;
     Err e = Err::kOk;
     const uint8_t *clc = clc_region(ram, size, len, e);
@@ -372,20 +374,23 @@ Err load_clc(Dev &dev, const uint8_t *ram, size_t size, uint32_t &sent) noexcept
         if (n < kClcHeader || n > len - at) return Err::kBadClc;
         /* tables 0 and 1 are the power limits; the hardware type must be this card's */
         if (clc[at + 4] < 2 && (clc[at + 7] & 3u) == (type & 3u))
-            if ((e = send_clc(dev, clc + at, n, sent)) != Err::kOk) return e;
+            if ((e = send_clc(dev, clc + at, n, country_code(country), sent)) != Err::kOk) return e;
         at += n;
     }
+    if (country != Country::kWorld && !sent) return load_clc(dev, ram, size, sent);
+    dev.country = country;
     return Err::kOk;
 }
 
-uint32_t band_channels(uint8_t band, Channel out[kMaxBandChannels]) noexcept {
+uint32_t band_channels(uint8_t band, Channel out[kMaxBandChannels], Country country) noexcept {
+    const bool de = country == Country::kGermany;
     uint32_t n = 0;
     if (band == wlan::kBand2g) {
         for (uint32_t c = 1; c <= 13; ++c)
-            out[n++] = {static_cast<uint8_t>(c), c > 11 ? kNoTransmit : 0u};
+            out[n++] = {static_cast<uint8_t>(c), c > 11 && !de ? kNoTransmit : 0u};
     } else if (band == wlan::kBand5g) {
         for (uint32_t c = 36; c <= 64; c += 4)
-            out[n++] = {static_cast<uint8_t>(c), c >= 52 ? kNoTransmit | kRadar : kNoTransmit};
+            out[n++] = {static_cast<uint8_t>(c), c >= 52 ? kNoTransmit | kRadar : de ? 0u : kNoTransmit};
         for (uint32_t c = 100; c <= 144; c += 4)
             out[n++] = {static_cast<uint8_t>(c), kNoTransmit | kRadar};
         for (uint32_t c = 149; c <= 165; c += 4)
@@ -400,13 +405,14 @@ uint32_t band_channels(uint8_t band, Channel out[kMaxBandChannels]) noexcept {
 Err set_domain(Dev &dev, uint32_t bands) noexcept {
     uint8_t *const cmd = dev.work->cmd;
     zero(cmd, 16);
-    cmd[0] = '0', cmd[1] = '0';
+    const char *const code = country_code(dev.country);
+    cmd[0] = static_cast<uint8_t>(code[0]), cmd[1] = static_cast<uint8_t>(code[1]);
     cmd[5] = 3, cmd[6] = 3; /* up to 160 MHz on 5 and 6 GHz */
     put16(cmd + 8, 2);
     uint32_t len = 16;
     for (uint8_t band = wlan::kBand2g; band <= wlan::kBand6g; ++band) {
         Channel ch[kMaxBandChannels];
-        const uint32_t n = bands & (1u << band) ? band_channels(band, ch) : 0u;
+        const uint32_t n = bands & (1u << band) ? band_channels(band, ch, dev.country) : 0u;
         cmd[12 + band - 1] = static_cast<uint8_t>(n);
         for (uint32_t i = 0; i < n && len + 8 <= kUniMax; ++i, len += 8) {
             put16(cmd + len, ch[i].number);

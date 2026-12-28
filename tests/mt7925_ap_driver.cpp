@@ -437,7 +437,51 @@ void control_interface() {
     }
     s.ssid_len = 5, s.channel = 11;
     CHECK(start() == ControlResult::kOk && w.ap.net.channel == 11 && w.ap.pmk[0] == 1 && w.ap.on);
+    /* 5 GHz only where the country's rules are known */
+    w.d.country = Country::kGermany;
+    for (const uint32_t channel : {14u, 34u, 37u, 52u, 149u}) {
+        ap_stop(w.ap), s.channel = channel;
+        CHECK(start() == ControlResult::kBadArgument && !w.ap.on);
+    }
+    s.channel = 44;
+    CHECK(start() == ControlResult::kOk && w.ap.on && w.ap.net.band == 2 && w.ap.net.country[0] == 'D');
     CHECK(control_ap(w.ap, MWQ_JOIN, &s, sizeof(s), nullptr, 0) == ControlResult::kNotReady);
+}
+
+/* an 802.11ac station at 5 GHz: the network's and the station's records */
+void wide() {
+    static World w(true);
+    ap_stop(w.ap), w.uni.clear();
+    wlan::ApNetwork n = World::net();
+    n.band = 2, n.channel = 44, n.country[0] = 'D', n.country[1] = 'E';
+    CHECK(ap_start(w.ap, n, kPmk) == Err::kOk);
+    const auto find = [&](uint16_t cid, uint8_t wlan, size_t head, uint8_t tag) {
+        const uint8_t *last = nullptr;
+        for (const auto &[c, p] : w.uni)
+            if (c == cid && (cid != kUniStaRec || p[1] == wlan))
+                for (size_t at = head; at + 4 <= p.size() && (p[at + 2] | p[at + 3]);
+                     at += p[at + 2] | p[at + 3] << 8)
+                    if (p[at] == tag) last = &p[at + 4];
+        CHECK(last);
+        return last;
+    };
+    const uint8_t *p = find(kUniBssInfo, 0, 4, 2);
+    CHECK(p[0] == 44 && p[1] == 42 && p[3] == 2 && p[7] == 3 && p[8] == 2);
+    CHECK(find(kUniBssInfo, 0, 4, 0)[21] == (1 | 16 | 32));
+    Sta a(w, 1);
+    a.auth();
+    uint8_t f[wlan::kMgmtMax];
+    wlan::Bss b{};
+    b.band = 2, b.channel = 44, b.centre = 42, b.width = wlan::Width::k80, b.vht = true;
+    b.ssid_len = n.ssid_len;
+    memcpy(b.ssid, n.ssid, b.ssid_len), memcpy(b.bssid, kOwn, 6);
+    w.air(f, wlan::build_assoc(f, a.mac, b, true));
+    w.poll();
+    CHECK(w.ap.client[0].state == ClientState::kHandshake && w.ap.client[0].ht);
+    CHECK(find(kUniStaRec, kWlanPeer, 8, 0x15)[2] == (8 | 16 | 32));
+    p = find(kUniStaRec, kWlanPeer, 8, 10);
+    CHECK(p[4] == 0xfa && p[5] == 0xff && p[6] == 0xfa);
+    CHECK(find(kUniStaRec, kWlanPeer, 8, 7)[8] == (2 | 2 << 4));
 }
 
 void noise() {
@@ -471,6 +515,7 @@ int main() {
     raw_frames();
     failures();
     control_interface();
+    wide();
     noise();
     puts("access point: OK");
 }

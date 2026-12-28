@@ -47,7 +47,7 @@ struct mwq_key {
     uint8_t pad[2];
 };
 struct mwq_ap_start {
-    uint32_t ssid_len, channel; /* 2.4 GHz, 1 to 11 */
+    uint32_t ssid_len, channel; /* 1 to 11; with a country also 12, 13, 36, 40, 44, 48 */
     uint8_t ssid[32];
     uint8_t pmk[32]; /* WPA2-PSK */
 };

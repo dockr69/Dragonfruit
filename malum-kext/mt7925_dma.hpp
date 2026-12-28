@@ -70,6 +70,16 @@ struct Work {
         air[kTxFrameBytes]; /* an access point's frame to all */
 };
 
+/* Where the card is: its rules for the world, or for a country whose channels this driver knows. */
+enum class Country : uint8_t { kWorld, kGermany };
+constexpr const char *country_code(Country c) noexcept {
+    return c == Country::kGermany ? "DE" : "00";
+}
+/* The world for every name but "DE". */
+constexpr Country country_from(const char *name) noexcept {
+    return name[0] == 'D' && name[1] == 'E' && !name[2] ? Country::kGermany : Country::kWorld;
+}
+
 struct Dev {
     Io io;
     Work *work;
@@ -82,6 +92,7 @@ struct Dev {
     /* While a command waits: takes one data frame off its ring, false if it took none. A full data ring also holds
      * up the event ring, and with it the answer. Null: the frames wait. */
     bool (*spill)(void *context);
+    Country country;             /* whose rules the card was given (load_clc) */
     uint32_t tx_frames, tx_bufs; /* data frames the card can hold at once, and where; set by dma_start */
 };
 

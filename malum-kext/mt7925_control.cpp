@@ -113,12 +113,17 @@ ControlResult control_ap(Ap &ap, uint32_t selector, const void *in, uint32_t in_
     if (!in || in_size != sizeof(s)) return ControlResult::kBadArgument;
     copy(reinterpret_cast<uint8_t *>(&s), static_cast<const uint8_t *>(in), sizeof(s));
     ControlResult r = ControlResult::kBadArgument;
-    /* the card's rules for the whole world let it send on these channels only */
-    if (s.ssid_len && s.ssid_len <= sizeof(s.ssid) && s.channel >= 1 && s.channel <= 11) {
+    /* what the card's rules for the whole world, and for the country it was told, let it send on */
+    const bool here = ap.dev->country != Country::kWorld, five = s.channel >= 36;
+    if (s.ssid_len && s.ssid_len <= sizeof(s.ssid) &&
+        (five ? here && s.channel <= 48 && s.channel % 4 == 0
+              : s.channel >= 1 && s.channel <= (here ? 13u : 11u))) {
         wlan::ApNetwork net{};
         copy(net.ssid, s.ssid, s.ssid_len);
         net.ssid_len = static_cast<uint8_t>(s.ssid_len);
-        net.band = wlan::kBand2g, net.channel = static_cast<uint8_t>(s.channel);
+        const char *const code = country_code(ap.dev->country);
+        if (five) net.country[0] = code[0], net.country[1] = code[1];
+        net.band = five ? wlan::kBand5g : wlan::kBand2g, net.channel = static_cast<uint8_t>(s.channel);
         net.interval = 100, net.dtim = 1;
         r = result(ap_start(ap, net, s.pmk));
     }

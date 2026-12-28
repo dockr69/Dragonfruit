@@ -26,7 +26,7 @@ bool firmware(Firmware &fw) noexcept;
 /* The card from reset to a station interface with address `address` (null: the card's own) that passes received
  * frames on. A failure may leave bus mastering on: the caller turns it off (mastering()). */
 bool bring_up(mt7925::Dev &dev, mt7925::Io &io, mt7925::Capability &cap, const uint8_t *address,
-              bool large_dma = false) noexcept;
+              bool large_dma = false, mt7925::Country country = mt7925::Country::kWorld) noexcept;
 
 void master_on() noexcept;
 bool mastering() noexcept;

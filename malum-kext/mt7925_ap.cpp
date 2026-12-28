@@ -385,7 +385,7 @@ void answer(Ap &ap, const wlan::Request &r) noexcept {
                                  r.ht ? &r : nullptr) != Err::kOk)
                 status = wlan::kStatusRefused;
         }
-        reply(wlan::build_assoc_answer(out, ap.net, ap.own, r.from, status, aid, r.wmm, r.ht));
+        reply(wlan::build_assoc_answer(out, ap.net, ap.own, r.from, status, aid, r.wmm, r.ht, r.vht));
         if (status) {
             refuse(status);
             drop(ap, *c, 0);
@@ -503,6 +503,8 @@ Err ap_start(Ap &ap, const wlan::ApNetwork &net, const uint8_t pmk[32]) noexcept
     ap.dev->spill = spill;
     wlan::Bss bss{};
     bss.band = net.band, bss.channel = bss.centre = net.channel, bss.interval = net.interval;
+    if (offered.ht && net.band == wlan::kBand5g)
+        bss.vht = true, bss.width = wlan::Width::k80, bss.centre = wlan::kApCentre80;
     copy(bss.bssid, ap.own, 6);
     Err e = remove_interface(*ap.dev, ap.own);
     if (e == Err::kOk) e = add_interface(*ap.dev, ap.own, true);

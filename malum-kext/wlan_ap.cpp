@@ -6,7 +6,7 @@ namespace malum::wlan {
 namespace {
 
 constexpr uint8_t kSsid = 0, kRates = 1, kMoreRates = 50, kRsn = 48, kVendor = 221, kHtCapability = 45,
-                  kHtOperation = 61;
+                  kHtOperation = 61, kVhtCapability = 191, kVhtOperation = 192, kCountry = 7;
 
 bool same(const uint8_t *a, const uint8_t *b, uint32_t n) noexcept {
     for (uint32_t i = 0; i < n; ++i)
@@ -48,12 +48,29 @@ constexpr uint8_t k5g[] = {0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c};
 constexpr uint8_t kWmm[] = {0x00, 0x50, 0xf2, 2, 1,    1,    0,    0, 0x03, 0xa4, 0,    0,
                             0x27, 0xa4, 0,    0, 0x42, 0x43, 0x5e, 0, 0x62, 0x32, 0x2f, 0};
 
-/* What our own station says of itself in 20 MHz (wlan_frames.cpp): short guard interval, no power saving of streams,
- * MCS 0 to 15, A-MPDU up to 32 KiB with 2 us between frames; and the network's channel. */
+bool wide(const ApNetwork &n) noexcept {
+    return n.ht && n.band == kBand5g;
+}
+
+/* What our own station says of itself (wlan_frames.cpp): short guard interval, no power saving of streams, MCS 0 to
+ * 15, A-MPDU up to 32 KiB with 2 us between frames, in 80 MHz also 40 MHz with its short guard interval and LDPC; and
+ * the network's channel, where the second 20 MHz lie (1 above, 3 below) and that stations may use them. */
 void add_ht(Out &o, const ApNetwork &n) noexcept {
     uint8_t cap[26] = {0x2c, 0, 0x12, 0xff, 0xff}, operation[22] = {n.channel};
+    if (wide(n)) {
+        cap[0] |= 0x43;
+        operation[1] = static_cast<uint8_t>(4u | (n.channel % 8 == 4 ? 1u : 3u));
+    }
     o.element(kHtCapability, cap, sizeof(cap));
     o.element(kHtOperation, operation, sizeof(operation));
+}
+/* 802.11ac as our station has it: LDPC, short guard interval at 80 MHz, A-MPDU up to 32 KiB, two streams with MCS 0
+ * to 9. Every station must know MCS 0 to 7 with one stream. */
+void add_vht(Out &o) noexcept {
+    static constexpr uint8_t kCap[12] = {0x30, 0, 0, 0x01, 0xfa, 0xff, 0, 0, 0xfa, 0xff, 0, 0},
+                             kOperation[5] = {1, kApCentre80, 0, 0xfc, 0xff};
+    o.element(kVhtCapability, kCap, sizeof(kCap));
+    o.element(kVhtOperation, kOperation, sizeof(kOperation));
 }
 
 } // namespace
@@ -63,7 +80,8 @@ bool ap_valid(const ApNetwork &n) noexcept {
         return false;
     if (n.band == kBand2g) return n.channel >= 1 && n.channel <= 13;
     /* 52 to 144 need radar detection, which this driver does not have */
-    return n.band == kBand5g && n.channel % 4 == 0 && n.channel >= 36 && n.channel <= 48;
+    return n.band == kBand5g && n.country[0] && n.country[1] && n.channel % 4 == 0 && n.channel >= 36 &&
+           n.channel <= 48;
 }
 
 uint32_t build_beacon_body(uint8_t *out, const ApNetwork &n, uint32_t &tim_at) noexcept {
@@ -78,13 +96,18 @@ uint32_t build_beacon_body(uint8_t *out, const ApNetwork &n, uint32_t &tim_at) n
     tim_at = o.at;
     const uint8_t tim[] = {0, n.dtim, 0, 0};
     o.element(5, tim, sizeof(tim));
-    if (g) {
+    if (!g) { /* indoors or out; the four channels from 36 on, 23 dBm */
+        const uint8_t country[] = {
+            static_cast<uint8_t>(n.country[0]), static_cast<uint8_t>(n.country[1]), ' ', 36, 4, 23};
+        o.element(kCountry, country, sizeof(country));
+    } else {
         const uint8_t erp = 0;
         o.element(42, &erp, 1);
         o.element(50, k2gMore, sizeof(k2gMore));
     }
     o.at += build_rsn(out + o.at);
     if (n.ht) add_ht(o, n);
+    if (wide(n)) add_vht(o);
     o.element(221, kWmm, sizeof(kWmm));
     return o.at;
 }
@@ -143,6 +166,14 @@ Request parse_request(const uint8_t *f, uint32_t len, const uint8_t own[6], cons
             r.ht = true;
             r.ht_capability = static_cast<uint16_t>(ht[0] | ht[1] << 8);
             r.ht_ampdu = ht[2], r.ht_mcs[0] = ht[3], r.ht_mcs[1] = ht[4];
+            const uint8_t *const vht = find_element(ies, left, kVhtCapability, n);
+            if (wide(net) && vht && n >= 12) {
+                r.vht = true;
+                r.vht_capability =
+                    vht[0] | uint32_t(vht[1]) << 8 | uint32_t(vht[2]) << 16 | uint32_t(vht[3]) << 24;
+                r.vht_rx_map = static_cast<uint16_t>(vht[4] | vht[5] << 8);
+                r.vht_tx_map = static_cast<uint16_t>(vht[8] | vht[9] << 8);
+            }
         }
         r.kind = Ask::kAssoc;
     } else if (kind == 10 || kind == 12) {
@@ -201,13 +232,14 @@ uint32_t build_auth_answer(uint8_t *out, const uint8_t own[6], const uint8_t to[
 }
 
 uint32_t build_assoc_answer(uint8_t *out, const ApNetwork &net, const uint8_t own[6], const uint8_t to[6],
-                            uint16_t status, uint16_t aid, bool wmm, bool ht) noexcept {
+                            uint16_t status, uint16_t aid, bool wmm, bool ht, bool vht) noexcept {
     const bool g = net.band == kBand2g;
     Out o = answer(out, 0x10, own, to);
     two(o, g ? 0x0431 : 0x0011), two(o, status), two(o, status ? 0 : aid | 0xc000);
     o.element(kRates, g ? k2g : k5g, 8);
     if (g) o.element(kMoreRates, k2gMore, sizeof(k2gMore));
     if (ht) add_ht(o, net);
+    if (vht) add_vht(o);
     if (wmm) o.element(kVendor, kWmm, sizeof(kWmm));
     return o.at;
 }

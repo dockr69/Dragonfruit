@@ -11,15 +11,19 @@ struct ApNetwork {
     uint8_t band, channel;
     uint16_t interval; /* in 1.024 ms */
     uint8_t dtim;
-    bool ht; /* 802.11n, two streams in 20 MHz */
+    bool
+        ht; /* 802.11n, two streams in 20 MHz; at 5 GHz also 802.11ac in 80 MHz, channels 36 to 48 together */
+    char country[2]; /* at 5 GHz: where this is; the beacon says it */
 };
-/* False for a name, band or channel that cannot be. 2.4 and 5 GHz, 20 MHz. */
+/* False for a name, band or channel that cannot be, and for 5 GHz without a country. */
 bool ap_valid(const ApNetwork &net) noexcept;
 
 /* An access point's own channel access (802.11-2020 table 9-155 and 10.2.3.2): best effort, background, video, voice */
 inline constexpr Edca kApEdca[4] = {{3, 4, 6, 0}, {7, 4, 10, 0}, {1, 3, 4, 94}, {1, 2, 3, 47}};
 
 inline constexpr uint32_t kApBodyMax = 224;
+/* the centre of the 80 MHz that hold the channels 36 to 48 */
+inline constexpr uint8_t kApCentre80 = 42;
 /* A beacon from its capability field on, WPA2-PSK with CCMP; `tim_at`: where the TIM element is. `out` needs
  * kApBodyMax bytes. Returns the length, 0 if the network is not valid. */
 uint32_t build_beacon_body(uint8_t *out, const ApNetwork &net, uint32_t &tim_at) noexcept;
@@ -37,7 +41,10 @@ struct Request {
     bool ht;                       /* kAssoc: 802.11n, and what the station says about it */
     uint16_t ht_capability;
     uint8_t ht_ampdu, ht_mcs[2];
-    uint8_t dialog, tid; /* block acks */
+    bool vht; /* kAssoc: 802.11ac, the same way */
+    uint32_t vht_capability;
+    uint16_t vht_rx_map, vht_tx_map; /* as in Bss */
+    uint8_t dialog, tid;             /* block acks */
     uint16_t status, size, ssn;
     bool initiator; /* kDelba: the station sends the frames of the session it ends */
 };
@@ -58,7 +65,8 @@ uint32_t build_probe_answer(uint8_t *out, const ApNetwork &net, const uint8_t ow
                             const uint8_t to[6]) noexcept;
 uint32_t build_auth_answer(uint8_t *out, const uint8_t own[6], const uint8_t to[6], uint16_t status) noexcept;
 uint32_t build_assoc_answer(uint8_t *out, const ApNetwork &net, const uint8_t own[6], const uint8_t to[6],
-                            uint16_t status, uint16_t aid, bool wmm, bool ht = false) noexcept;
+                            uint16_t status, uint16_t aid, bool wmm, bool ht = false,
+                            bool vht = false) noexcept;
 /* The RSN element of the beacon, kRsnElement bytes. */
 void ap_rsn(uint8_t *out) noexcept;
 

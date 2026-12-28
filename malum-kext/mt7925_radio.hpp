@@ -50,8 +50,10 @@ Err keep_awake(Dev &dev) noexcept;
 /* Forgets what the card holds about a station's admitted traffic (MT_WTBL_UPDATE_ADM_COUNT_CLEAR). */
 Err wtbl_clear(const Io &io, uint32_t wlan) noexcept;
 
-/* The CLC tables of the RAM code file for the world domain "00"; `sent` counts the rules given to the card. */
-Err load_clc(Dev &dev, const uint8_t *ram, size_t size, uint32_t &sent) noexcept;
+/* The CLC tables of the RAM code file (the power limits) for `country`, kept in dev.country, or for the world domain
+ * if the file has no rule for it; `sent` counts the rules given to the card. */
+Err load_clc(Dev &dev, const uint8_t *ram, size_t size, uint32_t &sent,
+             Country country = Country::kWorld) noexcept;
 
 struct Channel {
     uint8_t number;
@@ -59,9 +61,11 @@ struct Channel {
 };
 inline constexpr uint32_t kNoTransmit = 1u << 1, kRadar = 1u << 3; /* cfg80211's channel flags */
 inline constexpr uint32_t kMaxBandChannels = 64;
-/* The channels of a band in the world domain; returns their number. */
-uint32_t band_channels(uint8_t band, Channel out[kMaxBandChannels]) noexcept;
-/* Tells the card the domain and its channels; `bands` is a bit per band number. */
+/* The channels of a band in a domain; returns their number. Germany opens 12 and 13 at 2.4 GHz, and 36 to 48 at
+ * 5 GHz, indoors with 200 mW and without radar detection (5150 to 5250 MHz, Decision (EU) 2022/179). */
+uint32_t band_channels(uint8_t band, Channel out[kMaxBandChannels],
+                       Country country = Country::kWorld) noexcept;
+/* Tells the card the domain dev.country and its channels; `bands` is a bit per band number. */
 Err set_domain(Dev &dev, uint32_t bands) noexcept;
 
 inline constexpr uint32_t kKinds = 16;

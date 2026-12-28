@@ -4,7 +4,8 @@
  *   malum-share status
  *   malum-share bridge on [SECONDS]   with SECONDS (10 to 3600): a trial that ends by itself
  *   malum-share bridge off
- *   malum-share wifi on [CHANNEL]     1 to 11 at 2.4 GHz, 6 if not given; stays on until the restart. Needs the
+ *   malum-share wifi on [CHANNEL]     1 to 11 at 2.4 GHz, 6 if not given; 36, 40, 44 or 48 at 5 GHz with
+ *                                     malum_q8b_wifi_country=DE. Stays on until the restart. Needs the
  *                                     boot arguments malum_q8b_wifi=1 malum_q8b_wifi_ap=1. Name and password come
  *                                     from /var/root/malum-share.conf (malum_wifi_conf.hpp), never from here.
  * Turn the Wi-Fi on before the bridge: the bridge takes the ports that are there when it starts.
@@ -352,7 +353,7 @@ int main(int argc, char **argv) {
     const bool bridge = a == "bridge", wifi = a == "wifi", on = b == "on";
     if (!(bridge || wifi) || !(on || (bridge && b == "off")) || argc > (on ? 4 : 3)) return usage();
     unsigned value = wifi ? 6 : 0; /* the channel, or how long */
-    if (argc == 4 && !(value = wifi ? number(argv[3], 1, 11) : number(argv[3], 10, 3600))) return usage();
+    if (argc == 4 && !(value = wifi ? number(argv[3], 1, 48) : number(argv[3], 10, 3600))) return usage();
     if (geteuid()) {
         fputs("malum-share: run it as root\n", stderr);
         return 77;

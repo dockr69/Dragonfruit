@@ -381,7 +381,7 @@ Err set_power_save_off(Dev &dev) noexcept {
 
 Err ap_client_update(Dev &dev, uint8_t band, uint8_t wlan, const uint8_t mac[6], uint16_t aid, bool wmm,
                      bool associated, const wlan::Request *ht) noexcept {
-    const bool g = band == wlan::kBand2g;
+    const bool g = band == wlan::kBand2g, vht = ht && ht->vht;
     Record r = sta_record(dev, wlan, 0);
     if (uint8_t *p = r.add(0, 16)) {
         put32(p, kInfraStation);
@@ -393,19 +393,34 @@ Err ap_client_update(Dev &dev, uint8_t band, uint8_t wlan, const uint8_t mac[6],
     }
     if (uint8_t *p = r.add(0x15, 8)) {
         put16(p, g ? 0xfu : 0x15u); /* basic rates */
-        p[2] = static_cast<uint8_t>((g ? 1 | 2 : 8) | (ht ? 16 : 0)); /* HR-DSSS and ERP, or OFDM; HT */
+        p[2] = static_cast<uint8_t>((g ? 1 | 2 : 8) | (ht ? 16 : 0) |
+                                    (vht ? 32 : 0)); /* HR-DSSS and ERP, or OFDM; HT; VHT */
         if (ht) {
-            p[6] = ht->ht_ampdu & 3u; /* the longest A-MPDU it takes, and the spacing of the frames in it */
-            p[3] = ht->ht_ampdu & 0x1fu;
+            /* the longest A-MPDU it takes, and the spacing of the frames in it */
+            const uint32_t longest = vht ? (ht->vht_capability >> 23) & 7u : 0u, by_ht = ht->ht_ampdu & 3u;
+            p[6] = static_cast<uint8_t>(longest > by_ht ? longest : by_ht);
+            p[3] = static_cast<uint8_t>((ht->ht_ampdu & 0x1cu) | (p[6] & 3u));
         }
     }
     if (ht)
         if (uint8_t *p = r.add(9, 4)) put16(p, ht->ht_capability);
+    if (vht)
+        if (uint8_t *p = r.add(10, 12)) { /* STA_REC_VHT */
+            put32(p, ht->vht_capability);
+            put16(p + 4, ht->vht_rx_map | 0xfff0u); /* we have two streams */
+            put16(p + 6, ht->vht_tx_map | 0xfff0u);
+        }
     if (uint8_t *p = r.add(1, 12)) {
         put16(p, g ? 0x3fcfu : 0x3fc0u); /* legacy rates */
         if (ht) p[2] = ht->ht_mcs[0], p[3] = ht->ht_mcs[1];
     }
-    if (uint8_t *p = r.add(7, 12)) p[0] = associated ? 2 : 0;
+    if (uint8_t *p = r.add(7, 12)) {
+        p[0] = associated ? 2 : 0;
+        if (vht) { /* width, and the streams it receives */
+            const uint32_t streams = (ht->vht_rx_map & 0xcu) == 0xcu ? 1u : 2u;
+            p[8] = static_cast<uint8_t>(static_cast<uint32_t>(wlan::Width::k80) | streams << 4);
+        }
+    }
     if (associated)
         if (uint8_t *p = r.add(0x20, 24)) { /* one link */
             copy(p, mac, 6);

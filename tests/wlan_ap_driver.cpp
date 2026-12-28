@@ -16,6 +16,7 @@ wlan::ApNetwork network(uint8_t band, uint8_t channel, const char *name = "malum
     n.ssid_len = static_cast<uint8_t>(strlen(name));
     memcpy(n.ssid, name, n.ssid_len);
     n.band = band, n.channel = channel, n.interval = 100, n.dtim = 1;
+    if (band == 2) n.country[0] = 'D', n.country[1] = 'E';
     return n;
 }
 
@@ -51,6 +52,39 @@ void beacons() {
 }
 
 const uint8_t kSta[6] = {2, 0, 0, 0, 0, 0x77};
+
+/* 5 GHz with 802.11ac: our own station reads 80 MHz from the beacon, and we read its association */
+void wide() {
+    auto nowhere = network(2, 36);
+    nowhere.country[0] = 0;
+    CHECK(!wlan::ap_valid(nowhere));
+    for (const uint8_t channel : {36, 40, 44, 48}) {
+        auto net = network(2, channel, "a name that is 32 characters lon");
+        net.ht = true;
+        uint8_t out[wlan::kMacHeader + 12 + wlan::kApBodyMax], f[wlan::kMgmtMax];
+        uint32_t n = wlan::build_probe_answer(out, net, kOwn, kSta);
+        wlan::Bss b{};
+        CHECK(n && n <= sizeof(out) && wlan::parse_beacon(out, n, b));
+        b.band = 2;
+        CHECK(b.channel == channel && b.ht && b.vht && b.width == wlan::Width::k80 && b.centre == 42);
+        CHECK(b.vht_rx_map == 0xfffa && b.vht_tx_map == 0xfffa && (b.ht_capability & 2));
+        n = wlan::build_assoc(f, kSta, b, true);
+        auto r = wlan::parse_request(f, n, kOwn, net);
+        CHECK(r.kind == wlan::Ask::kAssoc && r.ht && r.vht && r.vht_rx_map == 0xfffa &&
+              r.vht_tx_map == 0xfffa && r.vht_capability == b.vht_capability);
+        CHECK(wlan::judge_association(r, net) == wlan::kStatusOk);
+        auto got = wlan::parse_mgmt(
+            out, wlan::build_assoc_answer(out, net, kOwn, kSta, 0, 1, true, true, true), kSta, kOwn);
+        CHECK(got.kind == wlan::Mgmt::kAssoc && got.ht && got.vht);
+        for (uint32_t i = 0; i < n; ++i) { /* cut anywhere */
+            const Bytes cut(f, f + i);
+            (void)wlan::parse_request(cut.data(), i, kOwn, net);
+        }
+        wlan::narrow(b); /* an 802.11n station */
+        r = wlan::parse_request(f, wlan::build_assoc(f, kSta, b, true), kOwn, net);
+        CHECK(r.kind == wlan::Ask::kAssoc && r.ht && !r.vht);
+    }
+}
 
 /* our own station's frames in, our answers through its parser */
 void exchange() {
@@ -174,6 +208,7 @@ void commands() {
 int main() {
     beacons();
     exchange();
+    wide();
     commands();
     puts("ap: OK");
 }

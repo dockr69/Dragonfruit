@@ -1,6 +1,6 @@
 #pragma once
 /* The card as an access point: answers searches, lets stations join with WPA2-PSK and carries their frames. One
- * network, 20 MHz, 802.11n with aggregation of TID 0, no protected management frames: a forged goodbye throws a station out, which then
+ * network, 802.11n in 20 MHz or at 5 GHz 802.11ac in 80 MHz, aggregation of TID 0, no protected management frames: a forged goodbye throws a station out, which then
  * joins again. The caller holds one lock around every call. Host-tested against a fake card and this project's own
  * station (tests/mt7925_ap_driver.cpp). */
 #include "mt7925_ba.hpp"

@@ -239,8 +239,8 @@ void master_off(const mt::Io &io) noexcept {
 }
 
 /* Ownership, reset, rings, firmware and capabilities: probe levels 2 to 8 in one go. */
-bool bring_up(mt::Dev &dev, mt::Io &io, mt::Capability &cap, const uint8_t *address,
-              bool large_dma) noexcept {
+bool bring_up(mt::Dev &dev, mt::Io &io, mt::Capability &cap, const uint8_t *address, bool large_dma,
+              mt::Country country) noexcept {
     step("ownership handshake, chip ID");
     mt::Chip chip{};
     if (!stage("firmware own", mt::firmware_own(io)) || !stage("driver own", mt::driver_own(io)) ||
@@ -274,8 +274,9 @@ bool bring_up(mt::Dev &dev, mt::Io &io, mt::Capability &cap, const uint8_t *addr
         return false;
     (void)stage("no deep sleep", mt::keep_awake(dev));
     uint32_t rules = 0;
-    const mt::Err clc = mt::load_clc(dev, fw.ram, fw.ram_size, rules);
-    klog("[Q8B-WIFI] regulatory tables for the world domain: %u rules sent: %s\n", rules, mt::err_name(clc));
+    const mt::Err clc = mt::load_clc(dev, fw.ram, fw.ram_size, rules, country);
+    klog("[Q8B-WIFI] regulatory tables for %s: %u rules sent: %s\n", mt::country_code(dev.country), rules,
+         mt::err_name(clc));
     return true;
 }
 
