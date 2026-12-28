@@ -12,6 +12,7 @@
 #include "../malum-kext/mt7925_bt_usb.hpp"
 #include "../malum-kext/mt7925_link.hpp"
 #include "../malum-kext/q8b_wifi_hw.hpp"
+#include "../malum-kext/q8b_wifi_net.hpp"
 #include "../malum-kext/wifi_native_sae.hpp"
 #include "../malum-kext/wifi_native_wpa2.hpp"
 
@@ -30,6 +31,7 @@ bool g_bring_up_fails = false;
 std::atomic<bool> g_hold_scan{false}; /* the card never says a scan is done */
 std::atomic<int> g_scans{0}, g_cancels{0}, g_master_offs{0};
 std::atomic<bool> g_master{false};
+std::vector<std::pair<Bytes, malum::mt7925::Country>> g_starts; /* every bring_up: for whom, by whose rules */
 std::vector<Bytes> g_interfaces; /* every DEV_INFO the card got */
 std::vector<Bytes> g_stations, g_bsses; /* every STA_REC and BSS_INFO */
 
@@ -360,18 +362,20 @@ bool stage(const char *, mt7925::Err e) noexcept {
 }
 bool bring_up(mt7925::Dev &dev, mt7925::Io &io, mt7925::Capability &cap, const uint8_t *address, bool,
               mt7925::Country country) noexcept {
-    CHECK(country == mt7925::Country::kWorld); /* a station takes its channels from the network */
+    card::g_starts.push_back({Bytes(address, address + 6), country});
     static mt7925::Work work;
     dev.work = &work;
     dev.io = io;
     dev.pool = {card::g_fake.mem.data(), kPa, kPoolBytes};
     card::g_master = true;
     if (card::g_bring_up_fails) return false;
-    CHECK(address);
     cap.has_5ghz = 1;
     cap.has_6ghz = 1;
     return mt7925::wfsys_reset(dev.io) == mt7925::Err::kOk && mt7925::dma_start(dev) == mt7925::Err::kOk &&
            mt7925::add_interface(dev, address) == mt7925::Err::kOk;
+}
+mt7925::Country country_argument() noexcept {
+    return mt7925::Country::kGermany;
 }
 bool mastering() noexcept {
     return card::g_master;
@@ -382,3 +386,38 @@ void master_off(const mt7925::Io &) noexcept {
 }
 
 } // namespace malum::q8b_wifi_hw
+
+/* The access point's port, for a worker that lends the card: the test asks, the worker answers. */
+namespace malum::q8b_wifi_net {
+
+mt7925::Ap *g_offered = nullptr;
+std::atomic<Ask> g_ask{Ask::kNone};
+std::atomic<int> g_begun{0}, g_served{0}, g_ended{0};
+std::atomic<bool> g_ready{false};
+
+bool offer(mt7925::Ap &ap, mt7925::Country country) noexcept {
+    CHECK(country == mt7925::Country::kGermany);
+    g_offered = &ap;
+    return true;
+}
+Ask asked() noexcept {
+    return g_ask;
+}
+bool begin(bool card_ready) noexcept {
+    g_ready = card_ready;
+    g_ask = Ask::kNone;
+    ++g_begun;
+    return card_ready;
+}
+bool serve() noexcept {
+    if (g_ask != Ask::kNone) return false;
+    ++g_served;
+    kpi_IOSleep(1);
+    return true;
+}
+void end() noexcept {
+    if (g_ask == Ask::kStop) g_ask = Ask::kNone;
+    ++g_ended;
+}
+
+} // namespace malum::q8b_wifi_net

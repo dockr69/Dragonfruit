@@ -59,6 +59,7 @@ int g_boot_arg = -1;       /* value of malum_q8b_wifi; -1: the argument is absen
 int g_six_arg = -1;        /* value of malum_q8b_wifi_6g */
 int g_ht_arg = -1;         /* value of malum_q8b_wifi_ht */
 int g_wpa3_arg = -1;       /* value of malum_wifi_wpa3 */
+int g_ap_arg = -1;
 bool g_on_board = true;    /* the DeviceTree names an SC8280XP */
 const char *g_serial = ""; /* the NVMe "Serial Number" */
 bool g_lock_alloc_fail = false;
@@ -180,6 +181,7 @@ extern "C" int kpi_PE_parse_boot_argn(const char *name, void *out, int max_len) 
                        : !std::strcmp(name, "malum_q8b_wifi_ht") ? &host::g_ht_arg
                        : !std::strcmp(name, "malum_q8b_wifi_6g") ? &host::g_six_arg
                        : !std::strcmp(name, "malum_wifi_wpa3")   ? &host::g_wpa3_arg
+                       : !std::strcmp(name, "malum_q8b_wifi_ap") ? &host::g_ap_arg
                                                                  : nullptr;
     if (!value || *value < 0 || max_len < static_cast<int>(sizeof(int))) return 0;
     std::memcpy(out, value, sizeof(*value));
@@ -292,10 +294,13 @@ extern "C" const void *kpi_OSData_getBytesNoCopy(const malum::OSObject *) {
 
 namespace malum::wifi_native::native {
 
+std::atomic<int> g_withdrawn{0}; /* and unavailable ones */
 std::atomic<int> g_announced{0}; /* DRIVER_AVAILABLE events after the registration */
 
 bool publish_mac80211_availability(bool available) noexcept {
     if (available) ++g_announced;
+    else
+        ++g_withdrawn;
     return true;
 }
 
@@ -765,6 +770,58 @@ void case_join() {
 #include "q8b_wifi_native_join_cases.hpp"
 #include "q8b_wifi_native_ht_cases.hpp"
 
+/* The access point asks for the card while macOS is connected: macOS loses the network and is refused until the card is
+ * back; then it joins again. */
+void case_lend() {
+    namespace net = malum::q8b_wifi_net;
+    using malum::wifi_native::native::g_withdrawn;
+    g_ap_arg = 1;
+    StationEndpoint *station = on_the_air();
+    connected(*station);
+    CHECK(net::g_offered && card::g_starts.size() == 1);
+    int before = g_event_count.load();
+    net::g_ask = net::Ask::kStart;
+    CHECK(wait_for([] { return net::g_served.load() > 3; }) && net::g_ready);
+    CHECK(count_events(kMessageLinkStatusInd, before) == 1 && g_withdrawn == 1 && g_ap.deauths == 1);
+    CHECK(card::g_starts.size() == 2 && card::g_starts[1].second == malum::mt7925::Country::kGermany);
+    CHECK(!std::memcmp(card::g_starts[1].first.data(), net::g_offered->own, 6));
+    kpi_IOLockLock(station->lock);
+    CHECK(!station->connected && !station->associated);
+    kpi_IOLockUnlock(station->lock);
+
+    const int scans = card::g_scans;
+    before = g_event_count.load();
+    queue_scan(*station);
+    CHECK(locked_wait(*station, [&] { return !station->scan_pending && !station->scan_running; }));
+    CHECK(card::g_scans == scans && g_event_count.load() == before + 1);
+    kpi_IOLockLock(station->lock);
+    queue_join(*station, card::AccessPoint::kBssid);
+    kpi_IOLockUnlock(station->lock);
+    CHECK(wait_for([&] { return count_events(kMessageConnectComplete, before) == 1; }));
+    CHECK(card::g_starts.size() == 2 && !net::g_ended);
+
+    net::g_ask = net::Ask::kStop;
+    CHECK(wait_for([] { return net::g_ended.load() == 1; }));
+    CHECK(wait_for([] { return malum::wifi_native::native::g_announced.load() >= 1; }));
+    CHECK(card::g_starts.size() == 3 && card::g_starts[2].second == malum::mt7925::Country::kWorld);
+    CHECK(!std::memcmp(card::g_starts[2].first.data(), station->address, 6));
+    ask_to_join(*station);
+    CHECK(locked_wait(*station, [&] { return station->connected; }));
+}
+
+/* The system goes down while the access point has the card: it is not started again. */
+void case_lend_quiesce() {
+    namespace net = malum::q8b_wifi_net;
+    g_ap_arg = 1;
+    (void)started();
+    net::g_ask = net::Ask::kStart;
+    CHECK(wait_for([] { return net::g_served.load() > 1; }));
+    net::g_ask = net::Ask::kGone;
+    CHECK(wait_for([] { return net::g_ended.load() == 1; }));
+    malum::q8b_wifi_native::quiesce();
+    CHECK(card::g_starts.size() == 2 && !card::g_master);
+}
+
 /* airportd takes a driver it saw appear for unavailable until the event says otherwise, and it listens long after
  * the registration: macOS's power-on and its first scan are answered with the event again. */
 void case_announce() {
@@ -900,6 +957,10 @@ int main(int argc, char **argv) {
     const char *name = argv[1];
     if (!std::strcmp(name, "order")) {
         host::case_order();
+    } else if (!std::strcmp(name, "lend")) {
+        host::case_lend();
+    } else if (!std::strcmp(name, "lend_quiesce")) {
+        host::case_lend_quiesce();
     } else if (!std::strcmp(name, "off")) {
         host::case_off();
     } else if (!std::strcmp(name, "scan")) {

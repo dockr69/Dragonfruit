@@ -117,9 +117,7 @@ void start_if_requested() noexcept {
     if (!kpi_PE_parse_boot_argn("malum_q8b_wifi", &on, sizeof(on)) || on != 1) return;
     int ap = 0;
     g_access_point = kpi_PE_parse_boot_argn("malum_q8b_wifi_ap", &ap, sizeof(ap)) && ap == 1;
-    char where[4] = {};
-    if (g_access_point && kpi_PE_parse_boot_argn("malum_q8b_wifi_country", where, sizeof(where)))
-        g_country = mt::country_from(where);
+    if (g_access_point) g_country = hw::country_argument();
     if (!malum::q8b_pcie::on_board()) {
         klog("[Q8B-WIFI] not an SC8280XP: driver skipped\n");
         return;

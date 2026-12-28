@@ -152,7 +152,7 @@ SOURCES_Q8B = ["kext_runtime.cpp", "osmetaclass_lock.cpp", "nvme_core.cpp", "nvm
                "mt7925_core.cpp", "mt7925_dma.cpp", "mt7925_mcu.cpp", "q8b_wifi_probe.cpp",
                "wlan_frames.cpp", "wlan_ap.cpp", "wlan_authenticator.cpp", "mt7925_ap.cpp", "mt7925_rx.cpp", "mt7925_radio.cpp", "mt7925_sta.cpp", "mt7925_link.cpp", "mt7925_ba.cpp", "mt7925_diag.cpp", "mt7925_control.cpp",
                "q8b_wifi_hw.cpp", "q8b_wifi_net.cpp", "q8b_wifi.cpp",
-               "q8b_wifi_native.cpp", "q8b_wifi_native_scan.cpp", "q8b_wifi_native_join.cpp", "q8b_wifi_native_report.cpp", "wifi_native_wpa2.cpp", "wifi_native_sae.cpp", "wifi_native_registry.cpp", "wifi_native_wcl_scan.cpp",
+               "q8b_wifi_native.cpp", "q8b_wifi_native_scan.cpp", "q8b_wifi_native_join.cpp", "q8b_wifi_native_report.cpp", "q8b_wifi_native_ap.cpp", "wifi_native_wpa2.cpp", "wifi_native_sae.cpp", "wifi_native_registry.cpp", "wifi_native_wcl_scan.cpp",
                "wifi_native_wcl_join.cpp", "wifi_native_wcl_kernel.cpp", "wifi_native_scan_events.cpp",
                "wifi_sdio_dat1.cpp", "wifi_native_skywalk.cpp", "malum_q8b_entry.cpp"]
 TARGET_SOURCES = {"pi5": SOURCES, "q8b": SOURCES_Q8B}
@@ -262,7 +262,7 @@ FAR_BSS_SOURCES: tuple[str, ...] = (
 # and Wi-Fi's.
 FAR_BSS_SOURCES_Q8B: tuple[str, ...] = ("q8b_adsp_probe.cpp", "q8b_audio_kext.cpp",
                                           "mt7925_radio.cpp", "mt7925_sta.cpp", "mt7925_link.cpp", "mt7925_ba.cpp", "mt7925_diag.cpp", "q8b_wifi.cpp", "q8b_wifi_net.cpp",
-                                          "wifi_native_registry.cpp", "q8b_wifi_native.cpp", "q8b_wifi_native_scan.cpp", "q8b_wifi_native_join.cpp", "q8b_wifi_native_report.cpp")
+                                          "wifi_native_registry.cpp", "q8b_wifi_native.cpp", "q8b_wifi_native_scan.cpp", "q8b_wifi_native_join.cpp", "q8b_wifi_native_report.cpp", "q8b_wifi_native_ap.cpp")
 
 # name, address, size, kernelcache segment it must lie in, kext whose dead body it may cover (None: unowned)
 REGIONS: tuple[tuple[str, int, int, str, str | None], ...] = (

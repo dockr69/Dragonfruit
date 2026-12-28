@@ -344,6 +344,8 @@ void join(Native &n, const Join &j) noexcept {
         refused = "macOS gave no usable key";
     else if (request.authentication == PersonalAuthentication::Wpa3Sae && !j.password)
         refused = "WPA3 needs the password";
+    else if (n.lent)
+        refused = "the access point has the card";
     else if (n.address_unset)
         refused = "the card did not take the address";
     else if (!find_access_point(n, request, j.password, sae))
@@ -434,6 +436,14 @@ void drop_connection(Native &n) noexcept {
     kpi_IOLockUnlock(n.station.lock);
 }
 
+void end_connection(Native &n) noexcept {
+    if (n.phase == Phase::kIdle) return;
+    uint8_t bssid[6];
+    current_bssid(n, bssid);
+    drop_connection(n);
+    post_link_status(n, bssid, false, 0);
+}
+
 void take_keys(Native &n) noexcept {
     auto &station = n.station;
     kpi_IOLockLock(station.lock);
@@ -466,12 +476,7 @@ void take_address(Native &n) noexcept {
         n.address_unset = false;
         return;
     }
-    if (n.phase != Phase::kIdle) {
-        uint8_t bssid[6];
-        current_bssid(n, bssid);
-        drop_connection(n);
-        post_link_status(n, bssid, false, 0);
-    }
+    end_connection(n);
     if (mt::remove_interface(n.dev, n.link.own) != mt::Err::kOk ||
         mt::add_interface(n.dev, address) != mt::Err::kOk) {
         klog("[Q8B-WIFI-NATIVE] the card did not take the new address\n");
@@ -525,12 +530,7 @@ void service_join(Native &n) noexcept {
     }
     kpi_IOLockUnlock(station.lock);
     if (!pending) return;
-    if (n.phase != Phase::kIdle) {
-        uint8_t bssid[6];
-        current_bssid(n, bssid);
-        drop_connection(n);
-        post_link_status(n, bssid, false, 0);
-    }
+    end_connection(n);
     join(n, j);
     if (n.phase == Phase::kIdle) {
         n.wpa2.reset();

@@ -1,6 +1,7 @@
 #pragma once
 /* The state of the Q8B native Wi-Fi driver, shared by its source files. One thread, the worker, owns all of it and
  * the card; macOS's requests arrive in `station` under station.lock (wifi_native_registry.cpp). */
+#include "mt7925_ap.hpp"
 #include "mt7925_link.hpp"
 #include "wifi_native_registry.hpp"
 #include "wifi_native_sae.hpp"
@@ -21,6 +22,8 @@ struct Native {
     uint64_t polled_us;
     bool stop, stopped; /* atomic: quiesce() asks, the worker answers */
     Phase phase;
+    mt7925::Ap *ap;         /* what the card can be lent to; null: nothing */
+    bool lent;              /* the access point has the card: no command of ours may go to it */
     bool six;               /* 6 GHz is asked for */
     bool scanner_announced; /* the first scan was answered with the availability event */
     bool address_unset; /* the card did not take macOS's address: nothing can be joined */
@@ -79,5 +82,9 @@ void restart_stats(Native &n) noexcept;    /* a new period of the 802.11n report
 void report_reception(Native &n) noexcept; /* with malum_q8b_wifi_ht=1, every 10 s with traffic */
 /* Forgets the keys and leaves the network; macOS is not told. */
 void drop_connection(Native &n) noexcept;
+void end_connection(Native &n) noexcept; /* the same if there is a connection, and macOS is told */
+/* q8b_wifi_native_ap.cpp */
+void offer_card(Native &n) noexcept; /* once, when the card is up */
+void lend_card(Native &n) noexcept;  /* if the access point asks: returns when it has given the card back */
 
 } // namespace malum::q8b_wifi_native

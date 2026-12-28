@@ -25,7 +25,7 @@ extern char **environ;
 namespace {
 
 constexpr const char *kTool = "/Library/Dragonlink/malum-share";
-constexpr int kToolSeconds = 40; /* the bridge takes some seconds */
+constexpr int kToolSeconds = 40; /* the bridge and a change of the card take some seconds */
 
 long long now_ms() {
     timespec t{};

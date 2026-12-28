@@ -192,7 +192,7 @@ void service_scan(Native &n) noexcept {
     IOReturn status = kIOReturnSuccess;
     bool any = false;
     for (const uint8_t band : kBands) {
-        if (!readable || status != kIOReturnSuccess || scan_stop(&delivery)) break;
+        if (n.lent || !readable || status != kIOReturnSuccess || scan_stop(&delivery)) break;
         if (!has_band(n, band)) continue;
         uint8_t channels[mt::kMaxBandChannels];
         const uint32_t count = requested_channels(request, band, channels);
@@ -222,7 +222,7 @@ void service_scan(Native &n) noexcept {
              band, mt::err_name(e), stats.beacons, delivery.reported);
     }
     kpi_IOLockLock(station.lock);
-    const bool off = !station.radio_up || stop_requested(n);
+    const bool off = !station.radio_up || stop_requested(n) || n.lent;
     const bool aborted = station.scan_abort_pending || station.join_pending || station.leave_pending ||
                          (delivery.connected && n.link.state == mt::LinkState::kDown);
     kpi_IOLockUnlock(station.lock);

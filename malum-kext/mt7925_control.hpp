@@ -21,6 +21,8 @@ void control_eapol(Control &c, const uint8_t *frame, uint32_t len) noexcept; /* 
 enum class ControlResult : uint8_t { kOk, kBadArgument, kNotReady, kFailed };
 ControlResult control(Control &c, uint32_t selector, const void *in, uint32_t in_size, void *out,
                       uint32_t out_size) noexcept;
+/* Whether an access point in `country` may start this network. */
+bool ap_start_valid(const mwq_ap_start &s, Country country) noexcept;
 /* The same with the card as an access point. */
 ControlResult control_ap(Ap &ap, uint32_t selector, const void *in, uint32_t in_size, void *out,
                          uint32_t out_size) noexcept;

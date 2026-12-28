@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* dragonlink-menu: the item beside the clock. Shows the network ports, the bridge and the board's own Wi-Fi, and turns
- * the bridge on and off. No rights of its own: dragonlinkd does the work. */
+ * the two on and off. No rights of its own: dragonlinkd does the work. */
 #import <AppKit/AppKit.h>
 
 #include "link_protocol.hpp"
@@ -87,12 +87,17 @@ static bool ask(const std::string &command, int &status, std::string &text) {
       });
     });
 }
-- (void)toggleBridge {
+- (void)change:(std::string)command {
     _busy = YES;
     _problem = nil;
-    const bool on = !_now.bridge;
     [self show];
-    [self send:on ? "bridge on" : "bridge off"];
+    [self send:command];
+}
+- (void)toggleBridge {
+    [self change:_now.bridge ? "bridge off" : "bridge on"];
+}
+- (void)toggleWifi {
+    [self change:_now.wifi == "on" ? "wifi off" : "wifi on"];
 }
 - (void)line:(NSString *)text {
     [_menu addItemWithTitle:text action:nil keyEquivalent:@""].enabled = NO;
@@ -113,10 +118,6 @@ static bool ask(const std::string &command, int &status, std::string &text) {
         [self line:[NSString stringWithFormat:@"%s (%s): %@%@", p.kind.c_str(), p.name.c_str(),
                                               p.link ? @"connected" : @"no cable",
                                               p.bridged ? @", bridged" : @""]];
-    if (_now.wifi == "on")
-        [self line:[NSString stringWithFormat:@"Own Wi-Fi: on, %u devices", _now.stations]];
-    else if (!_now.wifi.empty())
-        [self line:@"Own Wi-Fi: off"];
     [_menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *bridge = [_menu addItemWithTitle:_busy ? @"Bridge: one moment…" : @"Bridge the network ports"
                                           action:@selector(toggleBridge)
@@ -126,6 +127,16 @@ static bool ask(const std::string &command, int &status, std::string &text) {
     bridge.state = on ? NSControlStateValueOn : NSControlStateValueOff;
     bridge.toolTip =
         @"Do not connect both LAN ports to the same network while it is on. A restart turns it off.";
+    if (!_now.wifi.empty()) {
+        const bool up = _now.wifi == "on";
+        NSString *title =
+            up ? [NSString stringWithFormat:@"Own Wi-Fi (%u devices)", _now.stations] : @"Own Wi-Fi";
+        NSMenuItem *wifi = [_menu addItemWithTitle:title action:@selector(toggleWifi) keyEquivalent:@""];
+        wifi.target = self;
+        wifi.enabled = !_busy;
+        wifi.state = up ? NSControlStateValueOn : NSControlStateValueOff;
+        wifi.toolTip = @"The card is either in a network or is one: macOS's Wi-Fi is off while this is on.";
+    }
     if (_problem.length)
         [self line:[_problem stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]];
 }

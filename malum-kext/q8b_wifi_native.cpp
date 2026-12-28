@@ -90,6 +90,8 @@ void announce_availability(Native &n) noexcept {
 }
 
 void step(Native &n) noexcept {
+    lend_card(n);
+    if (stop_requested(n)) return;
     announce_availability(n);
     take_keys(n);
     take_leave(n);
@@ -165,6 +167,7 @@ void worker(void *context) noexcept {
         if (!up) klog("[Q8B-WIFI-NATIVE] registration failed; nothing is published\n");
     }
     if (up) {
+        offer_card(n);
         if (make_current_thread_realtime(2000, 1000)) /* or the naps are coalesced to milliseconds */
             klog("[Q8B-WIFI-NATIVE] the worker keeps its normal priority\n");
         n.polled_us = now_usec();

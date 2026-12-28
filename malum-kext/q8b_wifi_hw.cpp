@@ -211,6 +211,12 @@ bool work_ready(mt::Dev &dev) noexcept {
     return dev.work != nullptr;
 }
 
+mt::Country country_argument() noexcept {
+    char where[4] = {};
+    return kpi_PE_parse_boot_argn("malum_q8b_wifi_country", where, sizeof(where)) ? mt::country_from(where)
+                                                                                  : mt::Country::kWorld;
+}
+
 void master_on() noexcept {
     g_root_command = g_root.rd32(pcie::kCommand) & 0xffffu;
     g_card_command = g_config.rd32(pcie::kCommand) & 0xffffu;
@@ -253,7 +259,9 @@ bool bring_up(mt::Dev &dev, mt::Io &io, mt::Capability &cap, const uint8_t *addr
         return false;
     dev.io = io;
     Firmware fw;
-    if (!pool_ready(dev.pool, large_dma) || !work_ready(dev) || !firmware(fw)) return false;
+    if ((!dev.pool.va && !pool_ready(dev.pool, large_dma)) || (!dev.work && !work_ready(dev)) ||
+        !firmware(fw))
+        return false;
     master_on();
     step("start WFDMA, download the ROM patch and the RAM code");
     if (!stage("WFDMA", mt::dma_start(dev)) ||

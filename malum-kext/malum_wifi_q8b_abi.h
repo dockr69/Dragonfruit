@@ -13,10 +13,12 @@ enum {
     MWQ_SET_KEY = 4,    /* in: mwq_key */
     MWQ_AUTHORIZE = 5,  /* the handshake is done */
     MWQ_LEAVE = 6,
-    /* with malum_q8b_wifi_ap=1 only these two; without it neither */
-    MWQ_AP_START = 7, /* in: mwq_ap_start; once until the restart */
+    /* with malum_q8b_wifi_ap=1 only these; without it none of them. Beside malum_q8b_wifi=2 the card changes hands,
+     * and start and stop block for some seconds; else the network starts once and stays on until the restart. */
+    MWQ_AP_START = 7, /* in: mwq_ap_start */
     MWQ_AP_STATE = 8, /* out: mwq_ap_state */
-    MWQ_SELECTORS = 9,
+    MWQ_AP_STOP = 9,
+    MWQ_SELECTORS = 10,
 };
 
 enum { MWQ_DOWN = 0, MWQ_JOINING = 1, MWQ_ASSOCIATED = 2, MWQ_UP = 3 };

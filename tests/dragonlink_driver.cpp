@@ -18,14 +18,14 @@ int main() {
     CHECK(std::string_view(find_command("bridge off\n")->args[1]) == "off" &&
           !find_command("bridge off\n")->args[2]);
     for (std::string_view bad : {"", "\n", "status", "status\n\n", "status x\n", "bridge on 20\n", "bridge\n",
-                                 "Bridge on\n", "wifi on\n", "status;id\n", " status\n"})
+                                 "Bridge on\n", "wifi on 40\n", "status;id\n", " status\n"})
         CHECK(!find_command(bad));
     for (const Command &c : kCommands)
         CHECK(c.name.size() < kMaxRequest);
     CHECK(may_ask(501, 501) && may_ask(0, 501) && !may_ask(502, 501) && !may_ask(501, 0));
 
     CHECK(may_run(*find_command("status\n"), 502, false));
-    for (std::string_view change : {"bridge on\n", "bridge off\n"})
+    for (std::string_view change : {"bridge on\n", "bridge off\n", "wifi on\n", "wifi off\n"})
         CHECK(!may_run(*find_command(change), 502, false) && may_run(*find_command(change), 501, true) &&
               may_run(*find_command(change), 0, false));
 

@@ -24,6 +24,8 @@ inline constexpr Command kCommands[] = {
     {"status", {"status", nullptr, nullptr}, false},
     {"bridge on", {"bridge", "on", nullptr}, true},
     {"bridge off", {"bridge", "off", nullptr}, true},
+    {"wifi on", {"wifi", "on", "36"}, true}, /* 5 GHz: needs malum_q8b_wifi_country */
+    {"wifi off", {"wifi", "off", nullptr}, true},
 };
 /* The command of a whole request line, newline included, or nullptr. */
 inline const Command *find_command(std::string_view request) {

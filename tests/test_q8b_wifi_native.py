@@ -14,7 +14,7 @@ KEXT = TESTS.parent / "malum-kext"
 
 # The worker, the card driver under it and the shared, chip-independent pieces it links against.
 WORKER_SOURCES = ("q8b_wifi_native.cpp", "q8b_wifi_native_scan.cpp", "q8b_wifi_native_join.cpp",
-                  "q8b_wifi_native_report.cpp",
+                  "q8b_wifi_native_report.cpp", "q8b_wifi_native_ap.cpp",
                   "wifi_native_wpa2.cpp", "wifi_native_sae.cpp", "wifi_native_scan_events.cpp",
                   "wifi_native_wcl_scan.cpp", "wifi_native_wcl_join.cpp", "mt7925_core.cpp", "mt7925_dma.cpp",
                   "mt7925_mcu.cpp", "mt7925_radio.cpp", "mt7925_sta.cpp", "mt7925_link.cpp", "mt7925_rx.cpp", "mt7925_ba.cpp",
@@ -51,7 +51,7 @@ class TestQ8BWifiNativeWorker(unittest.TestCase):
         )
 
     def test_cases(self):
-        for case in ("order", "off", "scan", "join", "keys", "tx", "address", "bootarg1", "bootarg0", "absent",
+        for case in ("lend", "lend_quiesce", "order", "off", "scan", "join", "keys", "tx", "address", "bootarg1", "bootarg0", "absent",
                      "notboard", "errlock", "errthread", "errreg", "channels", "six", "scan_results", "scan_filter",
                      "scan_broken", "elements", "scan_abort", "scan_off", "scan_dropped", "quiesce", "nocard", "announce", "ht", "ht_no_own_tx", "ht_own_tx", "ht_off", "ht_old_ap", "connect", "wpa3", "wpa3_mixed", "password_wpa2", "wpa3_no_downgrade", "forged_beacon", "wpa3_wrong_password", "wrong_password", "handshake_timeout", "no_answer", "unsupported", "leave", "deauthenticated", "power_off_connected", "scan_connected", "private_address", "abort_join"):
             with self.subTest(case):

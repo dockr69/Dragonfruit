@@ -24,9 +24,13 @@ struct Firmware {
 bool firmware(Firmware &fw) noexcept;
 
 /* The card from reset to a station interface with address `address` (null: the card's own) that passes received
- * frames on. A failure may leave bus mastering on: the caller turns it off (mastering()). */
+ * frames on. A failure may leave bus mastering on: the caller turns it off (mastering()). Called again after
+ * master_off(), it starts the card anew with the memory it has. */
 bool bring_up(mt7925::Dev &dev, mt7925::Io &io, mt7925::Capability &cap, const uint8_t *address,
               bool large_dma = false, mt7925::Country country = mt7925::Country::kWorld) noexcept;
+
+/* malum_q8b_wifi_country: whose rules an access point follows. */
+mt7925::Country country_argument() noexcept;
 
 void master_on() noexcept;
 bool mastering() noexcept;

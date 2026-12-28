@@ -98,6 +98,14 @@ ControlResult control(Control &c, uint32_t selector, const void *in, uint32_t in
     }
 }
 
+bool ap_start_valid(const mwq_ap_start &s, Country country) noexcept {
+    /* what the card's rules for the whole world, and for the country it was told, let it send on */
+    const bool here = country != Country::kWorld;
+    return s.ssid_len && s.ssid_len <= sizeof(s.ssid) &&
+           (s.channel >= 36 ? here && s.channel <= 48 && s.channel % 4 == 0
+                            : s.channel >= 1 && s.channel <= (here ? 13u : 11u));
+}
+
 ControlResult control_ap(Ap &ap, uint32_t selector, const void *in, uint32_t in_size, void *out,
                          uint32_t out_size) noexcept {
     if (selector == MWQ_AP_STATE) {
@@ -113,11 +121,8 @@ ControlResult control_ap(Ap &ap, uint32_t selector, const void *in, uint32_t in_
     if (!in || in_size != sizeof(s)) return ControlResult::kBadArgument;
     copy(reinterpret_cast<uint8_t *>(&s), static_cast<const uint8_t *>(in), sizeof(s));
     ControlResult r = ControlResult::kBadArgument;
-    /* what the card's rules for the whole world, and for the country it was told, let it send on */
-    const bool here = ap.dev->country != Country::kWorld, five = s.channel >= 36;
-    if (s.ssid_len && s.ssid_len <= sizeof(s.ssid) &&
-        (five ? here && s.channel <= 48 && s.channel % 4 == 0
-              : s.channel >= 1 && s.channel <= (here ? 13u : 11u))) {
+    if (ap_start_valid(s, ap.dev->country)) {
+        const bool five = s.channel >= 36;
         wlan::ApNetwork net{};
         copy(net.ssid, s.ssid, s.ssid_len);
         net.ssid_len = static_cast<uint8_t>(s.ssid_len);
