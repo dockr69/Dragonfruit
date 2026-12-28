@@ -11,7 +11,9 @@ ROOT = Path(__file__).resolve().parent.parent
 PARSERS = ["malum-kext/wlan_frames.cpp", "malum-kext/mt7925_rx.cpp"]
 CARD = ["malum-kext/mt7925_core.cpp", "malum-kext/mt7925_dma.cpp", "malum-kext/mt7925_mcu.cpp",
         "malum-kext/mt7925_radio.cpp", *PARSERS]
-LINK = [*CARD, "malum-kext/mt7925_sta.cpp", "malum-kext/mt7925_link.cpp", "malum-kext/mt7925_ba.cpp", "malum-kext/mt7925_diag.cpp", "malum-kext/mt7925_control.cpp"]
+LINK = [*CARD, "malum-kext/mt7925_sta.cpp", "malum-kext/mt7925_link.cpp", "malum-kext/mt7925_ba.cpp", "malum-kext/mt7925_diag.cpp", "malum-kext/mt7925_control.cpp", "malum-kext/mt7925_ap.cpp",
+        "malum-kext/wlan_ap.cpp", "malum-kext/wlan_authenticator.cpp", "malum-kext/wifi_native_wpa2.cpp",
+        "malum-kext/wifi_native_sae.cpp"]
 FLAGS = ["-std=c++20", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
          "-fno-sanitize-recover=all"]
 
@@ -30,7 +32,9 @@ class Drivers(unittest.TestCase):
         build(cls.radio, "tests/mt7925_radio_driver.cpp", CARD)
         build(cls.parsers, "tests/wlan_driver.cpp", PARSERS)
         cls.link = str(Path(cls.tmp.name) / "link")
-        build(cls.link, "tests/mt7925_link_driver.cpp", LINK)
+        subprocess.run([sys.executable, str(ROOT / "malum-kext/gen_vma2_kpi.py"), "--synthetic", "--out-dir",
+                        cls.tmp.name], capture_output=True, check=True)
+        build(cls.link, "tests/mt7925_link_driver.cpp", LINK, ["-I", cls.tmp.name])
         cls.ba = str(Path(cls.tmp.name) / "ba")
         build(cls.ba, "tests/mt7925_ba_driver.cpp", ["malum-kext/mt7925_ba.cpp", "malum-kext/wlan_frames.cpp"])
 
@@ -69,9 +73,7 @@ class Drivers(unittest.TestCase):
         subprocess.run([sys.executable, str(ROOT / "malum-kext/gen_vma2_kpi.py"), "--synthetic", "--out-dir",
                         self.tmp.name], capture_output=True, check=True)
         build(exe, "tests/mt7925_ap_driver.cpp",
-              [*CARD, "malum-kext/mt7925_sta.cpp", "malum-kext/mt7925_diag.cpp", "malum-kext/mt7925_ap.cpp",
-               "malum-kext/wlan_ap.cpp", "malum-kext/wlan_authenticator.cpp", "malum-kext/wifi_native_wpa2.cpp",
-               "malum-kext/wifi_native_sae.cpp"], ["-I", self.tmp.name])
+              LINK, ["-I", self.tmp.name])
         r = subprocess.run([exe], capture_output=True, text=True, timeout=120)
         self.assertEqual((r.returncode, r.stdout), (0, "access point: OK\n"), r.stderr)
 

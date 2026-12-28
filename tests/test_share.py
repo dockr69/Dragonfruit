@@ -24,7 +24,8 @@ class Share(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "needs macOS frameworks")
     def test_program(self):
-        subprocess.run([*FLAGS, str(ROOT / "malum-kext/tools/malum-share.cpp"), "-framework", "IOKit", "-framework",
+        subprocess.run([*FLAGS, str(ROOT / "malum-kext/tools/malum-share.cpp"),
+                        str(ROOT / "malum-kext/tools/malum_wpa.cpp"), "-framework", "IOKit", "-framework",
                         "CoreFoundation", "-framework", "SystemConfiguration", "-o", self.exe], check=True)
         for args in ([], ["bridge"], ["bridge", "on", "5"], ["bridge", "on", "20x"], ["bridge", "off", "20"],
                      ["bridge", "on", "20", "x"], ["status", "x"]):

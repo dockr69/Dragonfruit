@@ -28,6 +28,7 @@ void *g_self = nullptr, *g_iface = nullptr, *g_medium = nullptr;
 IOLock *g_lock = nullptr;
 /* on the heap: the kext's static memory is small */
 mt::Control *g_control = nullptr;
+mt::Ap *g_ap = nullptr;   /* set: the card is an access point, and g_control is not used */
 uint8_t *g_out = nullptr; /* one Ethernet frame, under the lock */
 bool g_quiesced = false, g_stalled = false, g_input = false;
 
@@ -41,6 +42,13 @@ template <typename Fn> Fn base_slot(uint32_t slot) noexcept {
 }
 void release(void *o) noexcept {
     if (o) kpi_OSObject_release(static_cast<const OSObject *>(o));
+}
+
+mt::Dev &card() noexcept {
+    return g_ap ? *g_ap->dev : *g_control->link->dev;
+}
+mt::Tx &card_tx() noexcept {
+    return g_ap ? g_ap->tx : g_control->link->tx;
 }
 
 /* ---- frames ---- */
@@ -65,9 +73,8 @@ void on_data(void *, const uint8_t *frame, uint32_t len) noexcept {
 IOReturn h_output_start(void *, void *iface, IOOptionBits) noexcept {
     IOReturn status = kIOReturnSuccess;
     kpi_IOLockLock(g_lock);
-    mt::Link &l = *g_control->link;
     for (;;) {
-        if (l.tx.in_card >= l.dev->tx_frames) {
+        if (card_tx().in_card >= card().tx_frames) {
             g_stalled = true;
             status = kIOReturnNoResources;
             break;
@@ -79,10 +86,13 @@ IOReturn h_output_start(void *, void *iface, IOOptionBits) noexcept {
             break;
         const size_t len = kpi_mbuf_pkthdr_len(m);
         uint32_t sent = 0, errors = 1;
-        if (!g_quiesced && l.state == mt::LinkState::kUp && len <= wlan::kEthMax &&
-            kpi_mbuf_copydata(m, 0u, len, g_out) == 0 &&
-            mt::send(l, g_out, static_cast<uint32_t>(len)) == mt::Err::kOk) {
-            sent = 1, errors = 0;
+        const bool up = g_ap ? g_ap->on : g_control->link->state == mt::LinkState::kUp;
+        if (!g_quiesced && up && len <= wlan::kEthMax && kpi_mbuf_copydata(m, 0u, len, g_out) == 0) {
+            const auto n = static_cast<uint32_t>(len);
+            const mt::Err e = g_ap ? mt::ap_send(*g_ap, g_out, n) : mt::send(*g_control->link, g_out, n);
+            sent = e == mt::Err::kOk;
+            /* a bridge also sends what is for nobody here */
+            errors = !sent && !(g_ap && e == mt::Err::kNotReady);
         }
         kpi_mbuf_freem(m);
         if (ifnet_t ifp = kpi_IONetworkInterface_getIfnet(iface))
@@ -125,10 +135,11 @@ IOReturn h_disable(void *, void *iface) noexcept {
 }
 IOReturn h_get_hw_address(void *, uint8_t *addr) noexcept {
     for (int i = 0; i < 6; ++i)
-        addr[i] = g_control->link->own[i];
+        addr[i] = g_ap ? g_ap->own[i] : g_control->link->own[i];
     return kIOReturnSuccess;
 }
-/* The card filters as a station does; every group frame it passes goes up. */
+/* The card filters as a station does; every group frame it passes goes up. An access point passes on whatever its
+ * stations send, which is what a bridge needs. */
 IOReturn h_set_mode(void *, bool) noexcept {
     return kIOReturnSuccess;
 }
@@ -160,8 +171,10 @@ IOReturn c_method(void *, uint32_t selector, IOExternalMethodArguments *args, IO
     kpi_IOLockLock(g_lock);
     mt::ControlResult r = mt::ControlResult::kNotReady;
     if (!g_quiesced)
-        r = mt::control(*g_control, selector, args->structureInput, args->structureInputSize, args->structureOutput,
-                        args->structureOutputSize);
+        r = g_ap ? mt::control_ap(*g_ap, selector, args->structureInput, args->structureInputSize,
+                                  args->structureOutput, args->structureOutputSize)
+                 : mt::control(*g_control, selector, args->structureInput, args->structureInputSize,
+                               args->structureOutput, args->structureOutputSize);
     kpi_IOLockUnlock(g_lock);
     switch (r) {
     case mt::ControlResult::kOk: return kIOReturnSuccess;
@@ -287,15 +300,7 @@ bool create() noexcept {
     return true;
 }
 
-} // namespace
-
-bool start(mt::Link &link, wlan::ScanTable &table) noexcept {
-    g_control = kheap::array<mt::Control>(1);
-    g_out = kheap::array<uint8_t>(wlan::kEthMax);
-    if (!g_control || !g_out) return false;
-    g_control->link = &link;
-    g_control->table = &table;
-    link.host = {nullptr, on_eapol, on_data};
+bool attach() noexcept {
     g_lock = kpi_IOLockAlloc();
     if (!g_lock || kpi_OSKextLoadKextWithIdentifier("com.apple.iokit.IONetworkingFamily") != 0 ||
         !*reinterpret_cast<const volatile uint64_t *>(&kpi_gMetaClass_IOEthernetController) || !init_classes()) {
@@ -307,11 +312,74 @@ bool start(mt::Link &link, wlan::ScanTable &table) noexcept {
         klog("[Q8B-WIFI] network interface not attached\n");
         return false;
     }
-    klog("[Q8B-WIFI] network interface attached; waiting for malum-wifid\n");
+    klog("[Q8B-WIFI] network interface attached; waiting for %s\n", g_ap ? "malum-share" : "malum-wifid");
     return true;
 }
 
+void run_ap() noexcept {
+    uint32_t busy = 0, waited = kIdleMs, since = 0;
+    bool up = false;
+    uint32_t joined = 0, refused = 0, wrong = 0;
+    for (;;) {
+        kpi_IOLockLock(g_lock);
+        if (g_quiesced) {
+            kpi_IOLockUnlock(g_lock);
+            return;
+        }
+        g_input = false;
+        const uint32_t held = g_ap->tx.in_card;
+        if (mt::ap_poll(*g_ap, waited) || g_ap->tx.in_card) busy = kBusyTurns;
+        const bool input = g_input, wake = g_stalled && g_ap->tx.in_card != held, on = g_ap->on;
+        if (wake) g_stalled = false;
+        since += waited;
+        const bool news = since >= kReportMs && (g_ap->joined != joined || g_ap->refused != refused ||
+                                                 g_ap->wrong_password != wrong);
+        const uint32_t here = mt::ap_joined(*g_ap), probes = g_ap->probes, received = g_ap->delivered,
+                       sent = g_ap->sent, raw = g_ap->raw, dropped = g_ap->dropped,
+                       status = g_ap->last_status;
+        if (news) joined = g_ap->joined, refused = g_ap->refused, wrong = g_ap->wrong_password, since = 0;
+        kpi_IOLockUnlock(g_lock);
+
+        if (input) kpi_IONetworkInterface_flushInputQueue(g_iface);
+        if (wake) kpi_IONetworkInterface_signalOutputThread(g_iface, 0u);
+        if (on != up) {
+            up = on;
+            report_link(up);
+            klog("[Q8B-WIFI] access point: the network is on\n");
+        }
+        if (news)
+            klog("[Q8B-WIFI] access point: %u stations; joined %u, refused %u (last status %u), wrong "
+                 "password %u; "
+                 "searches %u, received %u, sent %u, dropped %u, not translated %u\n",
+                 here, joined, refused, status, wrong, probes, received, sent, dropped, raw);
+        waited = busy ? kBusyMs : kIdleMs;
+        if (busy) --busy;
+        kpi_IOSleep(waited);
+    }
+}
+
+} // namespace
+
+bool start(mt::Link &link, wlan::ScanTable &table) noexcept {
+    g_control = kheap::array<mt::Control>(1);
+    g_out = kheap::array<uint8_t>(wlan::kEthMax);
+    if (!g_control || !g_out) return false;
+    g_control->link = &link;
+    g_control->table = &table;
+    link.host = {nullptr, on_eapol, on_data};
+    return attach();
+}
+
+bool start(mt::Ap &ap) noexcept {
+    g_out = kheap::array<uint8_t>(wlan::kEthMax);
+    if (!g_out) return false;
+    g_ap = &ap;
+    ap.host = {nullptr, on_data, [](void *buffer, uint32_t bytes) { kpi_read_random(buffer, bytes); }};
+    return attach();
+}
+
 void run() noexcept {
+    if (g_ap) return run_ap();
     bool up = false;
     uint32_t up_ms = 0u, reports = 0u; /* the counters again while the link is up, a few times */
     uint32_t busy = 0, waited = kIdleMs;
@@ -365,9 +433,11 @@ void quiesce() noexcept {
     kpi_IOLockLock(g_lock);
     if (!g_quiesced) {
         g_quiesced = true;
-        mt::Link &l = *g_control->link;
-        mt::leave(l);
-        q8b_wifi_hw::master_off(l.dev->io);
+        if (g_ap)
+            mt::ap_stop(*g_ap);
+        else
+            mt::leave(*g_control->link);
+        q8b_wifi_hw::master_off(card().io);
     }
     kpi_IOLockUnlock(g_lock);
 }

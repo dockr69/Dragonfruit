@@ -9,8 +9,9 @@ namespace {
 
 constexpr uint16_t kReasonLeaving = 3, kReasonInactive = 4, kReasonNotAuthenticated = 6,
                    kReasonHandshake = 15;
-constexpr uint8_t kNoGroupRsc[6] =
-    {}; /* the group key is new with every start, so every number is above it */
+/* What a new station is told about the group key's packet numbers. The card counts them and does not say where it is,
+ * so this is 0: group frames sent before the station joined could be replayed to it. */
+constexpr uint8_t kNoGroupRsc[6] = {};
 
 void copy(uint8_t *to, const uint8_t *from, uint32_t n) noexcept {
     for (uint32_t i = 0; i < n; ++i)
@@ -304,6 +305,8 @@ Err ap_start(Ap &ap, const wlan::ApNetwork &net, const uint8_t pmk[32]) noexcept
     copy(ap.pmk, pmk, sizeof(ap.pmk));
     ap.host.random(ap.gtk, sizeof(ap.gtk));
     ap.requests = ap.eapols = 0;
+    for (ApClient &c : ap.client)
+        c.auth.reset(), c.state = ClientState::kFree;
     ap.dev->stray = stray;
     ap.dev->stray_context = &ap;
     ap.dev->spill = spill;
@@ -325,9 +328,10 @@ Err ap_start(Ap &ap, const wlan::ApNetwork &net, const uint8_t pmk[32]) noexcept
 }
 
 void ap_stop(Ap &ap) noexcept {
+    ap.on = false; /* first: nothing that arrives during the goodbyes is taken */
     for (ApClient &c : ap.client)
         drop(ap, c, kReasonLeaving);
-    ap.on = false;
+    ap.requests = ap.eapols = 0; /* the keys go: no handshake may start without them */
     for (uint8_t &b : ap.pmk)
         *static_cast<volatile uint8_t *>(&b) = 0;
     for (uint8_t &b : ap.gtk)
@@ -345,6 +349,9 @@ bool ap_poll(Ap &ap, uint32_t elapsed_ms) noexcept {
             any = true;
             take(ap, buf, len < kRxBufBytes ? len : kRxBufBytes);
         }
+    for (uint32_t i = 0; i < elapsed_ms && i < kApTxLimitMs; ++i)
+        tx_age(ap.tx, kApTxLimitMs);
+    if (!ap.on) return any;
     /* A command on the way may add to both lists, so each entry leaves before it is looked at. The number of turns
      * is fixed: a flood waits for the next call. */
     for (uint32_t turns = ap.requests; turns && ap.requests; --turns) {
@@ -365,8 +372,6 @@ bool ap_poll(Ap &ap, uint32_t elapsed_ms) noexcept {
     }
     for (ApClient &c : ap.client)
         clock(ap, c, elapsed_ms);
-    for (uint32_t i = 0; i < elapsed_ms && i < kApTxLimitMs; ++i)
-        tx_age(ap.tx, kApTxLimitMs);
     return any;
 }
 

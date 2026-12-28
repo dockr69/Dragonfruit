@@ -128,6 +128,17 @@ void one_port() { /* no address to keep without a lease */
         CHECK(s.run.size() < 3 || s.run[2] != "lladdr");
 }
 
+void own_wifi() { /* it joins the bridge, but is no LAN port and no uplink */
+    auto ports = kBoard;
+    ports.push_back({"en7", Kind::kWifi, true, true, false, "02:00:00:00:00:07"});
+    size_t added = 0;
+    for (const Step &s : plan_bridge(ports, false).steps)
+        added += s.run.size() == 4 && s.run[2] == "addm" && s.run[3] == "en7";
+    CHECK(added == 1);
+    CHECK(!plan_bridge({ports[2], ports[4]}, false).error.empty() &&
+          !plan_bridge({ports[1], ports[4]}, false).error.empty());
+}
+
 void names() {
     CHECK(members_of("").empty() && members_of("bridge77: flags\n\tmember: ").empty());
     CHECK((members_of("\tmember: en9") == std::vector<std::string>{"en9"}));
@@ -140,6 +151,7 @@ int main() {
     failures();
     refusals();
     one_port();
+    own_wifi();
     names();
     puts("share: OK");
 }

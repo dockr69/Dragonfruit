@@ -98,4 +98,33 @@ ControlResult control(Control &c, uint32_t selector, const void *in, uint32_t in
     }
 }
 
+ControlResult control_ap(Ap &ap, uint32_t selector, const void *in, uint32_t in_size, void *out,
+                         uint32_t out_size) noexcept {
+    if (selector == MWQ_AP_STATE) {
+        if (!out || out_size != sizeof(mwq_ap_state)) return ControlResult::kBadArgument;
+        const mwq_ap_state s = {MWQ_ABI,      ap.on,      ap_joined(ap),  ap.probes,
+                                ap.joined,    ap.refused, ap.last_status, ap.wrong_password,
+                                ap.delivered, ap.sent,    ap.dropped};
+        copy(static_cast<uint8_t *>(out), reinterpret_cast<const uint8_t *>(&s), sizeof(s));
+        return ControlResult::kOk;
+    }
+    if (selector != MWQ_AP_START) return ControlResult::kNotReady;
+    mwq_ap_start s;
+    if (!in || in_size != sizeof(s)) return ControlResult::kBadArgument;
+    copy(reinterpret_cast<uint8_t *>(&s), static_cast<const uint8_t *>(in), sizeof(s));
+    ControlResult r = ControlResult::kBadArgument;
+    /* the card's rules for the whole world let it send on these channels only */
+    if (s.ssid_len && s.ssid_len <= sizeof(s.ssid) && s.channel >= 1 && s.channel <= 11) {
+        wlan::ApNetwork net{};
+        copy(net.ssid, s.ssid, s.ssid_len);
+        net.ssid_len = static_cast<uint8_t>(s.ssid_len);
+        net.band = wlan::kBand2g, net.channel = static_cast<uint8_t>(s.channel);
+        net.interval = 100, net.dtim = 1;
+        r = result(ap_start(ap, net, s.pmk));
+    }
+    for (uint8_t &b : s.pmk)
+        *static_cast<volatile uint8_t *>(&b) = 0;
+    return r;
+}
+
 } // namespace malum::mt7925

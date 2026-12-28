@@ -13,7 +13,10 @@ enum {
     MWQ_SET_KEY = 4,    /* in: mwq_key */
     MWQ_AUTHORIZE = 5,  /* the handshake is done */
     MWQ_LEAVE = 6,
-    MWQ_SELECTORS = 7,
+    /* with malum_q8b_wifi_ap=1 only these two; without it neither */
+    MWQ_AP_START = 7, /* in: mwq_ap_start; once until the restart */
+    MWQ_AP_STATE = 8, /* out: mwq_ap_state */
+    MWQ_SELECTORS = 9,
 };
 
 enum { MWQ_DOWN = 0, MWQ_JOINING = 1, MWQ_ASSOCIATED = 2, MWQ_UP = 3 };
@@ -42,4 +45,14 @@ struct mwq_key {
     uint8_t key[16];
     uint8_t rsc[6];
     uint8_t pad[2];
+};
+struct mwq_ap_start {
+    uint32_t ssid_len, channel; /* 2.4 GHz, 1 to 11 */
+    uint8_t ssid[32];
+    uint8_t pmk[32]; /* WPA2-PSK */
+};
+struct mwq_ap_state {
+    uint32_t abi, on, stations;               /* joined now */
+    uint32_t probes, joined, refused, status; /* since the start; the last refusal's status */
+    uint32_t wrong_password, received, sent, dropped;
 };

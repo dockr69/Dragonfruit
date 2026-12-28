@@ -1,10 +1,15 @@
 /* malum-share: puts the Q8B's LAN ports and its USB-C network port on one bridge, so that a computer on the USB-C
- * cable is in the same network as the LAN. Root only, except for "status". Nothing is stored: a restart ends it.
+ * cable is in the same network as the LAN, and with it the board's own Wi-Fi. Root only, except for "status".
+ * Nothing is stored: a restart ends it.
  *   malum-share status
  *   malum-share bridge on [SECONDS]   with SECONDS (10 to 3600): a trial that ends by itself
  *   malum-share bridge off
+ *   malum-share wifi on [CHANNEL]     1 to 11 at 2.4 GHz, 6 if not given; stays on until the restart. Needs the
+ *                                     boot arguments malum_q8b_wifi=1 malum_q8b_wifi_ap=1. Name and password come
+ *                                     from /var/root/malum-share.conf (malum_wifi_conf.hpp), never from here.
+ * Turn the Wi-Fi on before the bridge: the bridge takes the ports that are there when it starts.
  * Never connect both LAN ports to the same network while the bridge is on: nothing breaks that loop.
- * Build: clang++ -std=c++20 -O2 malum-share.cpp -framework IOKit -framework CoreFoundation \
+ * Build: clang++ -std=c++20 -O2 malum-share.cpp malum_wpa.cpp -framework IOKit -framework CoreFoundation \
  *            -framework SystemConfiguration -o malum-share
  */
 #include <CoreFoundation/CoreFoundation.h>
@@ -25,7 +30,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "../malum_wifi_q8b_abi.h"
 #include "malum_share_plan.hpp"
+#include "malum_wifi_conf.hpp"
 
 extern char **environ;
 
@@ -60,6 +67,7 @@ Kind kind_of(io_registry_entry_t iface) {
         io_name_t name = "";
         if (IOObjectGetClass(at, name) != KERN_SUCCESS) break;
         if (!strcmp(name, "MalumQ8BEthernet")) kind = Kind::kLan;
+        if (!strcmp(name, MWQ_SERVICE)) kind = Kind::kWifi;
         if (!strncmp(name, "AppleUSBDeviceNCM", 17)) kind = Kind::kUsb;
     }
     if (at) IOObjectRelease(at);
@@ -192,15 +200,80 @@ bool bridge_text(std::string &out) {
     return if_nametoindex(kBridge) && run({"/sbin/ifconfig", kBridge}, &out);
 }
 
+const char *kind_name(Kind k) {
+    return k == Kind::kLan ? "LAN" : k == Kind::kUsb ? "USB-C" : "Wi-Fi";
+}
+
+/* The driver as an access point; null without it, or for anybody but root. */
+io_connect_t open_wifi() {
+    const io_service_t service =
+        IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(MWQ_SERVICE));
+    io_connect_t c = IO_OBJECT_NULL;
+    if (service && IOServiceOpen(service, mach_task_self(), 0, &c) != KERN_SUCCESS) c = IO_OBJECT_NULL;
+    if (service) IOObjectRelease(service);
+    return c;
+}
+
+bool wifi_state(io_connect_t c, mwq_ap_state &s) {
+    size_t n = sizeof(s);
+    return IOConnectCallStructMethod(c, MWQ_AP_STATE, nullptr, 0, &s, &n) == KERN_SUCCESS && n == sizeof(s) &&
+           s.abi == MWQ_ABI;
+}
+
+void wifi_status() {
+    const io_connect_t c = open_wifi();
+    if (!c) return;
+    mwq_ap_state s{};
+    if (wifi_state(c, s))
+        printf("wifi %s: %u stations now; joined %u, refused %u (last status %u), wrong password %u; "
+               "searches %u, received %u, sent %u, dropped %u\n",
+               s.on ? "on" : "off", s.stations, s.joined, s.refused, s.status, s.wrong_password, s.probes,
+               s.received, s.sent, s.dropped);
+    IOServiceClose(c);
+}
+
+int wifi_on(uint32_t channel) {
+    constexpr const char *kPath = "/var/root/malum-share.conf";
+    malum::wifi_conf::Config conf;
+    if (const char *why = malum::wifi_conf::load(kPath, 0, conf)) {
+        fprintf(stderr, "malum-share: %s: %s\n", kPath, why);
+        return 1;
+    }
+    mwq_ap_start start{};
+    start.ssid_len = static_cast<uint32_t>(conf.ssid_len);
+    start.channel = channel;
+    memcpy(start.ssid, conf.ssid, conf.ssid_len);
+    memcpy(start.pmk, conf.pmk, sizeof(start.pmk));
+    malum::wpa::wipe(&conf, sizeof(conf));
+    int rc = 1;
+    const io_connect_t c = open_wifi();
+    mwq_ap_state s{};
+    if (!c || !wifi_state(c, s))
+        fputs("malum-share: no access point driver (boot arguments malum_q8b_wifi=1 malum_q8b_wifi_ap=1)\n",
+              stderr);
+    else if (s.on)
+        puts("the Wi-Fi is already on"), rc = 0;
+    else if (const kern_return_t r =
+                 IOConnectCallStructMethod(c, MWQ_AP_START, &start, sizeof(start), nullptr, nullptr))
+        fprintf(stderr, "malum-share: the card did not start the network (0x%08x)\n",
+                static_cast<unsigned>(r));
+    else
+        puts("the Wi-Fi is on"), rc = 0;
+    malum::wpa::wipe(&start, sizeof(start));
+    if (c) IOServiceClose(c);
+    return rc;
+}
+
 int status() {
     for (const Port &p : find_ports())
-        printf("%s %s link=%s address=%s dhcp=%s\n", p.name.c_str(), p.kind == Kind::kLan ? "LAN" : "USB-C",
-               p.link ? "yes" : "no", p.address ? "yes" : "no", p.dhcp ? "yes" : "no");
+        printf("%s %s link=%s address=%s dhcp=%s\n", p.name.c_str(), kind_name(p.kind), p.link ? "yes" : "no",
+               p.address ? "yes" : "no", p.dhcp ? "yes" : "no");
     std::string text;
     printf("bridge %s", bridge_text(text) ? "on:" : "off");
     for (const std::string &m : members_of(text))
         printf(" %s", m.c_str());
     putchar('\n');
+    wifi_status();
     return 0;
 }
 
@@ -249,26 +322,29 @@ int bridge_on(unsigned seconds) {
 }
 
 int usage() {
-    fputs("usage: malum-share status | bridge on [SECONDS] | bridge off\n", stderr);
+    fputs("usage: malum-share status | bridge on [SECONDS] | bridge off | wifi on [CHANNEL]\n", stderr);
     return 64;
 }
 
 } // namespace
 
+/* A whole number from `low` to `high`, or 0. */
+unsigned number(const char *text, unsigned low, unsigned high) {
+    char *end = nullptr;
+    const unsigned long v = strtoul(text, &end, 10);
+    return end != text && !*end && v >= low && v <= high ? static_cast<unsigned>(v) : 0;
+}
+
 int main(int argc, char **argv) {
     const std::string a = argc > 1 ? argv[1] : "", b = argc > 2 ? argv[2] : "";
     if (argc == 2 && a == "status") return status();
-    if (a != "bridge" || argc > 4) return usage();
-    unsigned long seconds = 0;
-    if (argc == 4) {
-        char *end = nullptr;
-        seconds = strtoul(argv[3], &end, 10);
-        if (b != "on" || *end || seconds < 10 || seconds > 3600) return usage();
-    }
-    if (b != "on" && b != "off") return usage();
+    const bool bridge = a == "bridge", wifi = a == "wifi", on = b == "on";
+    if (!(bridge || wifi) || !(on || (bridge && b == "off")) || argc > (on ? 4 : 3)) return usage();
+    unsigned value = wifi ? 6 : 0; /* the channel, or how long */
+    if (argc == 4 && !(value = wifi ? number(argv[3], 1, 11) : number(argv[3], 10, 3600))) return usage();
     if (geteuid()) {
         fputs("malum-share: run it as root\n", stderr);
         return 77;
     }
-    return b == "on" ? bridge_on(static_cast<unsigned>(seconds)) : bridge_off();
+    return wifi ? wifi_on(value) : on ? bridge_on(value) : bridge_off();
 }

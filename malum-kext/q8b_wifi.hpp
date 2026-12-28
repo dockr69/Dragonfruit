@@ -5,7 +5,5 @@
 namespace malum::q8b_wifi {
 
 void start_if_requested() noexcept;
-/* Restart or power off: stops the card's DMA in the access point experiment; q8b_wifi_net does it otherwise. */
-void quiesce() noexcept;
 
 } // namespace malum::q8b_wifi

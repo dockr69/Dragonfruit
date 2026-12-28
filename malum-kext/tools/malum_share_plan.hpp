@@ -10,7 +10,7 @@ namespace malum::share {
 
 inline constexpr const char *kBridge = "bridge77"; /* only this program uses the number */
 
-enum class Kind { kLan, kUsb, kOther };
+enum class Kind { kLan, kUsb, kWifi /* the board's own network */, kOther };
 struct Port {
     std::string name;
     Kind kind = Kind::kOther;
@@ -46,7 +46,7 @@ inline Plan plan_bridge(const std::vector<Port> &ports, bool exists) {
         /* the way back asks for DHCP again, which would replace an address set by hand */
         if (!p.dhcp) return refuse(p.name + " does not use DHCP; its address would be lost");
         members.push_back(&p);
-        ++(p.kind == Kind::kLan ? lan : usb);
+        lan += p.kind == Kind::kLan, usb += p.kind == Kind::kUsb;
         if (p.kind != Kind::kLan || !p.link || !p.address) continue;
         /* macOS's bridge has no spanning tree: two ways into one network would send its broadcasts round for ever */
         if (uplink)

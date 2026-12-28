@@ -8,6 +8,8 @@ namespace malum::q8b_wifi_net {
 
 /* Attaches the interface with the card's address. `link` must stay; false leaves no interface. */
 bool start(mt7925::Link &link, wlan::ScanTable &table) noexcept;
+/* The same with the card as an access point; its network starts when malum-share asks for it (MWQ_AP_START). */
+bool start(mt7925::Ap &ap) noexcept;
 /* Polls the card until quiesce(): frames in and out, link state, loss of the access point. */
 void run() noexcept;
 /* Before restart or power off: leave the network and stop touching the card. */

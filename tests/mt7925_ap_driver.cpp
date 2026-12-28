@@ -2,7 +2,7 @@
  * project's own (wifi_native_wpa2.cpp). */
 #include "mt7925_fake.hpp"
 
-#include "../malum-kext/mt7925_ap.hpp"
+#include "../malum-kext/mt7925_control.hpp"
 #include "../malum-kext/wifi_native_wpa2.hpp"
 #include "wlan_frames_build.hpp"
 
@@ -208,6 +208,13 @@ void joins_and_talks() {
     CHECK(w.up.size() == 3);
     ap_stop(w.ap);
     CHECK(!ap_joined(w.ap) && w.sent.back().frame[0] == 0xc0 && !w.ap.pmk[0] && !w.ap.gtk[0]);
+    /* a request that waited, and one that comes later, find nobody: the keys are zeros now */
+    w.ap.request[0] = {}, w.ap.request[0].kind = wlan::Ask::kAuth, w.ap.request[0].sequence = 1;
+    w.ap.requests = 1;
+    const size_t quiet = w.sent.size();
+    w.poll();
+    a.auth(), a.assoc();
+    CHECK(w.sent.size() == quiet && w.ap.client[0].state == ClientState::kFree);
 }
 
 void raw_frames() { /* the same handshake where the card did not translate the header */
@@ -287,6 +294,31 @@ void failures() {
     CHECK(v.ap.client[0].state == ClientState::kAuthenticated && !memcmp(v.ap.client[0].mac, late.mac, 6));
 }
 
+void control_interface() {
+    static World w;
+    mwq_ap_state st{};
+    const auto state = [&] { return control_ap(w.ap, MWQ_AP_STATE, nullptr, 0, &st, sizeof(st)); };
+    mwq_ap_start s{};
+    s.ssid_len = 5, s.channel = 11, s.pmk[0] = 1;
+    memcpy(s.ssid, "malum", 5);
+    const auto start = [&](size_t n = sizeof(mwq_ap_start)) {
+        return control_ap(w.ap, MWQ_AP_START, &s, static_cast<uint32_t>(n), nullptr, 0);
+    };
+    CHECK(state() == ControlResult::kOk && st.abi == MWQ_ABI && st.on == 1 && !st.stations);
+    CHECK(start() == ControlResult::kNotReady); /* it runs */
+    ap_stop(w.ap);
+    CHECK(start(sizeof(s) - 1) == ControlResult::kBadArgument);
+    CHECK(control_ap(w.ap, MWQ_AP_STATE, nullptr, 0, &st, 4) == ControlResult::kBadArgument);
+    for (const auto &[len, channel] :
+         {std::pair<uint32_t, uint32_t>{0, 6}, {33, 6}, {5, 0}, {5, 12}, {5, 262}, {5, 36}}) {
+        s.ssid_len = len, s.channel = channel;
+        CHECK(start() == ControlResult::kBadArgument && !w.ap.on);
+    }
+    s.ssid_len = 5, s.channel = 11;
+    CHECK(start() == ControlResult::kOk && w.ap.net.channel == 11 && w.ap.pmk[0] == 1 && w.ap.on);
+    CHECK(control_ap(w.ap, MWQ_JOIN, &s, sizeof(s), nullptr, 0) == ControlResult::kNotReady);
+}
+
 void noise() {
     static World w;
     Sta a(w, 1);
@@ -315,6 +347,7 @@ int main() {
     joins_and_talks();
     raw_frames();
     failures();
+    control_interface();
     noise();
     puts("access point: OK");
 }

@@ -2,6 +2,7 @@
 /* What the user client asks of the link (malum_wifi_q8b_abi.h): every size and value checked here. The caller
  * holds the link's lock and has checked that the client is root. Host-tested (tests/mt7925_link_driver.cpp). */
 #include "malum_wifi_q8b_abi.h"
+#include "mt7925_ap.hpp"
 #include "mt7925_link.hpp"
 
 namespace malum::mt7925 {
@@ -20,5 +21,8 @@ void control_eapol(Control &c, const uint8_t *frame, uint32_t len) noexcept; /* 
 enum class ControlResult : uint8_t { kOk, kBadArgument, kNotReady, kFailed };
 ControlResult control(Control &c, uint32_t selector, const void *in, uint32_t in_size, void *out,
                       uint32_t out_size) noexcept;
+/* The same with the card as an access point. */
+ControlResult control_ap(Ap &ap, uint32_t selector, const void *in, uint32_t in_size, void *out,
+                         uint32_t out_size) noexcept;
 
 } // namespace malum::mt7925
