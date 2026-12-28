@@ -33,40 +33,74 @@ int Vm::init(const gpu_smmu::Env &smmu, const MemEnv &mem, int bank) noexcept {
     last_submit_ = 0;
     submitted_ = false;
     closing_ = norder_ = 0;
-    for (Slot &s : slots_) s = Slot{};
+    free_from_ = gap_pos_ = 0;
+    gap_span_ = 0;
+    if (!mem_.obj_alloc || !mem_.obj_free) return kNoMem;
     return gpu_smmu::root_new(smmu_, root_) == gpu_smmu::kOk ? kOk : kNoMem;
 }
 
 void Vm::destroy() noexcept {
-    for (Slot &s : slots_) {
-        if (s.live || s.quarantined) mem_.free(mem_.ctx, s.cookie);
-        const uint16_t gen = s.gen;
-        s = Slot{};
-        s.gen = gen;
+    for (uint32_t i = 0; i < norder_; ++i)
+        mem_.free(mem_.ctx, slot(order_[i]).cookie);
+    for (uint32_t b = 0; b < nslots_ / kSlotBlock; ++b) {
+        mem_.obj_free(mem_.ctx, blocks_[b], sizeof(Slot) * kSlotBlock);
+        blocks_[b] = nullptr;
     }
-    closing_ = norder_ = 0;
+    closing_ = norder_ = nslots_ = 0;
+    free_from_ = gap_pos_ = 0;
+    gap_span_ = 0;
     gpu_smmu::free_tree(smmu_, root_);
 }
 
 const Vm::Slot *Vm::find(uint32_t handle) const noexcept {
     const uint32_t idx = (handle & 0xffffu) - 1, gen = handle >> 16;
-    if ((handle & 0xffffu) == 0 || idx >= kMaxBos || gen == 0) return nullptr;
-    const Slot &s = slots_[idx];
+    if ((handle & 0xffffu) == 0 || idx >= nslots_ || gen == 0) return nullptr;
+    const Slot &s = slot(idx);
     return s.live && !s.closing && s.gen == gen ? &s : nullptr;
 }
 
+/* How many ranges begin below `iova`. */
+uint32_t Vm::position(uint64_t iova) const noexcept {
+    uint32_t lo = 0, hi = norder_;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        if (slot(order_[mid]).iova < iova)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+
 /* A free slot and, first fit, an address range for `size` bytes and a guard page. */
-int Vm::reserve(uint64_t size, uint32_t &idx, uint32_t &pos, uint64_t &at) const noexcept {
+int Vm::reserve(uint64_t size, uint32_t &idx, uint32_t &pos, uint64_t &at) noexcept {
     if (norder_ == kMaxBos) return kNoSpc;
     const uint64_t span = size + kPage;
+    pos = span >= gap_span_ ? gap_pos_ : 0;
     at = kVaBase;
-    for (pos = 0; pos < norder_; ++pos) {
-        const Slot &s = slots_[order_[pos]];
+    if (pos) {
+        const Slot &s = slot(order_[pos - 1]);
+        at = s.iova + s.size + kPage;
+    }
+    for (; pos < norder_; ++pos) {
+        const Slot &s = slot(order_[pos]);
         if (s.iova - at >= span) break;
         at = s.iova + s.size + kPage;
     }
+    if (span <= gap_span_ || gap_pos_ == 0) { /* else the hint of the smaller span serves more searches */
+        gap_span_ = span;
+        gap_pos_ = pos;
+    }
     if (span > kVaBase + kVaSize - at) return kNoSpc;
-    for (idx = 0; slots_[idx].live || slots_[idx].quarantined;) ++idx;
+    for (idx = free_from_; idx < nslots_ && (slot(idx).live || slot(idx).quarantined);)
+        ++idx;
+    free_from_ = idx;
+    if (idx == nslots_) {
+        void *block = mem_.obj_alloc(mem_.ctx, sizeof(Slot) * kSlotBlock);
+        if (!block) return kNoMem;
+        blocks_[nslots_ / kSlotBlock] = static_cast<Slot *>(block);
+        nslots_ += kSlotBlock;
+    }
     return kOk;
 }
 
@@ -75,7 +109,8 @@ void Vm::occupy(uint32_t idx, uint32_t pos, const Slot &s) noexcept {
     for (uint32_t i = norder_; i > pos; --i) order_[i] = order_[i - 1];
     order_[pos] = static_cast<uint16_t>(idx);
     ++norder_;
-    slots_[idx] = s;
+    if (pos < gap_pos_) ++gap_pos_;
+    slot(idx) = s;
 }
 
 int Vm::bo_new(uint64_t size, uint32_t flags, uint32_t &handle, uint64_t &iova) noexcept {
@@ -97,7 +132,7 @@ int Vm::bo_adopt(uint64_t cookie, uint64_t size, uint32_t flags, uint32_t &handl
     if (rc == kOk) {
         size = whole_pages(size);
         for (uint32_t i = 0; i < norder_; ++i) {
-            const Slot &s = slots_[order_[i]];
+            const Slot &s = slot(order_[i]);
             if (!s.live || s.closing || s.cookie != cookie) continue;
             mem_.free(mem_.ctx, cookie); /* the buffer has its own reference */
             if (s.size != size || s.flags != flags) return kInval;
@@ -134,7 +169,7 @@ int Vm::install(uint32_t idx, uint32_t pos, uint64_t at, uint64_t cookie, uint64
         mapped += run;
     }
 
-    const uint16_t old = slots_[idx].gen;
+    const uint16_t old = slot(idx).gen;
     const uint16_t gen = static_cast<uint16_t>(old + 1 == 0x10000 ? 1 : old + 1);
     if (rc == gpu_smmu::kOk) {
         occupy(idx, pos, Slot{at, size, cookie, flags, 0, gen, true, false, false, false});
@@ -166,8 +201,9 @@ int Vm::release(Slot &s) noexcept {
         return kTimeout;
     }
     mem_.free(mem_.ctx, s.cookie);
-    uint32_t pos = 0;
-    while (order_[pos] != &s - slots_) ++pos;
+    uint32_t pos = position(s.iova);
+    if (pos < gap_pos_) gap_pos_ = pos;
+    if (order_[pos] < free_from_) free_from_ = order_[pos];
     for (--norder_; pos < norder_; ++pos) order_[pos] = order_[pos + 1];
     const uint16_t gen = s.gen;
     s = Slot{};
@@ -177,14 +213,14 @@ int Vm::release(Slot &s) noexcept {
 
 int Vm::bo_free(uint32_t handle, uint32_t completed) noexcept {
     if (!find(handle)) return kNoEnt;
-    Slot &s = slots_[(handle & 0xffffu) - 1];
+    Slot &s = slot((handle & 0xffffu) - 1);
     if (busy(s, completed)) return kBusy;
     return release(s);
 }
 
 int Vm::bo_close(uint32_t handle, uint32_t completed) noexcept {
     if (!find(handle)) return kNoEnt;
-    Slot &s = slots_[(handle & 0xffffu) - 1];
+    Slot &s = slot((handle & 0xffffu) - 1);
     if (busy(s, completed)) {
         s.closing = true;
         ++closing_;
@@ -196,8 +232,10 @@ int Vm::bo_close(uint32_t handle, uint32_t completed) noexcept {
 uint32_t Vm::reap(uint32_t completed) noexcept {
     if (closing_ == 0) return 0;
     uint32_t n = 0;
-    for (Slot &s : slots_)
+    for (uint32_t i = 0; i < nslots_ && closing_; ++i) {
+        Slot &s = slot(i);
         if (s.live && s.closing && !busy(s, completed) && release(s) == kOk) ++n;
+    }
     return n;
 }
 
@@ -210,7 +248,7 @@ int Vm::bo_info(uint32_t handle, BoInfo &out) const noexcept {
 
 int Vm::bo_use(uint32_t handle, uint32_t seqno) noexcept {
     if (!find(handle)) return kNoEnt;
-    Slot &s = slots_[(handle & 0xffffu) - 1];
+    Slot &s = slot((handle & 0xffffu) - 1);
     s.last_use = seqno;
     s.used = true;
     return kOk;
@@ -228,13 +266,15 @@ int Vm::resolve_ib(uint32_t handle, uint64_t offset, uint32_t dwords, gpu_ring::
 
 uint32_t Vm::live() const noexcept {
     uint32_t n = 0;
-    for (const Slot &s : slots_) n += s.live;
+    for (uint32_t i = 0; i < nslots_; ++i)
+        n += slot(i).live;
     return n;
 }
 
 uint32_t Vm::quarantined() const noexcept {
     uint32_t n = 0;
-    for (const Slot &s : slots_) n += s.quarantined;
+    for (uint32_t i = 0; i < nslots_; ++i)
+        n += slot(i).quarantined;
     return n;
 }
 

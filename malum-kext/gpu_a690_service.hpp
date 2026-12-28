@@ -4,7 +4,7 @@
  * parameters Turnip needs at start, buffers, submissions and fence waits. The shape follows the msm UAPI subset
  * Turnip's msm backend uses (GET_PARAM, GEM_NEW, GEM_INFO, GEM_CLOSE, GEM_SUBMIT, WAIT_FENCE; parameter and
  * buffer-flag numbers are msm's, include/uapi/drm/msm_drm.h), so a user-space shim can map one onto the other.
- * KPI-free: address-space objects come from ObjEnv (each is ~200 KB, too big for the kext's static data), the
+ * KPI-free: address-space objects come from ObjEnv (each is ~70 KB, too big for the kext's static data), the
  * rest through the Vm and Queue environments; tests/gpu_a690_service_driver.cpp drives it against fakes.
  *
  * Not thread-safe: the user client serialises every call (one lock around the service).
@@ -46,8 +46,8 @@ enum : uint32_t {
     kMsmBoUncached = 0x00040000, kMsmBoCacheMask = 0x000f0000,
 };
 
-/* A client costs one a690vm::Vm (its object table,  170 KB from ObjEnv) and at least one page table: all taken,
- * 128 are ~23 MB. A process needs one, two with a second copy of the user space (the Metal plug-in's beside
+/* A client costs one a690vm::Vm (66 KB from ObjEnv), 40 KB of buffer table for each 1024 buffers and at
+ * least one page table: all taken, 128 are ~15 MB with up to 1024 buffers each. A process needs one, two with a second copy of the user space (the Metal plug-in's beside
  * Mesa's); 8 leaves room, and one program cannot take the others' slots. */
 inline constexpr uint32_t kMaxClients = 128;
 inline constexpr uint32_t kMaxClientsPerProcess = 8;

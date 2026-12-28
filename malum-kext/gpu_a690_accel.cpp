@@ -544,10 +544,10 @@ bool build_service(bool cp_switch) noexcept {
     g_queue = new (qmem) a690queue::Queue(*g_h.ring, g_h.fence, g_h.fence_iova, g_h.info_iova, g_h.user_table,
                                           a690queue::Env{nullptr, q_kick, q_now, q_delay,
                                                          cp_switch ? nullptr : q_set_ttbr0});
-    g_svc = new (smem) a690svc::Service(*g_queue,
-                                        gpu_smmu::Env{nullptr, table_alloc, table_free, table_va, smmu_flush, barrier},
-                                        a690vm::MemEnv{nullptr, mem_alloc, mem_free, mem_phys, open_surface, g_coherent},
-                                        a690svc::ObjEnv{nullptr, obj_alloc, obj_free});
+    g_svc = new (smem) a690svc::Service(
+        *g_queue, gpu_smmu::Env{nullptr, table_alloc, table_free, table_va, smmu_flush, barrier},
+        a690vm::MemEnv{nullptr, mem_alloc, mem_free, mem_phys, open_surface, g_coherent, obj_alloc, obj_free},
+        a690svc::ObjEnv{nullptr, obj_alloc, obj_free});
     return true;
 }
 

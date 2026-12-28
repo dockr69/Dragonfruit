@@ -3,6 +3,7 @@
 #include "gpu_a690_vm.hpp"
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -85,6 +86,18 @@ int mem_live() {
     return n;
 }
 
+int g_blocks_live, g_blocks_left = -1;
+void *block_alloc(void *, size_t bytes) {
+    if (g_blocks_left == 0) return nullptr;
+    if (g_blocks_left > 0) --g_blocks_left;
+    ++g_blocks_live;
+    return std::calloc(1, bytes);
+}
+void block_free(void *, void *p, size_t) {
+    --g_blocks_live;
+    std::free(p);
+}
+
 sm::Env smmu_env() {
     g_tables.clear();
     g_table_live.clear();
@@ -98,7 +111,7 @@ MemEnv mem_env() {
     g_mem_left = -1;
     g_frees = 0;
     g_scatter = false;
-    return MemEnv{nullptr, mem_alloc, mem_free, mem_phys};
+    return MemEnv{nullptr, mem_alloc, mem_free, mem_phys, nullptr, false, block_alloc, block_free};
 }
 
 /* Fresh fakes and a Vm on bank 0. */
@@ -321,7 +334,7 @@ bool deferred_close() {
 /* As many buffers as a Metal client holds, freed and made again in mixed order: ranges never overlap, a hole is
  * reused first fit, and nothing is lost. */
 bool thousands_of_buffers() {
-    static_assert(kMaxBos >= 4096);
+    static_assert(kMaxBos >= 32768); /* Minecraft: more than 4096 */
     Fixture f;
     struct Bo {
         uint32_t h;
@@ -401,6 +414,60 @@ bool adopts_backings() {
     return true;
 }
 
+/* The buffer table takes a block at a time, and a missing one is an error that leaves nothing behind. */
+bool table_grows() {
+    Fixture f;
+    uint32_t h = 0;
+    uint64_t iova = 0;
+    CHECK(g_blocks_live == 0);
+    for (uint32_t i = 0; i < kSlotBlock; ++i)
+        CHECK(f.vm->bo_new(kPage, 0, h, iova) == kOk);
+    CHECK(g_blocks_live == 1);
+    g_blocks_left = 0;
+    uint32_t none = 0;
+    CHECK(f.vm->bo_new(kPage, 0, none, iova) == kNoMem && none == 0);
+    CHECK(f.vm->live() == kSlotBlock && mem_live() == int(kSlotBlock));
+    g_blocks_left = -1;
+    CHECK(f.vm->bo_info(0x10000u | (kSlotBlock + 1), *std::make_unique<BoInfo>()) ==
+          kNoEnt); /* beyond the table */
+    CHECK(f.vm->bo_new(kPage, 0, h, iova) == kOk && g_blocks_live == 2);
+    f.vm->destroy();
+    CHECK(g_blocks_live == 0 && tables_live() == 0 && mem_live() == 0);
+    std::printf("PASS table_grows\n");
+    return true;
+}
+
+/* The search's shortcuts change nothing: every address is the lowest one with room, whatever sizes come and go. */
+bool first_fit_like_a_plain_search() {
+    Fixture f;
+    struct Bo {
+        uint64_t iova, size;
+        uint32_t h;
+    };
+    std::vector<Bo> bos; /* by address */
+    uint32_t seed = 1;
+    auto rnd = [&](uint32_t n) { return (seed = seed * 1103515245u + 12345u) / 65536u % n; };
+    for (uint32_t step = 0; step < 20000; ++step) {
+        if (!bos.empty() && rnd(100) < (step / 2000 % 2 ? 60u : 35u)) {
+            const size_t i = rnd(uint32_t(bos.size()));
+            CHECK(f.vm->bo_free(bos[i].h, 0) == kOk);
+            bos.erase(bos.begin() + long(i));
+            continue;
+        }
+        const uint64_t size = (rnd(3) ? 1 + rnd(2) : 1 + rnd(9)) * kPage;
+        uint64_t at = kVaBase;
+        size_t pos = 0;
+        for (; pos < bos.size() && bos[pos].iova - at < size + kPage; ++pos)
+            at = bos[pos].iova + bos[pos].size + kPage;
+        Bo b{0, size, 0};
+        CHECK(f.vm->bo_new(size, 0, b.h, b.iova) == kOk && b.iova == at);
+        bos.insert(bos.begin() + long(pos), b);
+    }
+    f.vm->destroy();
+    std::printf("PASS first_fit_like_a_plain_search\n");
+    return true;
+}
+
 /* The same backing twice is one buffer: one handle and range, and the second reference goes back. */
 bool adopts_a_backing_once() {
     Fixture f;
@@ -432,8 +499,8 @@ int main() {
     const bool ok = maps_pages_and_guard() && scattered_backing() && rejects_bad_arguments() &&
                     stale_handles_and_reuse() && busy_until_fence() && resolves_indirect_buffers() &&
                     runs_out_cleanly() && flush_timeouts_quarantine() && deferred_close() &&
-                    thousands_of_buffers() && adopts_backings() &&
-                    adopts_a_backing_once();
+                    thousands_of_buffers() && table_grows() && first_fit_like_a_plain_search() &&
+                    adopts_backings() && adopts_a_backing_once();
     if (!ok) return 1;
     std::printf("PASS gpu_a690_vm\n");
     return 0;

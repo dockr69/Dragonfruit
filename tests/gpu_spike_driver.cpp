@@ -737,7 +737,9 @@ bool service_on_bringup() {
     const gpu_smmu::Env smmu{nullptr, svc_alloc_table, svc_free_table, table_va, svc_flush, barrier};
     aq::Queue q(*g_h.ring, g_h.fence, g_h.fence_iova, g_h.info_iova, g_h.user_table,
                 aq::Env{nullptr, svc_kick, svc_now, svc_delay, svc_set_ttbr0});
-    svc::Service s(q, smmu, malum::a690vm::MemEnv{nullptr, svc_mem_alloc, svc_mem_free, svc_mem_phys},
+    svc::Service s(q, smmu,
+                   malum::a690vm::MemEnv{nullptr, svc_mem_alloc, svc_mem_free, svc_mem_phys, nullptr, false,
+                                         svc_obj_alloc, svc_obj_free},
                    svc::ObjEnv{nullptr, svc_obj_alloc, svc_obj_free});
     uint32_t c = 0, ib = 0, dst = 0;
     uint64_t ib_iova = 0, dst_iova = 0;
@@ -791,7 +793,9 @@ bool recovery_after_hang() {
     const gpu_smmu::Env smmu{nullptr, svc_alloc_table, svc_free_table, table_va, svc_flush, barrier};
     aq::Queue q(*g_h.ring, g_h.fence, g_h.fence_iova, g_h.info_iova, g_h.user_table,
                 aq::Env{nullptr, svc_kick, svc_now, svc_delay, svc_set_ttbr0});
-    svc::Service s(q, smmu, malum::a690vm::MemEnv{nullptr, svc_mem_alloc, svc_mem_free, svc_mem_phys},
+    svc::Service s(q, smmu,
+                   malum::a690vm::MemEnv{nullptr, svc_mem_alloc, svc_mem_free, svc_mem_phys, nullptr, false,
+                                         svc_obj_alloc, svc_obj_free},
                    svc::ObjEnv{nullptr, svc_obj_alloc, svc_obj_free});
     uint32_t c = 0, ib = 0, dst = 0, fence = 0;
     uint64_t ib_iova = 0, dst_iova = 0;

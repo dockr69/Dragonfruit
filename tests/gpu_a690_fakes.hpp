@@ -77,6 +77,16 @@ void obj_free(void *, void *p, size_t) {
     --g_obj_live;
     std::free(p);
 }
+/* the buffer tables' blocks */
+int g_blocks_live;
+void *block_alloc(void *, size_t bytes) {
+    ++g_blocks_live;
+    return std::calloc(1, bytes);
+}
+void block_free(void *, void *p, size_t) {
+    --g_blocks_live;
+    std::free(p);
+}
 int tables_live() {
     int n = 0;
     for (bool l : g_table_live) n += l;
@@ -135,7 +145,7 @@ void delay_us(void *, uint32_t us) {
 
 struct Fixture {
     sm::Env smmu{nullptr, alloc_table, free_table, table_va, flush, barrier};
-    vm::MemEnv mem{nullptr, mem_alloc, mem_free, mem_phys, open_surface};
+    vm::MemEnv mem{nullptr, mem_alloc, mem_free, mem_phys, open_surface, false, block_alloc, block_free};
     gpu_ring::Ring ring{g_ring, g_memptrs + gpu_ring::kMemptrsRptr / 4};
     std::unique_ptr<aq::Queue> q;
     std::unique_ptr<Service> svc;

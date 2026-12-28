@@ -472,10 +472,10 @@ static void compile(struct mvk_variant *v) {
     const bool waited = pthread_equal(pthread_self(), compiler.drawing);
     note_compile(v, ms, ok, waited);
     if (ms >= 100)
-        os_log(OS_LOG_DEFAULT, "[malum:vk] %{public}s compiled in %llu ms (%x %x, %x %x, %x %x, %u)%{public}s", p->name,
-               ms, v->key.storage[0], v->key.storage[1], v->key.srgb[0], v->key.srgb[1], v->key.xr[0], v->key.xr[1],
-               v->key.topology,
-               waited ? ", the drawing thread waited" : "");
+        os_log(OS_LOG_DEFAULT,
+               "[malum:vk] %{public}s compiled in %llu ms (%x %x, %x %x, %x %x, %u)%{public}s", p->name, ms,
+               v->key.storage[0], v->key.storage[1], v->key.srgb[0], v->key.srgb[1], v->key.xr[0],
+               v->key.xr[1], v->key.topology, waited ? ", the drawing thread waited" : "");
     pthread_mutex_lock(&compiler.lock);
     compiler.now[slot] = NULL;
     if (!ok) v->why = strdup(why);

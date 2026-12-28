@@ -2,6 +2,7 @@
 // executed by a fake CP that decodes the ring (table switches, IBs, fences), with a fake clock.
 #include "gpu_a690_queue.hpp"
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -109,9 +110,15 @@ void delay_us(void *, uint32_t us) {
     run_cp();
 }
 
+void *block_alloc(void *, size_t bytes) {
+    return std::calloc(1, bytes);
+}
+void block_free(void *, void *p, size_t) {
+    std::free(p);
+}
 struct Fixture {
     sm::Env smmu{nullptr, alloc_table, free_table, table_va, flush, barrier};
-    vm::MemEnv mem{nullptr, mem_alloc, mem_free, mem_phys};
+    vm::MemEnv mem{nullptr, mem_alloc, mem_free, mem_phys, nullptr, false, block_alloc, block_free};
     gpu_ring::Ring ring{g_ring, g_memptrs + gpu_ring::kMemptrsRptr / 4};
     std::unique_ptr<vm::Vm> a = std::make_unique<vm::Vm>(), b = std::make_unique<vm::Vm>();
     std::unique_ptr<Queue> q;

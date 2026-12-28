@@ -64,7 +64,7 @@ bool buffer_flags() {
     CHECK(f.svc->gem_new(c, 0, 0, h, iova) == kInval);
     CHECK(f.svc->gem_new(c + 0x10000, kPage, 0, h, iova) == kNoEnt);
     f.svc->shutdown();
-    CHECK(g_obj_live == 0 && g_mem_live == 0);
+    CHECK(g_obj_live == 0 && g_mem_live == 0 && g_blocks_live == 0);
     std::printf("PASS buffer_flags\n");
     return true;
 }

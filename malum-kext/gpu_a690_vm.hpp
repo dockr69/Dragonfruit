@@ -28,8 +28,9 @@ enum : int { kOk = 0, kNoEnt = -2, kNoMem = -12, kBusy = -16, kInval = -22, kNoS
 /* The client half: [kVaBase, kVaBase + kVaSize). Above 0 so a null GPU pointer faults. */
 inline constexpr uint64_t kVaBase = 0x0000000100000000ull, kVaSize = 0x0000000100000000ull;
 inline constexpr uint64_t kMaxBoBytes = 256ull << 20;
-/* A Metal client keeps thousands of buffers (the Pi 5 driver allows 8192 for all clients together). */
-inline constexpr uint32_t kMaxBos = 4096;
+/* A Metal client keeps thousands of buffers: every texture is one, and a game has one for each of its sprites
+ * (Minecraft needs more than 4096). Handles have room for 65535. The table grows by blocks of kSlotBlock. */
+inline constexpr uint32_t kMaxBos = 32768, kSlotBlock = 1024;
 
 /* Buffer flags. kBoGpuReadOnly: the GPU may not write it (shaders, indirect buffers, constants). kBoCpuCached /
  * kBoCpuWc: how the CPU mapping is made (at most one; neither: uncached), kept for the service's mapper. */
@@ -54,6 +55,9 @@ struct MemEnv {
      * cookie as long as a reference is held. */
     uint64_t (*open_surface)(void *ctx, uint32_t client, uint32_t surface, uint64_t *size) = nullptr;
     bool coherent_surfaces = false; /* surfaces are mapped kBoGpuCoherent */
+    /* Zeroed kernel memory for the buffer table, or nullptr. Required. */
+    void *(*obj_alloc)(void *ctx, size_t bytes) = nullptr;
+    void (*obj_free)(void *ctx, void *p, size_t bytes) = nullptr;
 };
 
 struct BoInfo {
@@ -71,7 +75,7 @@ public:
 
     /* `size` rounds up to pages; the backing is mapped in physically contiguous runs (one flush each). kInval
      * for 0, above kMaxBoBytes or unknown flags, kNoSpc without a slot or address range, kNoMem without backing
-     * or tables (nothing kept), kTimeout when a flush failed (the backing is quarantined). */
+     * or tables (page tables or the buffer table) (nothing kept), kTimeout when a flush failed (the backing is quarantined). */
     int bo_new(uint64_t size, uint32_t flags, uint32_t &handle, uint64_t &iova) noexcept;
     /* Like bo_new with an existing backing of `size` bytes, which now belongs to the address space: it is freed with
      * the buffer, and at once when this fails. A cookie that an open buffer already has (same memory, one more
@@ -113,7 +117,9 @@ private:
     bool busy(const Slot &s, uint32_t completed) const noexcept;
     int release(Slot &s) noexcept;
     const Slot *find(uint32_t handle) const noexcept;
-    int reserve(uint64_t size, uint32_t &idx, uint32_t &pos, uint64_t &at) const noexcept;
+    Slot &slot(uint32_t idx) const noexcept { return blocks_[idx / kSlotBlock][idx % kSlotBlock]; }
+    uint32_t position(uint64_t iova) const noexcept;
+    int reserve(uint64_t size, uint32_t &idx, uint32_t &pos, uint64_t &at) noexcept;
     int install(uint32_t idx, uint32_t pos, uint64_t at, uint64_t cookie, uint64_t size, uint32_t flags,
                 uint32_t &handle, uint64_t &iova) noexcept;
     void occupy(uint32_t idx, uint32_t pos, const Slot &s) noexcept;
@@ -126,8 +132,13 @@ private:
     bool submitted_ = false;
     uint32_t closing_ = 0; /* slots waiting for reap() */
     uint32_t norder_ = 0;
+    /* Where the searches of reserve() may start: no slot below free_from_ is free, and no gap before the
+     * gap_pos_-th range has room for gap_span_ bytes. */
+    uint32_t free_from_ = 0, gap_pos_ = 0;
+    uint64_t gap_span_ = 0;
+    uint32_t nslots_ = 0;       /* in blocks_ */
     uint16_t order_[kMaxBos]{}; /* the slots that hold an address range, by address */
-    Slot slots_[kMaxBos]{};
+    Slot *blocks_[kMaxBos / kSlotBlock]{};
 };
 
 } // namespace malum::a690vm
