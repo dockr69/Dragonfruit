@@ -20,9 +20,10 @@ class Authenticator {
 
     /* `station_rsn` is the RSN element of its association request, `own_rsn` ours from the beacon, both whole.
      * `nonce` and `gtk` are random; the group key belongs to all stations. False for elements that do not fit. */
-    bool start(const uint8_t pmk[32], const uint8_t own[6], const uint8_t station[6], const uint8_t *station_rsn,
-               uint32_t station_rsn_len, const uint8_t *own_rsn, uint32_t own_rsn_len, const uint8_t nonce[32],
-               const uint8_t gtk[16], uint8_t gtk_index) noexcept;
+    bool start(const uint8_t pmk[32], const uint8_t own[6], const uint8_t station[6],
+               const uint8_t *station_rsn, uint32_t station_rsn_len, const uint8_t *own_rsn,
+               uint32_t own_rsn_len, const uint8_t nonce[32], const uint8_t gtk[16],
+               uint8_t gtk_index) noexcept;
     /* What to send now, an Ethernet frame: message 1 after start(). */
     const uint8_t *frame() const noexcept { return frame_; }
     uint32_t frame_len() const noexcept { return frame_len_; }

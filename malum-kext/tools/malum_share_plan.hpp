@@ -14,8 +14,8 @@ enum class Kind { kLan, kUsb, kOther };
 struct Port {
     std::string name;
     Kind kind = Kind::kOther;
-    bool link = false; /* a cable with something at the other end */
-    bool dhcp = false; /* its network service gets its address by DHCP */
+    bool link = false;    /* a cable with something at the other end */
+    bool dhcp = false;    /* its network service gets its address by DHCP */
     bool address = false; /* it has an IPv4 address other than a self-assigned one */
     std::string mac;
 };
@@ -44,7 +44,8 @@ inline Plan plan_bridge(const std::vector<Port> &ports, bool exists) {
         if (p.kind != Kind::kLan || !p.link || !p.address) continue;
         /* macOS's bridge has no spanning tree: two ways into one network would send its broadcasts round for ever */
         if (uplink)
-            return refuse(uplink->name + " and " + p.name + " both have an address from a router; unplug one of them");
+            return refuse(uplink->name + " and " + p.name +
+                          " both have an address from a router; unplug one of them");
         uplink = &p;
     }
     if (!lan) return refuse("no LAN port found");
@@ -89,9 +90,11 @@ inline bool carry_out(const Plan &plan, const Run &run) {
 /* Ends a bridge that an earlier run made: `members` are what the bridge itself lists. */
 inline std::vector<Command> plan_off(const std::vector<std::string> &members) {
     std::vector<Command> out{{"/usr/sbin/ipconfig", "set", kBridge, "NONE"}};
-    for (const std::string &m : members) out.push_back({"/sbin/ifconfig", kBridge, "deletem", m});
+    for (const std::string &m : members)
+        out.push_back({"/sbin/ifconfig", kBridge, "deletem", m});
     out.push_back({"/sbin/ifconfig", kBridge, "destroy"});
-    for (const std::string &m : members) out.push_back({"/usr/sbin/ipconfig", "set", m, "DHCP"});
+    for (const std::string &m : members)
+        out.push_back({"/usr/sbin/ipconfig", "set", m, "DHCP"});
     return out;
 }
 

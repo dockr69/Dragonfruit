@@ -12,8 +12,8 @@ using wifi_native::erase_secret;
 
 constexpr uint32_t kEth = 14, kEapol = 4, kKey = 95, kFrame = kEth + kEapol + kKey;
 /* places in the Ethernet frame */
-constexpr uint32_t kInfo = kEth + 5, kKeyLen = kEth + 7, kReplay = kEth + 9, kNonce = kEth + 17, kRsc = kEth + 65,
-                   kMic = kEth + 81, kDataLen = kEth + 97;
+constexpr uint32_t kInfo = kEth + 5, kKeyLen = kEth + 7, kReplay = kEth + 9, kNonce = kEth + 17,
+                   kRsc = kEth + 65, kMic = kEth + 81, kDataLen = kEth + 97;
 /* key information: HMAC-SHA1 with AES key wrap, and the flags */
 constexpr uint32_t kVersion2 = 2, kPairwise = 1u << 3, kInstall = 1u << 6, kAck = 1u << 7, kHasMic = 1u << 8,
                    kSecure = 1u << 9, kEncrypted = 1u << 12;
@@ -142,7 +142,8 @@ bool Authenticator::repeat(const uint8_t group_rsc[6]) noexcept {
     return true;
 }
 
-Authenticator::Step Authenticator::input(const uint8_t *f, uint32_t len, const uint8_t group_rsc[6]) noexcept {
+Authenticator::Step Authenticator::input(const uint8_t *f, uint32_t len,
+                                         const uint8_t group_rsc[6]) noexcept {
     if (state_ != State::kSent1 && state_ != State::kSent3) return Step::kNone;
     if (len < kFrame || !same(f, own_, 6) || !same(f + 6, station_, 6) || f[12] != 0x88 || f[13] != 0x8e ||
         f[kEth + 1] != 3 || f[kEth + 4] != 2)

@@ -30,7 +30,8 @@ void beacons() {
             const uint32_t len = wlan::build_beacon_body(body, net, tim);
             CHECK(len && len <= sizeof(body) && body[tim] == 5 && body[tim + 1] == 4 && body[tim + 3] == 1);
             Bytes frame = {0x80, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
-            for (int i = 0; i < 2; ++i) frame.insert(frame.end(), kOwn, kOwn + 6);
+            for (int i = 0; i < 2; ++i)
+                frame.insert(frame.end(), kOwn, kOwn + 6);
             frame.insert(frame.end(), 2 + 8, 0); /* sequence, timestamp */
             frame.insert(frame.end(), {100, 0});
             frame.insert(frame.end(), body, body + len);
@@ -65,7 +66,8 @@ void exchange() {
     CHECK(got.kind == wlan::Mgmt::kAuth && !got.status && got.sequence == 2);
     n = wlan::build_assoc(f, kSta, b);
     r = wlan::parse_request(f, n, kOwn, net);
-    CHECK(r.kind == wlan::Ask::kAssoc && r.rsn_len == wlan::kRsnElement && r.rsn[0] == 48 && r.rates == 0x3fcf);
+    CHECK(r.kind == wlan::Ask::kAssoc && r.rsn_len == wlan::kRsnElement && r.rsn[0] == 48 &&
+          r.rates == 0x3fcf);
     CHECK(wlan::judge_association(r, net) == wlan::kStatusOk);
     got = wlan::parse_mgmt(out, wlan::build_assoc_answer(out, net, kOwn, kSta, 0, 3, true), kSta, kOwn);
     CHECK(got.kind == wlan::Mgmt::kAssoc && !got.status && (got.aid & 0x3fff) == 3 && got.has_edca);
@@ -97,11 +99,13 @@ void exchange() {
     probe.insert(probe.end(), kSta, kSta + 6);
     probe.insert(probe.end(), 6, 0xff);
     probe.insert(probe.end(), {0, 0});
-    for (const auto &[name, want] : {std::pair<std::string, bool>{"", true}, {"malum", true}, {"mal", false}}) {
+    for (const auto &[name, want] :
+         {std::pair<std::string, bool>{"", true}, {"malum", true}, {"mal", false}}) {
         Bytes p = probe;
         const Bytes e = element(0, Bytes(name.begin(), name.end()));
         p.insert(p.end(), e.begin(), e.end());
-        CHECK((wlan::parse_request(p.data(), static_cast<uint32_t>(p.size()), kOwn, net).kind == wlan::Ask::kProbe) == want);
+        CHECK((wlan::parse_request(p.data(), static_cast<uint32_t>(p.size()), kOwn, net).kind ==
+               wlan::Ask::kProbe) == want);
     }
     n = wlan::build_probe_answer(out, net, kOwn, kSta);
     wlan::Bss seen{};
@@ -111,7 +115,8 @@ void exchange() {
     srand(1);
     for (int i = 0; i < 200000; ++i) {
         Bytes z(static_cast<size_t>(rand() % 120));
-        for (auto &c : z) c = static_cast<uint8_t>(rand());
+        for (auto &c : z)
+            c = static_cast<uint8_t>(rand());
         if (z.size() > 24) {
             static const uint8_t kKinds[] = {0x00, 0x20, 0x40, 0xb0, 0xc0};
             z[0] = kKinds[rand() % 5], z[1] = 0;
@@ -141,22 +146,26 @@ void commands() {
     memcpy(b.bssid, kOwn, 6);
     CHECK(ap_bss_update(d, b, kOwn, false) == Err::kOk);
     const Bytes &bss = seen[0].second;
-    CHECK(seen[0].first == kUniBssInfo && bss[4] == 0 && Fake::le32(&bss[12]) == 0x10002u && !bss[16] && bss[11] == 0xff);
+    CHECK(seen[0].first == kUniBssInfo && bss[4] == 0 && Fake::le32(&bss[12]) == 0x10002u && !bss[16] &&
+          bss[11] == 0xff);
     CHECK(!memcmp(&bss[18], kOwn, 6) && bss[24] == kWlanSelf && bss[30] == kWlanSelf);
     CHECK(ap_beacon_times(d, 100, 1) == Err::kOk);
-    CHECK(seen[1].second[4] == 27 && seen[2].second[4] == 22 && seen[2].second[8] == 100 && seen[2].second[10] == 1);
+    CHECK(seen[1].second[4] == 27 && seen[2].second[4] == 22 && seen[2].second[8] == 100 &&
+          seen[2].second[10] == 1);
     CHECK(ap_group_update(d) == Err::kOk);
     const Bytes &sta = seen[3].second;
-    CHECK(seen[3].first == kUniStaRec && sta[1] == kWlanSelf && sta[5] == 0xe && Fake::le32(&sta[12]) == 0x10020u);
+    CHECK(seen[3].first == kUniStaRec && sta[1] == kWlanSelf && sta[5] == 0xe &&
+          Fake::le32(&sta[12]) == 0x10020u);
     CHECK(sta[20] == 0xff && sta[25] == 0xff);
     uint8_t body[wlan::kApBodyMax];
     uint32_t tim = 0;
     const uint32_t len = wlan::build_beacon_body(body, network(1, 6), tim);
     CHECK(ap_beacon(d, body, len, tim) == Err::kOk);
     const Bytes &bcn = seen[4].second;
-    CHECK(bcn.size() == 528 && bcn[4] == 7 && (bcn[6] | bcn[7] << 8) == 524 && bcn[8] == tim && bcn[14] == 1 &&
-          bcn[15] == 1 && bcn[16] == len && !memcmp(&bcn[18], body, len));
-    CHECK(ap_beacon(d, body, kBeaconMax + 1, tim) == Err::kTooLong && ap_beacon(d, body, len, len) == Err::kTooLong);
+    CHECK(bcn.size() == 528 && bcn[4] == 7 && (bcn[6] | bcn[7] << 8) == 524 && bcn[8] == tim &&
+          bcn[14] == 1 && bcn[15] == 1 && bcn[16] == len && !memcmp(&bcn[18], body, len));
+    CHECK(ap_beacon(d, body, kBeaconMax + 1, tim) == Err::kTooLong &&
+          ap_beacon(d, body, len, len) == Err::kTooLong);
     CHECK(seen.size() == 5);
 }
 

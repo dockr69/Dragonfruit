@@ -129,7 +129,8 @@ Err set_fixed_rates(const Io &io) noexcept {
 
 namespace {
 
-Err bss_send(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connected, bool ht, bool ap) noexcept {
+Err bss_send(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connected, bool ht,
+             bool ap) noexcept {
     const bool g = bss.band == wlan::kBand2g, six = bss.band == wlan::kBand6g;
     Record r = bss_record(dev);
     if (uint8_t *p = r.add(0, 28)) { /* basic: must be first */

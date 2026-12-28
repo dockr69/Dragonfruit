@@ -40,11 +40,12 @@ void two(Out &o, uint32_t v) noexcept {
 }
 
 /* basic rates with the high bit: 1, 2, 5.5, 11 at 2.4 GHz; 6, 12, 24 at 5 GHz */
-constexpr uint8_t k2g[] = {0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24}, k2gMore[] = {0x30, 0x48, 0x60, 0x6c};
+constexpr uint8_t k2g[] = {0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24},
+                  k2gMore[] = {0x30, 0x48, 0x60, 0x6c};
 constexpr uint8_t k5g[] = {0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c};
 /* WMM with 802.11's usual parameters for an access point's stations */
-constexpr uint8_t kWmm[] = {0x00, 0x50, 0xf2, 2, 1, 1, 0, 0,          0x03, 0xa4, 0, 0, 0x27, 0xa4, 0, 0,
-                            0x42, 0x43, 0x5e, 0, 0x62, 0x32, 0x2f, 0};
+constexpr uint8_t kWmm[] = {0x00, 0x50, 0xf2, 2, 1,    1,    0,    0, 0x03, 0xa4, 0,    0,
+                            0x27, 0xa4, 0,    0, 0x42, 0x43, 0x5e, 0, 0x62, 0x32, 0x2f, 0};
 
 } // namespace
 
@@ -60,7 +61,8 @@ uint32_t build_beacon_body(uint8_t *out, const ApNetwork &n, uint32_t &tim_at) n
     if (!ap_valid(n)) return 0;
     const bool g = n.band == kBand2g;
     Out o{out, 0};
-    o.byte(g ? 0x11 | 0x20 : 0x11), o.byte(g ? 0x04 : 0x00); /* an ESS with privacy; short preamble, short slots */
+    o.byte(g ? 0x11 | 0x20 : 0x11),
+        o.byte(g ? 0x04 : 0x00); /* an ESS with privacy; short preamble, short slots */
     o.element(0, n.ssid, n.ssid_len);
     o.element(1, g ? k2g : k5g, 8);
     if (g) o.element(3, &n.channel, 1);
@@ -80,7 +82,8 @@ uint32_t build_beacon_body(uint8_t *out, const ApNetwork &n, uint32_t &tim_at) n
 Request parse_request(const uint8_t *f, uint32_t len, const uint8_t own[6], const ApNetwork &net) noexcept {
     constexpr Request kNothing{};
     static constexpr uint8_t kAll[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
-    if (len < kMacHeader || (f[0] & 0x0f) || f[1] & 0x47) return kNothing; /* management; no DS, no piece, clear */
+    if (len < kMacHeader || (f[0] & 0x0f) || f[1] & 0x47)
+        return kNothing; /* management; no DS, no piece, clear */
     const uint32_t kind = f[0] >> 4;
     const bool to_all = same(f + 4, kAll, 6);
     if (!(same(f + 4, own, 6) || (kind == 4 && to_all)) || f[10] & 1 || same(f + 10, own, 6)) return kNothing;
@@ -114,7 +117,8 @@ Request parse_request(const uint8_t *f, uint32_t len, const uint8_t own[6], cons
             const uint8_t *const rates = find_element(ies, left, id, n);
             for (uint32_t i = 0; rates && i < n; ++i)
                 for (uint32_t k = 0; k < sizeof(kTable); ++k)
-                    if (kTable[k] && (rates[i] & 0x7f) == kTable[k]) r.rates |= static_cast<uint16_t>(1u << k);
+                    if (kTable[k] && (rates[i] & 0x7f) == kTable[k])
+                        r.rates |= static_cast<uint16_t>(1u << k);
         }
         const uint8_t *const rsn = find_element(ies, left, kRsn, n);
         if (rsn && n + 2 <= sizeof(r.rsn)) {
@@ -142,7 +146,8 @@ uint16_t judge_association(const Request &r, const ApNetwork &net) noexcept {
     return kStatusOk;
 }
 
-uint32_t build_probe_answer(uint8_t *out, const ApNetwork &net, const uint8_t own[6], const uint8_t to[6]) noexcept {
+uint32_t build_probe_answer(uint8_t *out, const ApNetwork &net, const uint8_t own[6],
+                            const uint8_t to[6]) noexcept {
     uint8_t body[kApBodyMax];
     uint32_t tim = 0;
     const uint32_t n = build_beacon_body(body, net, tim);
@@ -156,7 +161,8 @@ uint32_t build_probe_answer(uint8_t *out, const ApNetwork &net, const uint8_t ow
     return o.at;
 }
 
-uint32_t build_auth_answer(uint8_t *out, const uint8_t own[6], const uint8_t to[6], uint16_t status) noexcept {
+uint32_t build_auth_answer(uint8_t *out, const uint8_t own[6], const uint8_t to[6],
+                           uint16_t status) noexcept {
     Out o = answer(out, 0xb0, own, to);
     two(o, 0), two(o, 2), two(o, status); /* open system, second of two */
     return o.at;

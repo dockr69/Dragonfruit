@@ -35,10 +35,12 @@ struct Pair {
     Station sta;
     Pair(bool wrong = false, const Bytes &associated = kRsn) {
         for (int i = 0; i < 32; ++i)
-            pmk[i] = static_cast<uint8_t>(i), other[i] = static_cast<uint8_t>(i + wrong), nonce[i] = static_cast<uint8_t>(200 - i);
-        for (int i = 0; i < 16; ++i) gtk[i] = static_cast<uint8_t>(0x40 + i);
-        CHECK(ap.start(pmk, kAp, kSta, associated.data(), static_cast<uint32_t>(associated.size()), kRsn.data(),
-                       static_cast<uint32_t>(kRsn.size()), nonce, gtk, 2));
+            pmk[i] = static_cast<uint8_t>(i), other[i] = static_cast<uint8_t>(i + wrong),
+            nonce[i] = static_cast<uint8_t>(200 - i);
+        for (int i = 0; i < 16; ++i)
+            gtk[i] = static_cast<uint8_t>(0x40 + i);
+        CHECK(ap.start(pmk, kAp, kSta, associated.data(), static_cast<uint32_t>(associated.size()),
+                       kRsn.data(), static_cast<uint32_t>(kRsn.size()), nonce, gtk, 2));
         CHECK(sta.arm(other, kAp, kSta, {kRsn.data(), kRsn.size()}, 77));
     }
     Station::Result to_station() {
@@ -46,7 +48,9 @@ struct Pair {
         sta.process_eapol({ap.frame(), ap.frame_len()}, wifi_native::native::aes128_decrypt_block, r);
         return r;
     }
-    Step to_ap(const Station::Result &r) { return ap.input(r.reply, static_cast<uint32_t>(r.reply_len), kRsc); }
+    Step to_ap(const Station::Result &r) {
+        return ap.input(r.reply, static_cast<uint32_t>(r.reply_len), kRsc);
+    }
 };
 
 void good() {
@@ -70,7 +74,8 @@ void lost_frames() {
     const auto again = p.to_station();
     CHECK(again.reply_len && !memcmp(again.tk, m4.tk, 16) && p.to_ap(again) == Step::kDone);
     Pair silent;
-    for (uint32_t i = 1; i < wlan::kEapolTries; ++i) CHECK(silent.ap.repeat(kRsc));
+    for (uint32_t i = 1; i < wlan::kEapolTries; ++i)
+        CHECK(silent.ap.repeat(kRsc));
     CHECK(!silent.ap.repeat(kRsc));
 }
 
@@ -83,14 +88,18 @@ void refusals() {
     CHECK(forged.to_ap(forged.to_station()) == Step::kFailed);
     CHECK(forged.to_ap(forged.to_station()) == Step::kNone);
     /* any changed byte, any shorter frame */
-    const auto m2 = [] { Pair p; return p.to_station(); }();
+    const auto m2 = [] {
+        Pair p;
+        return p.to_station();
+    }();
     for (size_t i = 0; i < m2.reply_len; ++i) {
         Pair p;
         (void)p.to_station();
         auto r = m2;
         r.reply[i] ^= 0x10;
         const Step s = p.to_ap(r);
-        CHECK(s == Step::kNone || i == 14); /* only the 802.1X version is not looked at, but the MIC covers it */
+        CHECK(s == Step::kNone ||
+              i == 14); /* only the 802.1X version is not looked at, but the MIC covers it */
         CHECK(i != 14 || s == Step::kNone);
         CHECK(p.ap.input(m2.reply, static_cast<uint32_t>(i), kRsc) == Step::kNone);
         CHECK(p.to_ap(m2) == Step::kSend); /* and the right one still counts */
@@ -108,7 +117,8 @@ void refusals() {
 
 void wrap() { /* RFC 3394, 4.1 */
     uint8_t kek[16], plain[16], out[24];
-    for (int i = 0; i < 16; ++i) kek[i] = static_cast<uint8_t>(i), plain[i] = static_cast<uint8_t>(i * 0x11);
+    for (int i = 0; i < 16; ++i)
+        kek[i] = static_cast<uint8_t>(i), plain[i] = static_cast<uint8_t>(i * 0x11);
     CHECK(wlan::aes_key_wrap(kek, plain, 16, out));
     const uint8_t want[24] = {0x1f, 0xa6, 0x8b, 0x0a, 0x81, 0x12, 0xb4, 0x47, 0xae, 0xf3, 0x4b, 0xd8,
                               0xfb, 0x5a, 0x7b, 0x82, 0x9d, 0x3e, 0x86, 0x23, 0x71, 0xd2, 0xcf, 0xe5};
@@ -123,7 +133,8 @@ void fuzz() {
     for (int i = 0; i < 100000; ++i) {
         Bytes f(m2.reply, m2.reply + m2.reply_len);
         f.resize(rng() % 300);
-        for (int k = rng() % 6; k >= 0 && !f.empty(); --k) f[rng() % f.size()] = static_cast<uint8_t>(rng());
+        for (int k = rng() % 6; k >= 0 && !f.empty(); --k)
+            f[rng() % f.size()] = static_cast<uint8_t>(rng());
         if (f == Bytes(m2.reply, m2.reply + m2.reply_len)) continue;
         const Step s = p.ap.input(f.data(), static_cast<uint32_t>(f.size()), kRsc);
         CHECK(s == Step::kNone || (f.size() >= m2.reply_len && !memcmp(f.data(), m2.reply, m2.reply_len)));

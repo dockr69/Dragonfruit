@@ -75,8 +75,7 @@ bool uses_dhcp(CFArrayRef services, const std::string &bsd) {
         const SCNetworkProtocolRef ip = SCNetworkServiceCopyProtocol(service, kSCNetworkProtocolTypeIPv4);
         if (!ip) continue;
         const CFDictionaryRef conf = SCNetworkProtocolGetConfiguration(ip);
-        const bool dhcp =
-            conf && text(CFDictionaryGetValue(conf, kSCPropNetIPv4ConfigMethod)) == "DHCP";
+        const bool dhcp = conf && text(CFDictionaryGetValue(conf, kSCPropNetIPv4ConfigMethod)) == "DHCP";
         CFRelease(ip);
         if (!dhcp) return false;
     }
@@ -88,8 +87,8 @@ bool has_link(const std::string &bsd) {
     if (fd < 0) return false;
     ifmediareq req{};
     strlcpy(req.ifm_name, bsd.c_str(), sizeof(req.ifm_name));
-    const bool up = !ioctl(fd, SIOCGIFMEDIA, &req) && (req.ifm_status & IFM_AVALID) &&
-                    (req.ifm_status & IFM_ACTIVE);
+    const bool up =
+        !ioctl(fd, SIOCGIFMEDIA, &req) && (req.ifm_status & IFM_AVALID) && (req.ifm_status & IFM_ACTIVE);
     close(fd);
     return up;
 }
@@ -123,14 +122,16 @@ std::vector<Port> find_ports() {
         for (Port &p : ports) {
             if (!a->ifa_addr || p.name != a->ifa_name) continue;
             if (a->ifa_addr->sa_family == AF_INET) {
-                const uint32_t ip = ntohl(reinterpret_cast<const sockaddr_in *>(a->ifa_addr)->sin_addr.s_addr);
+                const uint32_t ip =
+                    ntohl(reinterpret_cast<const sockaddr_in *>(a->ifa_addr)->sin_addr.s_addr);
                 if (ip >> 16 != 0xa9feu) p.address = true;
             } else if (a->ifa_addr->sa_family == AF_LINK) {
                 const auto *dl = reinterpret_cast<const sockaddr_dl *>(a->ifa_addr);
                 if (dl->sdl_alen != 6) continue;
                 const auto *m = reinterpret_cast<const uint8_t *>(LLADDR(dl));
                 char mac[18];
-                snprintf(mac, sizeof(mac), "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
+                snprintf(mac, sizeof(mac), "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4],
+                         m[5]);
                 p.mac = mac;
             }
         }
@@ -141,7 +142,8 @@ std::vector<Port> find_ports() {
 /* Runs a program; with `out` its standard output is kept. */
 bool run(const Command &c, std::string *out = nullptr) {
     std::vector<char *> argv;
-    for (const std::string &a : c) argv.push_back(const_cast<char *>(a.c_str()));
+    for (const std::string &a : c)
+        argv.push_back(const_cast<char *>(a.c_str()));
     argv.push_back(nullptr);
     int fds[2] = {-1, -1};
     posix_spawn_file_actions_t actions;
@@ -162,18 +164,22 @@ bool run(const Command &c, std::string *out = nullptr) {
         close(fds[1]);
         char buf[1024];
         for (ssize_t n; !err && (n = read(fds[0], buf, sizeof(buf))) != 0;) {
-            if (n > 0) out->append(buf, static_cast<size_t>(n));
-            else if (errno != EINTR) break;
+            if (n > 0)
+                out->append(buf, static_cast<size_t>(n));
+            else if (errno != EINTR)
+                break;
         }
         close(fds[0]);
     }
     int status = -1;
     if (!err)
-        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+        }
     const bool ok = !err && WIFEXITED(status) && !WEXITSTATUS(status);
     if (!ok && !out) {
         fprintf(stderr, "malum-share: failed:");
-        for (const std::string &a : c) fprintf(stderr, " %s", a.c_str());
+        for (const std::string &a : c)
+            fprintf(stderr, " %s", a.c_str());
         fputc('\n', stderr);
     }
     return ok;
@@ -192,7 +198,8 @@ int status() {
                p.link ? "yes" : "no", p.address ? "yes" : "no", p.dhcp ? "yes" : "no");
     std::string text;
     printf("bridge %s", bridge_text(text) ? "on:" : "off");
-    for (const std::string &m : members_of(text)) printf(" %s", m.c_str());
+    for (const std::string &m : members_of(text))
+        printf(" %s", m.c_str());
     putchar('\n');
     return 0;
 }
@@ -210,7 +217,8 @@ int bridge_off() {
     bool ok = true;
     for (const Command &c : plan_off(members_of(text)))
         if (!run(c)) ok = false;
-    puts(ok ? "the bridge is off" : "the bridge is off, but not every step worked; a restart restores the ports");
+    puts(ok ? "the bridge is off"
+            : "the bridge is off, but not every step worked; a restart restores the ports");
     return ok ? 0 : 1;
 }
 
@@ -218,7 +226,7 @@ int bridge_on(unsigned seconds) {
     /* the terminal may hang off the port that is about to lose its address */
     signal(SIGHUP, SIG_IGN);
     signal(SIGPIPE, SIG_IGN);
-    struct sigaction action{};
+    struct sigaction action {};
     action.sa_handler = stop;
     sigaction(SIGINT, &action, nullptr);
     sigaction(SIGTERM, &action, nullptr);
@@ -232,7 +240,8 @@ int bridge_on(unsigned seconds) {
     puts("the bridge is on");
     fflush(stdout);
     if (!seconds) return 0;
-    for (unsigned left = seconds; left && !g_stop; --left) sleep(1);
+    for (unsigned left = seconds; left && !g_stop; --left)
+        sleep(1);
     return bridge_off();
 }
 

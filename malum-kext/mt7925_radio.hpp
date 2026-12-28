@@ -14,7 +14,8 @@ inline constexpr uint16_t kUniDevInfo = 0x01, kUniBssInfo = 0x02, kUniStaRec = 0
 inline constexpr uint8_t kEventScanDone = 0x0e, kEventBeaconLoss = 0x0c, kEventBa = 0x2c;
 inline constexpr uint32_t kEventEid = 36;
 /* The one interface and its station entries, as Linux numbers them */
-inline constexpr uint8_t kAnyRadio = 0xff /* the firmware picks one of its two */, kBssIndex = 0, kWlanSelf = 19, kWlanPeer = 1;
+inline constexpr uint8_t kAnyRadio = 0xff /* the firmware picks one of its two */, kBssIndex = 0,
+                         kWlanSelf = 19, kWlanPeer = 1;
 
 /* A "uni" command: `payload` starts with its 4 fixed bytes. Waits for the answer, which lands in `event`;
  * commands about the device, BSS or station fail with kMcuRefused on a non-zero status. */
