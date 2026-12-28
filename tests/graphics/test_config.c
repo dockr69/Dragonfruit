@@ -237,6 +237,9 @@ static int check_nan(void) {
         }
     }
     puts("PASS a constant NaN is 0 after a clamp");
+    return 0;
+}
+
 /* WindowServer's pipelines are translated on a compile thread. One with a configuration waits for its draw
  * to know it: the whole shader is never compiled, neither ahead of the draw nor by it. */
 static unsigned notes, waits;
