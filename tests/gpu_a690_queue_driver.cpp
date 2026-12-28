@@ -140,6 +140,10 @@ struct Fixture {
         q = std::make_unique<Queue>(ring, g_memptrs, kFenceIova, kInfoIova, kEmpty,
                                     Env{nullptr, kick, now_us, delay_us, nullptr});
     }
+    ~Fixture() {
+        a->destroy();
+        b->destroy();
+    }
     /* the CPU switches TTBR0 (no CP aperture) */
     void cpu_mode() {
         q = std::make_unique<Queue>(ring, g_memptrs, kFenceIova, kInfoIova, kEmpty,
