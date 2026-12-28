@@ -24,7 +24,7 @@ static struct {
         uint32_t type;
         const uint8_t *map;
         bool gone; /* not handed out any more; destroyed when no job uses it */
-        struct mvk_object *own;     /* an application's: this list's share of the image, NULL: WindowServer's */
+        struct mvk_object *own; /* an application's: this list's share of the image, NULL: WindowServer's */
         const struct mvk_use *fills; /* the open pass that copies it from memory; NULL: it has run */
         uint32_t word[WORDS];
     } e[MOST];
@@ -66,7 +66,8 @@ struct mvk_image *mvk_lasting_find(const struct mfcs_texture *t, const struct mv
 }
 bool mvk_lasting_keep(const struct mvk_image *img, struct mvk_object *o, const struct mvk_bo *bo, uint64_t lo,
                       uint64_t hi, struct mvk_use *app) {
-    if (!bo->texture || !bo->map || hi > bo->size || hi - lo < (app ? app_least : least) || mvk_switched("nolasting"))
+    if (!bo->texture || !bo->map || hi > bo->size || hi - lo < (app ? app_least : least) ||
+        mvk_switched("nolasting"))
         return false;
     struct mvk_use mine = {0};
     if (app && !mvk_use_share(&mine, o)) return false;
@@ -83,7 +84,8 @@ bool mvk_lasting_keep(const struct mvk_image *img, struct mvk_object *o, const s
         l->gone = false;
         l->own = mine.objects, l->fills = app;
         words(l, l->word);
-        if (!app) o->image = VK_NULL_HANDLE, o->memory = VK_NULL_HANDLE; /* the pass no longer destroys them */
+        if (!app)
+            o->image = VK_NULL_HANDLE, o->memory = VK_NULL_HANDLE; /* the pass no longer destroys them */
         all.bytes += l->size;
         all.count++;
     }

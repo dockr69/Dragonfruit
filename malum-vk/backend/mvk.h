@@ -274,7 +274,8 @@ struct mvk_image *mvk_lasting_find(const struct mfcs_texture *t, const struct mv
 /* Takes the image and its memory out of 'o', or with 'app' a share of them; false: not such a texture, or no room */
 bool mvk_lasting_keep(const struct mvk_image *img, struct mvk_object *o, const struct mvk_bo *bo, uint64_t lo,
                       uint64_t hi, struct mvk_use *app);
-bool mvk_lasting_stale(const struct mvk_image *img); /* its memory was written since: a pass has to read it again */
+bool mvk_lasting_stale(
+    const struct mvk_image *img); /* its memory was written since: a pass has to read it again */
 void mvk_lasting_filled(const struct mvk_use *u, bool ran); /* the job of 'u' has ended, or never ran */
 void mvk_lasting_written(VkBuffer buffer, uint64_t lo, uint64_t hi);
 void mvk_lasting_touched(const struct mvk_bo *bo); /* perhaps written, by whomever */

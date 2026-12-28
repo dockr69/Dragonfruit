@@ -82,7 +82,14 @@ static void in_an_application(uint32_t red) {
     expect(shows(h, 0x55555555, false), "the other's is kept when it is given up");
     mvk_bo_release(target), mvk_bo_release(h);
     const uint32_t other = texture(0x66, false);
-    expect(shows(other, 0x66666666, true) && shows(other, 0x66666666, true), "a buffer the app can write is read each time");
+    mvk_direct_force(0);
+    expect(shows(other, 0x66666666, true) && shows(other, 0x66666666, true),
+           "a buffer the app can write is read each time");
+    mvk_direct_force(1);
+    expect(shows(other, 0x66666666, false), "or not copied at all: the GPU reads it where it is");
+    fill(other, 0x77);
+    expect(shows(other, 0x77777777, false), "with what the app has written since");
+    mvk_direct_force(-1);
     mvk_bo_release(other);
     mvk_batch_force(1);
 }
