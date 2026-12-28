@@ -157,7 +157,8 @@ void six() {
     };
     const Bytes good = six_elements(37, 39, 47);
     wlan::Bss b = net(good);
-    CHECK(b.six && b.he && !b.ht && !b.vht && b.channel == 37 && b.width == wlan::Width::k160 && b.centre == 47);
+    CHECK(b.six && b.he && !b.ht && !b.vht && b.channel == 37 && b.width == wlan::Width::k160 &&
+          b.centre == 47);
     CHECK(b.six_capability == 0x063d && b.he_color == 0x2a && wlan::joinable_sae(b) && !wlan::joinable(b));
     /* the same elements at 5 GHz are no reason to join there differently, and WPA2 is none at 6 GHz */
     Bytes psk = good;
@@ -188,6 +189,41 @@ void six() {
         own |= out[at] == 255 && out[at + 2] == 59 && out[at + 3] == 0x18 && out[at + 4] == 0x06;
     }
     CHECK(he && own);
+}
+
+/* 802.11be on one link. */
+void eht() {
+    const auto net = [](std::initializer_list<Bytes> more, bool he = true) {
+        Bytes x = he ? six_elements(37, 39, 47) : element(48, rsn_body({8}, 0xc0));
+        for (const Bytes &e : more)
+            x.insert(x.end(), e.begin(), e.end());
+        wlan::Bss b = parse(beacon(1, "x", he ? 0 : 36, true, x));
+        b.band = he ? wlan::kBand6g : wlan::kBand5g;
+        return b;
+    };
+    wlan::Bss b = net({eht_capability(), eht_operation()});
+    CHECK(b.eht && b.eht_mac[0] == 2 && b.eht_phy[0] == 1 && b.eht_phy[8] == 9 && b.eht_80[2] == 0x22 &&
+          b.eht_160[1] == 0x21);
+    CHECK(!net({eht_capability()}).eht && !net({eht_operation()}).eht);
+    CHECK(!net({eht_capability(false), eht_operation()}).eht); /* 160 MHz without its rates */
+    CHECK(!net({eht_capability(), eht_operation(0x10)}).eht);  /* a part of the channel left out */
+    CHECK(!net({eht_capability(), eht_operation()}, false).eht);
+    CHECK(wlan::link_mbps(b.width, false, true, true) == 2882);
+    const auto asked = [](const wlan::Bss &x) {
+        uint8_t out[wlan::kMgmtMax];
+        const uint32_t n = wlan::build_assoc(out, x.bssid, x, true, true, wlan::Proof::kSaeH2e);
+        CHECK(n <= sizeof(out));
+        for (uint32_t at = wlan::kMacHeader + 4; at + 2 <= n; at += 2 + out[at + 1])
+            if (out[at] == 255 && out[at + 2] == 108) return Bytes(out + at + 3, out + at + 2 + out[at + 1]);
+        return Bytes{};
+    };
+    CHECK(asked(b).size() == 11 + 6 && asked(b)[11] == 0x22 && asked(b)[8] == (4 | 7 << 3));
+    b.width = wlan::Width::k80;
+    CHECK(asked(b).size() == 11 + 3);
+    b.band = wlan::kBand2g;
+    CHECK(asked(b).size() == 11 + 4);
+    wlan::narrow(b);
+    CHECK(!b.eht && asked(b).empty());
 }
 
 void table() {
@@ -372,7 +408,10 @@ void fuzz() {
 int main(int argc, char **argv) {
     const std::string s = argc > 1 ? argv[1] : "";
     if (s == "beacons") beacons();
-    else if (s == "six") six();
+    else if (s == "six")
+        six();
+    else if (s == "eht")
+        eht();
     else if (s == "widths")
         widths();
     else if (s == "he")

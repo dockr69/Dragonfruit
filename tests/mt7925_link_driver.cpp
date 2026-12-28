@@ -457,13 +457,16 @@ int main(int argc, char **argv) {
         CHECK(tlv(kUniStaRec, 8, 0x15)[2] == (8 | 16));
     } else if (s == "six") {
         /* a network at 6 GHz: what the card is told about it (mt76: mt7925/mcu.c) */
-        const Bytes air = beacon(1, "net", 0, true, six_elements(37, 39, 47));
+        Bytes ies = six_elements(37, 39, 47);
+        for (const Bytes &e : {eht_capability(), eht_operation()})
+            ies.insert(ies.end(), e.begin(), e.end());
+        const Bytes air = beacon(1, "net", 0, true, ies);
         malum::wlan::Bss bss{};
         CHECK(malum::wlan::parse_beacon(air.data(), static_cast<uint32_t>(air.size()), bss));
         bss.band = malum::wlan::kBand6g;
         l.reorder = &g_reorder;
         l.wide = l.use_he = true;
-        w.assoc_extra = element(255, {35, 1,  2,  3,  4,  5,  6,    0x0c, 8,    9,    10,   11,   12,
+        w.assoc_extra = element(255, {35, 1,  2,  3,  4,  5,    6,    0x0c, 8,    9,    10,   11,   12,
                                       13, 14, 15, 16, 17, 0xfa, 0xff, 0xfa, 0xff, 0xfa, 0xff, 0xfa, 0xff});
         join_bss(l, bss);
         CHECK(l.state == LinkState::kAssociated && l.ht && l.bss.he);
@@ -475,13 +478,27 @@ int main(int argc, char **argv) {
                         found.assign(p.begin() + at + 4, p.begin() + at + (p[at + 2] | p[at + 3] << 8));
             return found;
         };
-        const Bytes basic = tlv(kUniBssInfo, 4, 0), rlm = tlv(kUniBssInfo, 4, 2), phy = tlv(kUniStaRec, 8, 0x15);
+        const Bytes basic = tlv(kUniBssInfo, 4, 0), rlm = tlv(kUniBssInfo, 4, 2),
+                    phy = tlv(kUniStaRec, 8, 0x15);
         CHECK(basic[21] == (1 | 16 | 32 | 128) && basic[26] == 1 && basic[24] == 3);
         CHECK(rlm[0] == 37 && rlm[1] == 47 && rlm[3] == 3 && rlm[7] == 1 && rlm[8] == 3);
         CHECK(phy[2] == (8 | 64) && phy[6] == 7 && phy[3] == (5 << 2 | 3));
         CHECK(tlv(kUniStaRec, 8, 9) == Bytes{0xee} && tlv(kUniStaRec, 8, 10) == Bytes(12, 0));
         CHECK((tlv(kUniStaRec, 8, 0x17) == Bytes{0x3d, 0x06, 0, 0}));
         CHECK(tlv(kUniRoc, 4, 0)[4] == 3 && tlv(kUniStaRec, 8, 0x19)[20] == 0xfa);
+        CHECK(!l.bss.eht && tlv(kUniStaRec, 8, 0x22) == Bytes{0xee});
+        /* with 802.11be: only if the answer has it too */
+        l.use_eht = true;
+        join_bss(l, bss);
+        CHECK(l.bss.he && !l.bss.eht);
+        const Bytes more = eht_capability();
+        w.assoc_extra.insert(w.assoc_extra.end(), more.begin(), more.end());
+        join_bss(l, bss);
+        CHECK(l.bss.eht && tlv(kUniBssInfo, 4, 0)[26] == (1 | 8) &&
+              tlv(kUniStaRec, 8, 0x15)[2] == (8 | 64 | 128));
+        const Bytes be = tlv(kUniStaRec, 8, 0x22);
+        CHECK(be.size() == 36 && be[0] == 0xff && be[2] == 2 && be[4] == 1 && be[12] == 9);
+        CHECK(be[24] == 0x22 && be[27] == 0x22 && be[28] == 0x21 && be[29] == 0x12 && !be[20] && !be[30]);
     } else if (s == "clogged") {
         /* the data ring is full and the answer to a command stands behind more frames */
         join_net(l);

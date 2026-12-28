@@ -127,6 +127,7 @@ Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connec
         p[21] = static_cast<uint8_t>(g ? 2 | 4 | (ht ? 8 : 0) : 1 | (ht ? 16 : 0) | (ht && bss.vht ? 32 : 0));
         if (ht && bss.he) p[21] |= g ? 64 : 128; /* and 802.11ax */
         if (ht && six) p[21] |= 32, p[26] = 1;   /* at 6 GHz, as Linux has it: also ac, and "ax in 6 GHz" */
+        if (ht && bss.eht) p[26] |= g ? 2 : six ? 8 : 4; /* 802.11be, by band */
         put16(p + 22, kWlanPeer);
         put16(p + 24, g ? 1 : 3);    /* basic PHY: ERP or OFDM */
     }
@@ -181,8 +182,9 @@ Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bo
     }
     if (uint8_t *p = r.add(0x15, 8)) {
         put16(p, g ? 0xfu : 0x15u); /* basic rates as places in the band's table: 6, 12 and 24 Mbit/s */
-        p[2] = static_cast<uint8_t>((g ? 1 | 2 : 8) | (ht && !six ? 16 : 0) | (vht ? 32 : 0) |
-                                    (he ? 64 : 0)); /* HR-DSSS and ERP, or OFDM; HT; VHT; HE */
+        p[2] =
+            static_cast<uint8_t>((g ? 1 | 2 : 8) | (ht && !six ? 16 : 0) | (vht ? 32 : 0) | (he ? 64 : 0) |
+                                 (he && bss.eht ? 128 : 0)); /* HR-DSSS and ERP, or OFDM; HT; VHT; HE; EHT */
         if (ht) {
             /* the longest A-MPDU it takes, 2^(13 + n) - 1 bytes, and the spacing of the frames in it */
             const uint32_t longest = vht ? (bss.vht_capability >> 23) & 7u : 0u, by_ht = bss.ht_ampdu & 3u;
@@ -213,6 +215,25 @@ Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bo
             p[17] = 2; /* 16 us of packet extension */
             put16(p + 18, bss.he_rx_80 | 0xfff0u);
             put16(p + 20, bss.width == wlan::Width::k160 ? bss.he_rx_160 | 0xfff0u : 0u);
+        }
+    if (he && bss.eht)
+        if (uint8_t *p = r.add(0x22, 36)) { /* STA_REC_EHT */
+            p[0] = 0xff;                    /* every TID */
+            copy(p + 2, bss.eht_mac, 2);
+            copy(p + 4, bss.eht_phy, 9);
+            const auto streams = [](uint8_t v) { /* we have two */
+                                                 const uint8_t rx = v & 15u, tx = v >> 4;
+                                                 return static_cast<uint8_t>((rx < 2 ? rx : 2) |
+                                                                             (tx < 2 ? tx : 2) << 4);
+            };
+            for (uint32_t i = 0; i < 3; ++i) {
+                p[24 + i] = streams(bss.eht_80[i]);
+                if (bss.width == wlan::Width::k160) p[27 + i] = streams(bss.eht_160[i]);
+            }
+            if (bss.width == wlan::Width::k20) { /* MCS 0-7, 8-9, 10-11, 12-13 */
+                p[20] = p[21] = p[24];
+                p[22] = p[25], p[23] = p[26];
+            }
         }
     if (uint8_t *p = r.add(1, 12)) {
         put16(p, g ? 0x3fcfu : 0x3fc0u); /* legacy rates */

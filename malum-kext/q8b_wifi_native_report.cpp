@@ -14,10 +14,12 @@ constexpr uint64_t kStatsUs = 10000000u;
 
 /* How frames were sent: `way` is "rx" for the access point's, "tx" for those of ours we asked about. */
 void report_rates(const char *way, const mt::RateCount &r) noexcept {
-    klog("[Q8B-WIFI-NATIVE] ht %s rate: cck=%u ofdm=%u ht=%u vht=%u he=%u other=%u, nss2=%u bw40=%u bw80=%u "
+    klog("[Q8B-WIFI-NATIVE] ht %s rate: cck=%u ofdm=%u ht=%u vht=%u he=%u eht=%u other=%u, nss2=%u bw40=%u "
+         "bw80=%u "
          "sgi=%u\n",
          way, r.mode[mt::kRateCck], r.mode[mt::kRateOfdm], r.mode[mt::kRateHt], r.mode[mt::kRateVht],
-         r.mode[mt::kRateHe], r.mode[mt::kRateOtherMode], r.nss2, r.bw40, r.bw80, r.sgi);
+         r.mode[mt::kRateHe], r.mode[mt::kRateEht], r.mode[mt::kRateOtherMode], r.nss2, r.bw40, r.bw80,
+         r.sgi);
     const uint32_t *const m = r.mcs, *const o = r.ofdm;
     klog("[Q8B-WIFI-NATIVE] ht %s mcs: 0..7 %u %u %u %u %u %u %u %u, 8..15 %u %u %u %u %u %u %u %u\n", way,
          m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14],

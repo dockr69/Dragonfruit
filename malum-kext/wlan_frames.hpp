@@ -69,13 +69,18 @@ struct Bss {
     /* 6 GHz has 802.11ax without the elements of 802.11n and ac; its own capabilities say what those would */
     bool six;
     uint16_t six_capability;
+    /* 802.11be on this one link: the capabilities, and for each group of rates (MCS 0-9, 10-11, 12-13) the streams it
+     * receives (low half) and sends (high half), up to 80 MHz and at 160 MHz. Not set where the network leaves
+     * parts of its channel out ("puncturing"), which this driver does not tell the card. */
+    bool eht;
+    uint8_t eht_mac[2], eht_phy[9], eht_80[3], eht_160[3];
 };
 /* The channels of 6 GHz we join on: 5945 to 6425 MHz, open to indoor stations in Europe and the Americas. */
 inline constexpr uint8_t kLast6gChannel = 93;
 /* What is left of `bss` for an 802.11n station in 20 MHz. */
 void narrow(Bss &bss) noexcept;
-/* The highest rate of two streams in Mbit/s: 802.11n (up to 40 MHz), 802.11ac or 802.11ax. */
-uint32_t link_mbps(Width width, bool vht, bool he = false) noexcept;
+/* The highest rate of two streams in Mbit/s: 802.11n (up to 40 MHz), 802.11ac, ax or be. */
+uint32_t link_mbps(Width width, bool vht, bool he = false, bool eht = false) noexcept;
 /* A beacon or probe response, from the frame control field on. */
 bool parse_beacon(const uint8_t *frame, uint32_t len, Bss &bss) noexcept;
 
@@ -131,7 +136,7 @@ struct Edca {
 struct MgmtInfo {
     Mgmt kind;
     uint16_t status, aid, reason, algorithm, sequence;
-    bool ht, vht, he; /* an association answer with HT, with VHT and with HE capabilities */
+    bool ht, vht, he, eht; /* an association answer with these capabilities */
     bool has_edca; /* and with WMM parameters, by access category: best effort, background, video, voice */
     Edca edca[4];
     uint8_t dialog, tid;       /* block ack */

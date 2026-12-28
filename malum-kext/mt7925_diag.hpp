@@ -14,10 +14,10 @@ inline constexpr uint32_t kDiagActions = 4, kDiagEvents = 6;
 inline constexpr uint8_t kTxsPid = 32, kTxsBaPid = 33; /* 33: asked for its sequence number */
 inline constexpr uint8_t kEventTxDone = 0x2d; /* MCU_UNI_EVENT_TX_DONE: transmit status inside an event */
 
-enum : uint32_t { kRateCck, kRateOfdm, kRateHt, kRateVht, kRateHe, kRateOtherMode, kRateModes };
+enum : uint32_t { kRateCck, kRateOfdm, kRateHt, kRateVht, kRateHe, kRateEht, kRateOtherMode, kRateModes };
 struct RateCount {
     uint32_t mode[kRateModes];
-    uint32_t mcs[16];               /* of HT (modulo 8 per stream as numbered), VHT and HE frames */
+    uint32_t mcs[16];               /* of HT (modulo 8 per stream as numbered), VHT, HE and EHT frames */
     uint32_t ofdm[8];               /* 6, 9, 12, 18, 24, 36, 48, 54 Mbit/s */
     uint32_t nss2, bw40, bw80, sgi; /* two streams or more; wider than 20 MHz; short guard interval */
 };

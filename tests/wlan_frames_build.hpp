@@ -73,10 +73,22 @@ inline Bytes rx_buffer(const Bytes &frame, uint8_t ch_freq, int dbm, uint32_t gr
 inline Bytes six_elements(uint8_t channel, uint8_t centre80, uint8_t centre) {
     Bytes ies = element(48, rsn_body({8}, 0xc0));
     for (const Bytes &e :
-         {element(244, {0x20}), element(255, {35, 1,  2,  3,  4,  5,    6,    0x0c, 8,    9,    10,   11,   12,  13,
-                                              14, 15, 16, 17, 0xfa, 0xff, 0xfa, 0xff, 0xfa, 0xff, 0xfa, 0xff}),
+         {element(244, {0x20}),
+          element(255, {35, 1,  2,  3,  4,  5,    6,    0x0c, 8,    9,    10,   11,   12,
+                        13, 14, 15, 16, 17, 0xfa, 0xff, 0xfa, 0xff, 0xfa, 0xff, 0xfa, 0xff}),
           element(255, {36, 0xf4, 0x3f, 0x02, 0x2a, 0xfc, 0xff, channel, 3, centre80, centre, 0}),
           element(255, {59, 0x3d, 0x06})})
         ies.insert(ies.end(), e.begin(), e.end());
     return ies;
+}
+
+/* EHT capabilities and operation of an access point with 160 MHz: three streams up to MCS 11, two above. */
+inline Bytes eht_capability(bool full = true) {
+    Bytes x = {108, 0x02, 0x01, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0x33, 0x33, 0x22};
+    if (full) x.insert(x.end(), {0x33, 0x21, 0x12});
+    return element(255, x);
+}
+inline Bytes eht_operation(uint16_t left_out = 0) {
+    return element(255, {106, static_cast<uint8_t>(left_out ? 3 : 1), 0x44, 0x44, 0x44, 0x44, 3, 39, 47,
+                         static_cast<uint8_t>(left_out), static_cast<uint8_t>(left_out >> 8)});
 }

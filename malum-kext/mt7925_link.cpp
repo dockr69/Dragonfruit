@@ -541,6 +541,7 @@ LinkFail associate(Link &l) noexcept {
     if (got.status || !got.aid || got.aid > 2007) return LinkFail::kAssocRefused;
     l.ht = offer && (l.bss.six ? got.he : got.ht);
     l.bss.he = l.bss.he && got.he;
+    l.bss.eht = l.bss.he && l.bss.eht && got.eht;
     if (l.bss.vht && !got.vht) {
         l.bss.vht = false;
         if (l.bss.width > wlan::Width::k40) wlan::narrow(l.bss);
@@ -607,6 +608,7 @@ void join_bss(Link &l, const wlan::Bss &bss) noexcept {
     l.bss = bss;
     if (!l.wide) wlan::narrow(l.bss);
     if (!l.use_he) l.bss.he = false;
+    if (!l.use_eht || !l.bss.he) l.bss.eht = false;
     l.state = LinkState::kJoining;
     l.dev->stray = stray;
     l.dev->stray_context = &l;

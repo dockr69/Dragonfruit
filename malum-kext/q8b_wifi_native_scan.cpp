@@ -127,7 +127,10 @@ malum::wifi_native::ByteView whole_elements(const uint8_t *ies, uint32_t size) n
 }
 
 uint16_t band_flag(uint8_t band) noexcept {
-    return band == wlan::kBand2g ? kChannel2Ghz : band == wlan::kBand5g ? kChannel5Ghz : band == wlan::kBand6g ? kChannel6Ghz : 0;
+    return band == wlan::kBand2g   ? kChannel2Ghz
+           : band == wlan::kBand5g ? kChannel5Ghz
+           : band == wlan::kBand6g ? kChannel6Ghz
+                                   : 0;
 }
 
 bool has_band(const Native &n, uint8_t band) noexcept {

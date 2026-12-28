@@ -8,7 +8,8 @@ namespace {
 constexpr uint8_t kIeHtCapability = 45, kIeRsnxe = 244, kCategoryBlockAck = 3, kCategorySaQuery = 8;
 constexpr uint8_t kIeSsid = 0, kIeDsParams = 3, kIeRsn = 48, kIeHtOperation = 61, kIeVendor = 221,
                   kIeVhtCapability = 191, kIeVhtOperation = 192, kIeExtension = 255, kExtHeCapability = 35,
-                  kExtHeOperation = 36, kExtHe6gCapability = 59;
+                  kExtHeOperation = 36, kExtHe6gCapability = 59, kExtEhtOperation = 106,
+                  kExtEhtCapability = 108;
 /* HE PHY capabilities, first byte: 40 and 80 MHz, and 160 MHz, above 2.4 GHz */
 constexpr uint8_t kHe80 = 1u << 2, kHe160 = 1u << 3;
 constexpr uint16_t kHt40 = 1u << 1, kHtShortGuard40 = 1u << 6, kHtLdpc = 1u << 0;
@@ -139,6 +140,23 @@ void find_he(const uint8_t *ies, uint32_t size, Bss &bss) noexcept {
     bss.he_color = op[3] & 0x80u ? 0 : op[3] & 0x3fu; /* bit 7: colours are off */
 }
 
+/* EHT capabilities and operation (802.11be 9.4.2.313 and 9.4.2.311) of an access point with 802.11ax. */
+void find_eht(const uint8_t *ies, uint32_t size, Bss &bss) noexcept {
+    uint32_t n = 0;
+    const uint8_t *const cap = find_extension(ies, size, kExtEhtCapability, n);
+    const bool full = bss.he_phy[0] & kHe160;
+    if (!cap || n < (full ? 17u : 14u)) return;
+    copy(bss.eht_mac, cap, 2);
+    copy(bss.eht_phy, cap + 2, 9);
+    copy(bss.eht_80, cap + 11, 3);
+    if (full) copy(bss.eht_160, cap + 14, 3);
+    const uint8_t *const op = find_extension(ies, size, kExtEhtOperation, n);
+    if (!op || n < 5) return;
+    /* bit 0: control and two centres follow, bit 1: and the map of the channels left out */
+    if ((op[0] & 3u) == 3 && (n < 10 || le16(op + 8))) return;
+    bss.eht = true;
+}
+
 /* The 6 GHz part of the HE operation element (802.11-2024 9.4.2.249): primary channel, control, and the centres of
  * the 80 MHz and of the 160 MHz channel. Null: none. */
 const uint8_t *six_operation(const uint8_t *ies, uint32_t size) noexcept {
@@ -209,13 +227,13 @@ void find_six(const uint8_t *ies, uint32_t size, Bss &bss) noexcept {
 void narrow(Bss &bss) noexcept {
     bss.width = Width::k20;
     bss.centre = bss.channel;
-    bss.vht = bss.he = false;
+    bss.vht = bss.he = bss.eht = false;
 }
 
-uint32_t link_mbps(Width width, bool vht, bool he) noexcept {
+uint32_t link_mbps(Width width, bool vht, bool he, bool eht) noexcept {
     static constexpr uint16_t kHt[] = {144, 300, 300, 300}, kVht[] = {173, 400, 866, 1733},
-                              kHe[] = {286, 573, 1201, 2401};
-    return (he ? kHe : vht ? kVht : kHt)[static_cast<uint8_t>(width)];
+                              kHe[] = {286, 573, 1201, 2401}, kEht[] = {344, 688, 1441, 2882};
+    return (eht ? kEht : he ? kHe : vht ? kVht : kHt)[static_cast<uint8_t>(width)];
 }
 
 bool parse_beacon(const uint8_t *frame, uint32_t len, Bss &bss) noexcept {
@@ -282,6 +300,7 @@ bool parse_beacon(const uint8_t *frame, uint32_t len, Bss &bss) noexcept {
     if (bss.ht) find_he(ies, size, bss);
     find_width(ies, size, bss);
     if (!bss.ht) find_six(ies, size, bss);
+    if (bss.he) find_eht(ies, size, bss);
     bss.security = bad_rsn && !bss.rsn.present ? Security::kOther : classify(bss, wpa1);
     if (bad_rsn) bss.rsn = {};
     return true;
@@ -333,8 +352,8 @@ uint32_t build_rsn(uint8_t *out, Proof proof) noexcept {
 }
 
 bool joinable(const Bss &b) noexcept {
-    return b.band != kBand6g && (b.security == Security::kWpa2Psk || b.security == Security::kWpa2Wpa3) && (b.rsn.akm & kAkmPsk) &&
-           b.rsn.group == kCipherCcmp && (b.rsn.pairwise & (1u << kCipherCcmp)) &&
+    return b.band != kBand6g && (b.security == Security::kWpa2Psk || b.security == Security::kWpa2Wpa3) &&
+           (b.rsn.akm & kAkmPsk) && b.rsn.group == kCipherCcmp && (b.rsn.pairwise & (1u << kCipherCcmp)) &&
            !(b.rsn.capabilities & kMfpRequired) && b.rsn_len;
 }
 
@@ -416,17 +435,17 @@ uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &b, bool ht, 
     if (!ht) return at;
     const bool six = b.band == kBand6g;
     if (!six) {
-    /* HT capabilities: 20 MHz, short guard interval, no power saving of streams, A-MSDU up to 3839 bytes;
+        /* HT capabilities: 20 MHz, short guard interval, no power saving of streams, A-MSDU up to 3839 bytes;
      * MCS 0 to 15. A-MPDU up to 32 KiB with 2 us between frames; with the large receive ring 64 KiB and Linux's
      * spacing (mt76: none at 5 GHz, mt7925/init.c: 1 us at 2.4 GHz). */
-    out[at++] = kIeHtCapability, out[at++] = 26;
-    for (int i = 0; i < 26; ++i)
-        out[at + i] = 0;
-    const bool wide = b.width != Width::k20;
-    put16(out + at, 0x002c | (wide ? kHt40 | kHtShortGuard40 : 0) | (wide || b.vht ? kHtLdpc : 0));
-    out[at + 2] = !long_ampdu ? 0x12 : b.band == kBand2g ? 0x0f : 0x03;
-    out[at + 3] = out[at + 4] = 0xff;
-    at += 26;
+        out[at++] = kIeHtCapability, out[at++] = 26;
+        for (int i = 0; i < 26; ++i)
+            out[at + i] = 0;
+        const bool wide = b.width != Width::k20;
+        put16(out + at, 0x002c | (wide ? kHt40 | kHtShortGuard40 : 0) | (wide || b.vht ? kHtLdpc : 0));
+        out[at + 2] = !long_ampdu ? 0x12 : b.band == kBand2g ? 0x0f : 0x03;
+        out[at + 3] = out[at + 4] = 0xff;
+        at += 26;
     }
     if (b.vht && !six) {
         /* MPDUs up to 3895 bytes, LDPC, short guard interval at 80 MHz (and 160), A-MPDU up to what the receive
@@ -453,6 +472,20 @@ uint32_t build_assoc(uint8_t *out, const uint8_t own[6], const Bss &b, bool ht, 
         at += 17;
         for (int i = 0; i < (full ? 4 : 2); ++i, at += 2)
             put16(out + at, 0xfffa); /* two streams with MCS 0 to 11: reception, transmission */
+    }
+    if (b.he && b.eht) {
+        /* Again Linux's (mt7925_init_eht_caps) without what only an access point does. MCS 0 to 13 with two streams;
+         * the map has another form where our 802.11ax says 20 MHz only. */
+        const uint8_t wide_bit = b.band == kBand2g ? 1 : b.width == Width::k160 ? 7 : 3; /* MCS 15 by width */
+        const uint8_t cap[11] = {
+            0x02, 0, 0xc8, 0x0d, 0, 0xfe, 0x10, 0x61, static_cast<uint8_t>(4 | wide_bit << 3), 0x06, 0};
+        const uint32_t map = b.band == kBand2g ? 4 : b.width == Width::k160 ? 6 : 3;
+        out[at++] = kIeExtension, out[at++] = static_cast<uint8_t>(1 + sizeof(cap) + map),
+        out[at++] = kExtEhtCapability;
+        copy(out + at, cap, sizeof(cap));
+        at += sizeof(cap);
+        for (uint32_t i = 0; i < map; ++i)
+            out[at++] = 0x22;
     }
     if (six) { /* no gap between the frames of an A-MPDU, its length as for VHT, no power saving of streams */
         out[at++] = kIeExtension, out[at++] = 3, out[at++] = kExtHe6gCapability;
@@ -583,6 +616,7 @@ MgmtInfo parse_mgmt(const uint8_t *frame, uint32_t len, const uint8_t own[6], co
         m.ht = find_element(body + 6, n - 6, kIeHtCapability, bytes) && bytes >= 26;
         m.vht = m.ht && find_element(body + 6, n - 6, kIeVhtCapability, bytes) && bytes >= 12;
         m.he = find_extension(body + 6, n - 6, kExtHeCapability, bytes) && bytes >= 21;
+        m.eht = m.he && find_extension(body + 6, n - 6, kExtEhtCapability, bytes) && bytes >= 14;
         m.has_edca = wmm_parameters(body + 6, n - 6, m.edca);
     } else if (frame[0] == 0xc0 || frame[0] == 0xa0) {
         m.kind = frame[0] == 0xc0 ? Mgmt::kDeauth : Mgmt::kDisassoc;

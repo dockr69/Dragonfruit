@@ -566,7 +566,8 @@ void case_six() {
     const auto &c = station->channels;
     CHECK(c.count == 13 + 25 + 24 && c.entries[38].chanspec == 0x5001 && c.entries[61].chanspec == 0x505d);
     CHECK(c.entries[38].flags == (0x2000 | 0x02));
-    CHECK(chanspec_band(0x5025) == 0x2000 && wcl_primary_channel(0x5025) == 37 && !wcl_primary_channel(0x5026));
+    CHECK(chanspec_band(0x5025) == 0x2000 && wcl_primary_channel(0x5025) == 37 &&
+          !wcl_primary_channel(0x5026));
     queue_scan(*station);
     CHECK(scan_end() == 0);
     CHECK((card::g_six == std::vector<uint8_t>{5, 21, 37, 53, 69, 85}));

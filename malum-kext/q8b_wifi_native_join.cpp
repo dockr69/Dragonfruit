@@ -28,7 +28,7 @@ constexpr uint64_t kHandshakeUs = 8000000u, kReportUs = 5000000u;
 constexpr uint16_t kReasonUnspecified = 1, kReasonHandshakeTimeout = 15; /* IEEE 802.11 reason codes */
 /* the most the association allows */
 uint32_t top_mbps(const mt7925::Link &l) noexcept {
-    return l.ht ? wlan::link_mbps(l.bss.width, l.bss.vht, l.bss.he) : 54u;
+    return l.ht ? wlan::link_mbps(l.bss.width, l.bss.vht, l.bss.he, l.bss.eht) : 54u;
 }
 constexpr unsigned kTxPerPass = 32;
 
@@ -172,8 +172,7 @@ struct Search {
 void on_candidate(void *context, const wlan::Bss &bss, const uint8_t *ies, uint32_t size) noexcept {
     auto &s = *static_cast<Search *>(context);
     const ByteView ssid = s.request.ssid;
-    if (bss.ssid_len != ssid.count || !same_bytes(bss.ssid, ssid.bytes, ssid.count) ||
-        !band_flag(bss.band))
+    if (bss.ssid_len != ssid.count || !same_bytes(bss.ssid, ssid.bytes, ssid.count) || !band_flag(bss.band))
         return;
     const bool sae = s.password && wlan::joinable_sae(bss);
     /* A request for WPA3 is never answered with WPA2, and where both are allowed SAE wins. */
@@ -182,8 +181,7 @@ void on_candidate(void *context, const wlan::Bss &bss, const uint8_t *ies, uint3
     ScanBss seen{};
     for (unsigned i = 0; i < 6; ++i)
         seen.bssid[i] = bss.bssid[i];
-    seen.chanspec =
-        primary_scan_chanspec(bss.channel, band_flag(bss.band));
+    seen.chanspec = primary_scan_chanspec(bss.channel, band_flag(bss.band));
     const uint32_t rank = s.request.candidate_rank(seen);
     if (rank == UINT32_MAX) return;
     if (sae == s.sae && (rank > s.rank || (rank == s.rank && bss.signal <= s.n.found.signal))) return;
@@ -400,10 +398,13 @@ void join(Native &n, const Join &j) noexcept {
     klog("[Q8B-WIFI-NATIVE] associated (bssid=%04x wpa3=%u), waiting for the handshake\n",
          mac_tag(n.found.bssid), static_cast<unsigned>(n.link.proof));
     klog("[Q8B-WIFI-NATIVE] link: band=%s GHz channel=%u ap_ht=%u ap_wmm=%u ht=%u edca=%u ps_off=%u vht=%u "
-         "he=%u "
+         "he=%u eht=%u "
          "width=%u centre=%u\n",
-         n.found.band == wlan::kBand2g ? "2.4" : n.found.band == wlan::kBand5g ? "5" : "6", n.found.channel, n.found.ht, n.found.wmm, n.link.ht,
-         n.link.edca_sent, n.link.ps_off, n.link.ht && n.link.bss.vht, n.link.ht && n.link.bss.he,
+         n.found.band == wlan::kBand2g   ? "2.4"
+         : n.found.band == wlan::kBand5g ? "5"
+                                         : "6",
+         n.found.channel, n.found.ht, n.found.wmm, n.link.ht, n.link.edca_sent, n.link.ps_off,
+         n.link.ht && n.link.bss.vht, n.link.ht && n.link.bss.he, n.link.ht && n.link.bss.eht,
          20u << static_cast<unsigned>(n.link.bss.width), n.link.bss.centre);
     post_association(n, n.found.bssid, 0, 0);
     post_link_status(n, n.found.bssid, true, 0);

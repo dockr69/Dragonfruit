@@ -59,6 +59,9 @@ class Drivers(unittest.TestCase):
         self.run_scenario(self.parsers, "six")
         self.run_scenario(self.link, "six")
 
+    def test_eht(self) -> None:
+        self.run_scenario(self.parsers, "eht")
+
     def test_wide_channel_commands(self) -> None:
         self.run_scenario(self.link, "wide")
 

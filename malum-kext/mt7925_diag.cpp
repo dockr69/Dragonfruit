@@ -21,12 +21,13 @@ uint32_t word_at(const uint8_t *p) noexcept {
 }
 
 void count_rate(RateCount &c, uint8_t mode, uint8_t idx, uint8_t nss, uint8_t bw, bool sgi) noexcept {
-    const uint32_t m = mode == 0                 ? kRateCck
-                       : mode == 1               ? kRateOfdm
-                       : mode <= 3               ? kRateHt
-                       : mode == 4               ? kRateVht
-                       : mode >= 8 && mode <= 11 ? kRateHe
-                                                 : kRateOtherMode;
+    const uint32_t m = mode == 0                  ? kRateCck
+                       : mode == 1                ? kRateOfdm
+                       : mode <= 3                ? kRateHt
+                       : mode == 4                ? kRateVht
+                       : mode >= 8 && mode <= 11  ? kRateHe
+                       : mode >= 13 && mode <= 15 ? kRateEht
+                                                  : kRateOtherMode;
     ++c.mode[m];
     if (m == kRateOfdm) { /* the hardware's numbers of 6 to 54 Mbit/s */
         static constexpr uint8_t kHw[8] = {11, 15, 10, 14, 9, 13, 8, 12};

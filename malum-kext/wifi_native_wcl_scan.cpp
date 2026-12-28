@@ -27,7 +27,8 @@ unsigned wcl_primary_channel(uint16_t chanspec) noexcept {
 #else
     constexpr bool six = false;
 #endif
-    if ((band != 0 && band != 0xc000u && !six) || width < 2 || width > 5 || (band == 0 && width > 3)) return 0;
+    if ((band != 0 && band != 0xc000u && !six) || width < 2 || width > 5 || (band == 0 && width > 3))
+        return 0;
     const unsigned subchannels = 1u << (width - 2);
     if (sideband >= subchannels) return 0;
     const int primary = static_cast<int>(center + 4 * sideband) - static_cast<int>(2 * (subchannels - 1));

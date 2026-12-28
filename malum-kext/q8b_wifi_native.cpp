@@ -85,7 +85,6 @@ void announce_availability(Native &n) noexcept {
     kpi_IOLockLock(n.station.lock);
     bool announce = n.station.announce_pending && n.station.radio_up;
     n.station.announce_pending = false;
-    if (n.station.scan_pending && !n.scanner_announced) announce = n.scanner_announced = true;
     kpi_IOLockUnlock(n.station.lock);
     if (announce) (void)malum::wifi_native::native::publish_mac80211_availability(true);
 }
@@ -105,6 +104,10 @@ void step(Native &n) noexcept {
         kpi_IOLockLock(n.station.lock);
         const bool scanning = n.station.scan_pending;
         kpi_IOLockUnlock(n.station.lock);
+        if (scanning && !n.scanner_announced) {
+            n.scanner_announced = true;
+            (void)malum::wifi_native::native::publish_mac80211_availability(true);
+        }
         service_scan(n);
         if (scanning) {
             ++n.scans;
@@ -122,12 +125,13 @@ void worker(void *context) noexcept {
         station->radio_address[i] = n.link.own[i] = station->address[i];
     wait_for_bluetooth();
     /* malum_q8b_wifi_ht=1: 802.11n with block acks, and larger rings if the loader has room; 2: also ask for a
-     * block-ack session of our own; 3: and use wider channels and 802.11ac; 4: and 802.11ax */
+     * block-ack session of our own; 3: and use wider channels and 802.11ac; 4: and 802.11ax; 5: and 802.11be */
     int ht = 0;
-    const bool want_ht = kpi_PE_parse_boot_argn("malum_q8b_wifi_ht", &ht, sizeof(ht)) && ht >= 1 && ht <= 4;
+    const bool want_ht = kpi_PE_parse_boot_argn("malum_q8b_wifi_ht", &ht, sizeof(ht)) && ht >= 1 && ht <= 5;
     n.link.own_tx_ba = want_ht && ht >= 2;
     n.link.wide = want_ht && ht >= 3;
-    n.link.use_he = want_ht && ht == 4;
+    n.link.use_he = want_ht && ht >= 4;
+    n.link.use_eht = want_ht && ht == 5;
     int wpa3 = 0, six = 0;
     station->wpa3 = kpi_PE_parse_boot_argn("malum_wifi_wpa3", &wpa3, sizeof(wpa3)) && wpa3 == 1;
     /* malum_q8b_wifi_6g=1: also 6 GHz, which has only 802.11ax and WPA3 */

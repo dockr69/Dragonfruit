@@ -120,6 +120,7 @@ struct Link {
     bool own_tx_ba; /* also ask for a session of our own (malum_q8b_wifi_ht=2) */
     bool wide;      /* use the network's channel width and 802.11ac (malum_q8b_wifi_ht=3) */
     bool use_he;    /* and 802.11ax (malum_q8b_wifi_ht=4) */
+    bool use_eht;   /* and 802.11be (malum_q8b_wifi_ht=5) */
     struct {
         TxBa state;
         uint8_t dialog, tries;
