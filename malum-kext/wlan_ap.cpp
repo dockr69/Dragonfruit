@@ -179,4 +179,55 @@ uint32_t build_assoc_answer(uint8_t *out, const ApNetwork &net, const uint8_t ow
     return o.at;
 }
 
+void ap_rsn(uint8_t *out) noexcept {
+    (void)build_rsn(out);
+}
+
+namespace {
+constexpr uint8_t kSnap[6] = {0xaa, 0xaa, 0x03, 0x00, 0x00, 0x00};
+}
+
+uint32_t group_frame(uint8_t *out, uint32_t cap, const uint8_t own[6], const uint8_t *eth,
+                     uint32_t len) noexcept {
+    if (len < kEthHeader || (uint32_t(eth[12]) << 8 | eth[13]) < 0x600u) return 0;
+    const uint32_t body = len - 12; /* from the type on */
+    if (cap < kMacHeader + sizeof(kSnap) || body > cap - kMacHeader - sizeof(kSnap)) return 0;
+    Out o{out, 0};
+    o.byte(0x08), o.byte(0x42), o.byte(0), o.byte(0); /* data, from the DS, protected */
+    const uint8_t *const addresses[] = {eth, own, eth + 6};
+    for (const uint8_t *a : addresses)
+        for (int i = 0; i < 6; ++i)
+            o.byte(a[i]);
+    o.byte(0), o.byte(0); /* the card numbers it */
+    for (const uint8_t b : kSnap)
+        o.byte(b);
+    for (uint32_t i = 0; i < body; ++i)
+        o.byte(eth[12 + i]);
+    return o.at;
+}
+
+uint32_t station_to_ethernet(const uint8_t *f, uint32_t len, const uint8_t own[6], uint8_t *out,
+                             uint32_t cap) noexcept {
+    if (len < kMacHeader || (f[0] & 0x4c) != 0x08) return 0;                       /* data with a body */
+    if ((f[1] & 0x07) != 0x01 || (f[22] & 0x0f) || !same(f + 4, own, 6)) return 0; /* to the DS, whole */
+    uint32_t at = kMacHeader;
+    if (f[0] & 0x80) {
+        if (len - at < 2 || (f[at] & 0x80)) return 0;
+        at += 2;
+        if (f[1] & 0x80) at += 4; /* HT control */
+    }
+    if (f[1] & 0x40) at += 8; /* a CCMP header the card left in */
+    if (len < at || len - at < 8 || !same(f + at, kSnap, 6)) return 0;
+    const uint32_t body = len - at - 6; /* from the type on */
+    if (cap < 12 || body > cap - 12) return 0;
+    Out o{out, 0};
+    const uint8_t *const addresses[] = {f + 16, f + 10}; /* to, from */
+    for (const uint8_t *a : addresses)
+        for (int i = 0; i < 6; ++i)
+            o.byte(a[i]);
+    for (uint32_t i = 0; i < body; ++i)
+        o.byte(f[at + 6 + i]);
+    return o.at;
+}
+
 } // namespace malum::wlan

@@ -64,6 +64,17 @@ class Drivers(unittest.TestCase):
         r = subprocess.run([exe], capture_output=True, text=True, timeout=120)
         self.assertEqual((r.returncode, r.stdout), (0, "authenticator: OK\n"), r.stderr)
 
+    def test_access_point(self) -> None:
+        exe = str(Path(self.tmp.name) / "access_point")
+        subprocess.run([sys.executable, str(ROOT / "malum-kext/gen_vma2_kpi.py"), "--synthetic", "--out-dir",
+                        self.tmp.name], capture_output=True, check=True)
+        build(exe, "tests/mt7925_ap_driver.cpp",
+              [*CARD, "malum-kext/mt7925_sta.cpp", "malum-kext/mt7925_diag.cpp", "malum-kext/mt7925_ap.cpp",
+               "malum-kext/wlan_ap.cpp", "malum-kext/wlan_authenticator.cpp", "malum-kext/wifi_native_wpa2.cpp",
+               "malum-kext/wifi_native_sae.cpp"], ["-I", self.tmp.name])
+        r = subprocess.run([exe], capture_output=True, text=True, timeout=120)
+        self.assertEqual((r.returncode, r.stdout), (0, "access point: OK\n"), r.stderr)
+
     def test_beacons_and_security_types(self):
         self.run_scenario(self.parsers, "beacons")
 

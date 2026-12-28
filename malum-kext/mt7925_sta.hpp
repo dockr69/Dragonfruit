@@ -36,14 +36,19 @@ Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bo
 Err sta_rx_ba(Dev &dev, uint8_t tid, uint16_t ssn, uint16_t window) noexcept;
 /* The card aggregates our frames of `tid` from `ssn`, `window` at most (mt7925_mcu_uni_tx_ba); off: stops. */
 Err sta_tx_ba(Dev &dev, uint8_t tid, uint16_t ssn, uint16_t window, bool on) noexcept;
-Err sta_remove(Dev &dev) noexcept;
+Err sta_remove(Dev &dev, uint8_t wlan = kWlanPeer) noexcept;
+/* As an access point: the record `wlan` for a station at `mac`, new before its association and with its number after
+ * it; 802.11a or g rates only. */
+Err ap_client_update(Dev &dev, uint8_t band, uint8_t wlan, const uint8_t mac[6], uint16_t aid, bool wmm,
+                     bool associated) noexcept;
 /* The access point's channel access parameters, after the association (mt7925_mcu_set_tx). */
 Err set_edca(Dev &dev, const wlan::Edca (&ac)[4]) noexcept;
 /* No power saving: the access point is not to hold frames back for us (mt7925_mcu_uni_bss_ps). */
 Err set_power_save_off(Dev &dev) noexcept;
-/* A CCMP key: the pairwise one for the access point, or the group key `index` 1..3. */
+/* A CCMP key: the pairwise one for the other side at `bssid`, whose record is `wlan`, or the group key `index`
+ * 1..3. */
 Err set_key(Dev &dev, const uint8_t bssid[6], bool pairwise, uint8_t index, const uint8_t key[16],
-            const uint8_t rsc[6]) noexcept;
+            const uint8_t rsc[6], uint8_t wlan = kWlanPeer) noexcept;
 /* Stay on the network's channel while joining; the card grants it with an event. */
 Err roc_acquire(Dev &dev, const wlan::Bss &bss, uint32_t duration_ms) noexcept;
 Err roc_abort(Dev &dev) noexcept;
@@ -63,10 +68,14 @@ struct Tx {
     uint32_t since_probe;
 };
 /* An 802.11 management frame at the basic rate `rate`. */
-Err send_mgmt(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint8_t rate) noexcept;
+Err send_mgmt(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint8_t rate,
+              uint8_t wlan = kWlanPeer) noexcept;
+/* An 802.11 data frame from an access point to all its stations, which the card encrypts with the group key. */
+Err send_group_data(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint8_t rate) noexcept;
 /* An Ethernet frame to the access point; `protect` once the pairwise key is in, `qos` as an 802.11n station.
  * kNoBuffer: try again later. */
-Err send_data(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, bool protect, bool qos = false) noexcept;
+Err send_data(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, bool protect, bool qos = false,
+              uint8_t wlan = kWlanPeer) noexcept;
 /* A "frames are done" notice from the card (packet type 6); false if the buffer is something else. */
 bool tx_done(Tx &tx, const uint8_t *buf, uint32_t len) noexcept;
 /* One tick of time: buffers the card has kept for `limit` ticks are taken back. */

@@ -378,15 +378,45 @@ Err set_power_save_off(Dev &dev) noexcept {
     return uni(dev, kUniBssInfo, req, sizeof(req));
 }
 
-Err sta_remove(Dev &dev) noexcept {
-    Record r = sta_record(dev, kWlanPeer, 0);
+Err ap_client_update(Dev &dev, uint8_t band, uint8_t wlan, const uint8_t mac[6], uint16_t aid, bool wmm,
+                     bool associated) noexcept {
+    const bool g = band == wlan::kBand2g;
+    Record r = sta_record(dev, wlan, 0);
+    if (uint8_t *p = r.add(0, 16)) {
+        put32(p, kInfraStation);
+        p[4] = 2; /* port secure, as Linux says it for every enabled station */
+        p[5] = wmm;
+        put16(p + 6, aid);
+        copy(p + 8, mac, 6);
+        put16(p + 14, associated ? 1u : 3u); /* version, and new */
+    }
+    if (uint8_t *p = r.add(0x15, 8)) {
+        put16(p, g ? 0xfu : 0x15u); /* basic rates */
+        p[2] = g ? 1 | 2 : 8;       /* HR-DSSS and ERP, or OFDM */
+    }
+    if (uint8_t *p = r.add(1, 12)) put16(p, g ? 0x3fcfu : 0x3fc0u); /* legacy rates */
+    if (uint8_t *p = r.add(7, 12)) p[0] = associated ? 2 : 0;
+    if (associated)
+        if (uint8_t *p = r.add(0x20, 24)) { /* one link */
+            copy(p, mac, 6);
+            put16(p + 6, wlan);
+            put16(p + 10, wlan);
+            p[12] = 1;
+            put16(p + 16, wlan);
+        }
+    if (uint8_t *p = r.add(0x2b, 4)) p[0] = 1; /* from the DS; the card translates headers */
+    return r.send(dev, kUniStaRec);
+}
+
+Err sta_remove(Dev &dev, uint8_t wlan) noexcept {
+    Record r = sta_record(dev, wlan, 0);
     (void)r.add(0x25, 4);
     return r.send(dev, kUniStaRec);
 }
 
 Err set_key(Dev &dev, const uint8_t bssid[6], bool pairwise, uint8_t index, const uint8_t key[16],
-            const uint8_t rsc[6]) noexcept {
-    const uint8_t wlan = pairwise ? kWlanPeer : kWlanSelf;
+            const uint8_t rsc[6], uint8_t peer) noexcept {
+    const uint8_t wlan = pairwise ? peer : kWlanSelf;
     Record r = sta_record(dev, wlan, pairwise ? 0 : 0xe);
     if (uint8_t *p = r.add(0x27, 64)) {
         p[0] = 1; /* add */
@@ -429,10 +459,10 @@ Err roc_abort(Dev &dev) noexcept {
     return r.send(dev, kUniRoc);
 }
 
-Err send_mgmt(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint8_t rate) noexcept {
+Err send_mgmt(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint8_t rate, uint8_t wlan) noexcept {
     if (len < wlan::kMacHeader || len > kTxFrameBytes) return Err::kTooLong;
     uint32_t w[8];
-    txwi_common(w, len, kQueueMgmt, kWlanPeer);
+    txwi_common(w, len, kQueueMgmt, wlan);
     w[1] |= 2u << 14 | (wlan::kMacHeader / 2) << 16 | 1u << 31; /* 802.11 header, fixed rate */
     w[2] = ((frame[0] >> 2) & 3u) << 4 | ((frame[0] >> 4) & 0xfu); /* type and subtype */
     w[3] |= 1u << 28;                                           /* no block ack */
@@ -445,10 +475,22 @@ Err send_mgmt(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint8_t rate
     return queue(dev, tx, frame, len, w);
 }
 
-Err send_data(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, bool protect, bool qos) noexcept {
+Err send_group_data(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint8_t rate) noexcept {
+    if (len < wlan::kMacHeader || len > kTxFrameBytes) return Err::kTooLong;
+    uint32_t w[8];
+    txwi_common(w, len, kQueueBestEffort, kWlanSelf);
+    w[1] |= 2u << 14 | (wlan::kMacHeader / 2) << 16 | 1u << 31; /* 802.11 header, fixed rate */
+    w[2] = 2u << 4;                                             /* data */
+    w[3] |= 1u << 28 | 1u << 4 | 1u << 1; /* no block ack; to all (MT_TXD3_BCM); encrypted */
+    w[6] |= uint32_t(rate) << 16;
+    return queue(dev, tx, frame, len, w);
+}
+
+Err send_data(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, bool protect, bool qos,
+              uint8_t wlan) noexcept {
     if (len < wlan::kEthHeader || len > wlan::kEthMax) return Err::kTooLong;
     uint32_t w[8];
-    txwi_common(w, len, kQueueBestEffort, kWlanPeer);
+    txwi_common(w, len, kQueueBestEffort, wlan);
     if ((uint32_t(frame[12]) << 8 | frame[13]) >= 0x600u) w[1] |= 1u << 20; /* Ethernet II */
     w[2] = 2u << 4 | (qos ? 8u : 0u); /* data, or QoS data of TID 0 (mt7925_mac_write_txwi_8023) */
     if (protect) w[3] |= 1u << 1;

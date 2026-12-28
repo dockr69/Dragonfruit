@@ -52,5 +52,16 @@ uint32_t build_probe_answer(uint8_t *out, const ApNetwork &net, const uint8_t ow
 uint32_t build_auth_answer(uint8_t *out, const uint8_t own[6], const uint8_t to[6], uint16_t status) noexcept;
 uint32_t build_assoc_answer(uint8_t *out, const ApNetwork &net, const uint8_t own[6], const uint8_t to[6],
                             uint16_t status, uint16_t aid, bool wmm) noexcept;
+/* The RSN element of the beacon, kRsnElement bytes. */
+void ap_rsn(uint8_t *out) noexcept;
+
+/* An Ethernet frame to all stations as the 802.11 frame an access point sends, marked as encrypted; 0 if it does not
+ * fit into `cap` or is not Ethernet II. */
+uint32_t group_frame(uint8_t *out, uint32_t cap, const uint8_t own[6], const uint8_t *eth,
+                     uint32_t len) noexcept;
+/* A data frame of a station of network `own` as an Ethernet frame; 0 for everything else, for a piece of a frame
+ * and for an A-MSDU. */
+uint32_t station_to_ethernet(const uint8_t *frame, uint32_t len, const uint8_t own[6], uint8_t *out,
+                             uint32_t cap) noexcept;
 
 } // namespace malum::wlan
