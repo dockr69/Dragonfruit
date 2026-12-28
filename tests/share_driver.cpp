@@ -135,6 +135,9 @@ void own_wifi() { /* it joins the bridge, but is no LAN port and no uplink */
     for (const Step &s : plan_bridge(ports, false).steps)
         added += s.run.size() == 4 && s.run[2] == "addm" && s.run[3] == "en7";
     CHECK(added == 1);
+    ports.back().address = true; /* a station in another network */
+    CHECK(plan_bridge(ports, false).steps.empty() &&
+          plan_bridge(ports, false).error.find("en7") != std::string::npos);
     CHECK(!plan_bridge({ports[2], ports[4]}, false).error.empty() &&
           !plan_bridge({ports[1], ports[4]}, false).error.empty());
 }

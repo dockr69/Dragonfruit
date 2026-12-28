@@ -101,6 +101,32 @@ bool has_link(const std::string &bsd) {
     return up;
 }
 
+/* The driver as an access point; null without it, or for anybody but root. */
+io_connect_t open_wifi() {
+    const io_service_t service =
+        IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(MWQ_SERVICE));
+    io_connect_t c = IO_OBJECT_NULL;
+    if (service && IOServiceOpen(service, mach_task_self(), 0, &c) != KERN_SUCCESS) c = IO_OBJECT_NULL;
+    if (service) IOObjectRelease(service);
+    return c;
+}
+
+bool wifi_state(io_connect_t c, mwq_ap_state &s) {
+    size_t n = sizeof(s);
+    return IOConnectCallStructMethod(c, MWQ_AP_STATE, nullptr, 0, &s, &n) == KERN_SUCCESS && n == sizeof(s) &&
+           s.abi == MWQ_ABI;
+}
+
+/* Only our own network may join the bridge. The same driver can be a station in somebody else's. */
+bool own_network_on() {
+    const io_connect_t c = open_wifi();
+    if (!c) return false;
+    mwq_ap_state s{};
+    const bool on = wifi_state(c, s) && s.on;
+    IOServiceClose(c);
+    return on;
+}
+
 std::vector<Port> find_ports() {
     std::vector<Port> ports;
     io_iterator_t it = IO_OBJECT_NULL;
@@ -115,6 +141,7 @@ std::vector<Port> find_ports() {
         if (name) CFRelease(name);
         p.kind = kind_of(o);
         IOObjectRelease(o);
+        if (p.kind == Kind::kWifi && !own_network_on()) p.kind = Kind::kOther;
         if (p.name.empty() || p.kind == Kind::kOther) continue;
         p.link = has_link(p.name);
         p.dhcp = services && uses_dhcp(services, p.name);
@@ -202,22 +229,6 @@ bool bridge_text(std::string &out) {
 
 const char *kind_name(Kind k) {
     return k == Kind::kLan ? "LAN" : k == Kind::kUsb ? "USB-C" : "Wi-Fi";
-}
-
-/* The driver as an access point; null without it, or for anybody but root. */
-io_connect_t open_wifi() {
-    const io_service_t service =
-        IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(MWQ_SERVICE));
-    io_connect_t c = IO_OBJECT_NULL;
-    if (service && IOServiceOpen(service, mach_task_self(), 0, &c) != KERN_SUCCESS) c = IO_OBJECT_NULL;
-    if (service) IOObjectRelease(service);
-    return c;
-}
-
-bool wifi_state(io_connect_t c, mwq_ap_state &s) {
-    size_t n = sizeof(s);
-    return IOConnectCallStructMethod(c, MWQ_AP_STATE, nullptr, 0, &s, &n) == KERN_SUCCESS && n == sizeof(s) &&
-           s.abi == MWQ_ABI;
 }
 
 void wifi_status() {

@@ -43,6 +43,8 @@ inline Plan plan_bridge(const std::vector<Port> &ports, bool exists) {
     size_t lan = 0, usb = 0;
     for (const Port &p : ports) {
         if (p.kind == Kind::kOther) continue;
+        if (p.kind == Kind::kWifi && p.address)
+            return refuse(p.name + " has an address from a router; it is not the board's own network");
         /* the way back asks for DHCP again, which would replace an address set by hand */
         if (!p.dhcp) return refuse(p.name + " does not use DHCP; its address would be lost");
         members.push_back(&p);
