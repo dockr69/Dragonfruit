@@ -1,13 +1,14 @@
 /* See mt7925_ap.hpp. */
 #include "mt7925_ap.hpp"
 
+#include "mt7925_diag.hpp"
 #include "mt7925_rx.hpp"
 
 namespace malum::mt7925 {
 
 namespace {
 
-constexpr uint16_t kReasonLeaving = 3, kReasonInactive = 4, kReasonNotAuthenticated = 6,
+constexpr uint16_t kReasonLeaving = 3, kReasonInactive = 4, kReasonNotAuthenticated = 6, kStatusDeclined = 37,
                    kReasonHandshake = 15;
 /* What a new station is told about the group key's packet numbers. The card counts them and does not say where it is,
  * so this is 0: group frames sent before the station joined could be replayed to it. */
@@ -38,6 +39,22 @@ ApClient *find(Ap &ap, const uint8_t mac[6]) noexcept {
     return nullptr;
 }
 
+/* A management frame about an association, under the station's own record. */
+void to_station(Ap &ap, const ApClient &c, uint8_t *frame, uint32_t len) noexcept {
+    copy(frame + 16, ap.own, 6); /* the network's address, which is ours */
+    (void)send_mgmt(*ap.dev, ap.tx, frame, len, basic_rate(ap), record_of(ap, c));
+}
+
+/* No sessions: a station that starts, or one that is gone. */
+void forget_sessions(Ap &ap, ApClient &c) noexcept {
+    c.ht = false;
+    for (auto &a : c.ask)
+        a.pending = false;
+    if (c.ba.state == ApBa::kProbe) ap.tx.probe = false;
+    c.ba = {};
+    if (c.reorder) reorder_stop(*c.reorder, nullptr, nullptr);
+}
+
 void drop(Ap &ap, ApClient &c, uint16_t reason) noexcept { /* reason 0: it left by itself */
     if (c.state == ClientState::kFree) return;
     if (reason) {
@@ -48,6 +65,7 @@ void drop(Ap &ap, ApClient &c, uint16_t reason) noexcept { /* reason 0: it left 
     }
     (void)sta_remove(*ap.dev, record_of(ap, c));
     c.auth.reset();
+    forget_sessions(ap, c);
     c.state = ClientState::kFree;
 }
 
@@ -104,6 +122,54 @@ void take_data(Ap &ap, ApClient &c, const RxFrame &rx, const uint8_t *eth, uint3
     if (ap.host.data) ap.host.data(ap.host.ctx, eth, len);
 }
 
+struct Sorted {
+    Ap *ap;
+    ApClient *c;
+};
+void in_order(void *context, const RxFrame &rx) noexcept {
+    auto *s = static_cast<Sorted *>(context);
+    take_data(*s->ap, *s->c, rx, rx.data, rx.len);
+}
+
+/* Whether a frame may move the window of the station's session: the sequence number is not authenticated, so only a
+ * frame the card decrypted, with a new packet number, gets there. */
+bool may_reorder(const ApClient &c, const RxFrame &rx) noexcept {
+    if (!c.ht || !c.reorder->active || c.state != ClientState::kUp || !rx.has_sn || rx.tid || rx.key_id ||
+        rx.sec_mode != kCipherCcmpMcu || !rx.has_pn || rx.len < wlan::kEthHeader || rx.len > wlan::kEthMax)
+        return false;
+    uint64_t pn = 0;
+    for (const uint8_t b : rx.pn)
+        pn = pn << 8 | b;
+    return pn > c.pn[0];
+}
+
+/* The firmware heard a block-ack frame, which it may keep to itself. False: the buffer is no event. */
+bool firmware_event(Ap &ap, const uint8_t *buf, uint32_t len) noexcept {
+    RxFrame probe;
+    if (len < kEventHeader || parse_rx(buf, len, probe) || buf[3] >> 3 == 6) return false;
+    if (buf[37] || buf[kEventEid] != kEventBa) return true;
+    uint32_t at = 0;
+    for (BaEvent e{}; next_ba_event(buf + kEventHeader, len - kEventHeader, at, e);) {
+        const uint32_t i = uint32_t(e.wlan) - kWlanPeer;
+        if (i >= kApClients || e.tid >= 16 || !ap.client[i].ht) continue;
+        ApClient &c = ap.client[i];
+        if (e.news == BaNews::kRxAdd) c.ask[e.tid] = {true, e.dialog, e.ssn, e.window};
+        if (e.news == BaNews::kRxDelete) {
+            c.ask[e.tid].pending = false;
+            Sorted s{&ap, &c};
+            if (!e.tid) reorder_stop(*c.reorder, in_order, &s);
+        }
+    }
+    return true;
+}
+
+/* The number of the frame we asked the card about. */
+void note_status(Ap &ap, const uint8_t *buf, uint32_t len) noexcept {
+    for (ApClient &c : ap.client)
+        if (c.ba.state == ApBa::kProbe && c.ba.probing && !c.ba.have_sn)
+            c.ba.have_sn = tx_status_sn(buf, len, kTxsBaPid, c.ba.sn);
+}
+
 /* One received buffer. Sends no command: it may run while one waits for its answer. */
 void take(Ap &ap, const uint8_t *buf, uint32_t len) noexcept {
     if (tx_done(ap.tx, buf, len)) return;
@@ -116,8 +182,13 @@ void take(Ap &ap, const uint8_t *buf, uint32_t len) noexcept {
     }
     if (rx.header_translated) {
         const uint32_t i = uint32_t(rx.wlan_idx) - kWlanPeer;
-        if (i < kApClients && ap.client[i].state != ClientState::kFree)
-            take_data(ap, ap.client[i], rx, rx.data, rx.len);
+        if (i >= kApClients || ap.client[i].state == ClientState::kFree) return;
+        ApClient &c = ap.client[i];
+        Sorted s{&ap, &c};
+        if (may_reorder(c, rx))
+            reorder_push(*c.reorder, rx.sn, rx, in_order, &s);
+        else
+            take_data(ap, c, rx, rx.data, rx.len);
         return;
     }
     if (!management) {
@@ -140,7 +211,9 @@ void take(Ap &ap, const uint8_t *buf, uint32_t len) noexcept {
 }
 
 void stray(void *context, const uint8_t *buf, uint32_t len) noexcept {
-    (void)tx_done(static_cast<Ap *>(context)->tx, buf, len);
+    Ap &ap = *static_cast<Ap *>(context);
+    note_status(ap, buf, len);
+    if (!tx_done(ap.tx, buf, len)) (void)firmware_event(ap, buf, len);
 }
 
 /* Dev::spill */
@@ -165,8 +238,94 @@ ApClient *place(Ap &ap, const uint8_t mac[6]) noexcept {
     return best;
 }
 
-Err to_client(Ap &ap, const ApClient &c, const uint8_t *frame, uint32_t len, bool protect) noexcept {
-    return send_data(*ap.dev, ap.tx, frame, len, protect, c.wmm, record_of(ap, c));
+Err to_client(Ap &ap, ApClient &c, const uint8_t *frame, uint32_t len, bool protect) noexcept {
+    const bool ask = protect && c.ba.state == ApBa::kProbe && !c.ba.probing;
+    ap.tx.probe = ask;
+    const Err e = send_data(*ap.dev, ap.tx, frame, len, protect, c.wmm, record_of(ap, c));
+    ap.tx.probe = false;
+    if (e != Err::kOk) return e;
+    ++c.ba.frames;
+    if (ask)
+        c.ba.probing = true, c.ba.since = 0;
+    else
+        ++c.ba.since;
+    return e;
+}
+
+/* The station wants to aggregate: TID 0 is accepted, others are declined and arrive one by one. */
+void answer_addba(Ap &ap, ApClient &c, uint8_t tid) noexcept {
+    const auto a = c.ask[tid];
+    c.ask[tid].pending = false;
+    const uint32_t ours = ap.dev->rx_data.entries == kRxLargeEntries ? kBaSlots : kBaWindow;
+    const auto window = static_cast<uint16_t>(a.size && a.size < ours ? a.size : ours);
+    if (!tid) {
+        Sorted s{&ap, &c};
+        reorder_stop(*c.reorder, in_order, &s);
+        if (sta_rx_ba(*ap.dev, 0, a.ssn, window, record_of(ap, c)) != Err::kOk) return; /* asked again */
+        reorder_start(*c.reorder, a.ssn, window);
+        ++ap.rx_sessions;
+    }
+    uint8_t frame[wlan::kMgmtMax];
+    to_station(ap, c, frame,
+               wlan::build_addba_response(frame, ap.own, c.mac, a.dialog, tid, tid ? kStatusDeclined : 0,
+                                          tid ? 0 : window));
+}
+
+void ba_pause(ApClient &c) noexcept {
+    const uint8_t tries = c.ba.tries;
+    c.ba = {};
+    c.ba.tries = tries;
+    c.ba.wait_ms = kApBaPauseMs;
+}
+
+/* The station's answer to our request. */
+void ba_answer(Ap &ap, ApClient &c, const wlan::Request &r) noexcept {
+    if (c.ba.state != ApBa::kAsked || r.dialog != c.ba.dialog || r.tid) return;
+    const auto window = static_cast<uint16_t>(r.size && r.size < kBaSlots ? r.size : kBaSlots);
+    if (r.status || sta_tx_ba(*ap.dev, 0, c.ba.ssn, window, true, record_of(ap, c)) != Err::kOk) {
+        ++ap.ba_refused;
+        ba_pause(c);
+        return;
+    }
+    c.ba.state = ApBa::kOn;
+    c.ba.window = window;
+    ++ap.tx_sessions;
+}
+
+void ba_clock(Ap &ap, ApClient &c, uint32_t ms) noexcept {
+    auto &b = c.ba;
+    b.wait_ms -= ms < b.wait_ms ? ms : b.wait_ms;
+    switch (b.state) {
+    case ApBa::kIdle:
+        if (b.wait_ms || b.frames < kApBaAfter || b.tries >= kApBaTries) return;
+        for (const ApClient &other : ap.client) /* the card's answer does not say whose frame it was */
+            if (other.ba.state == ApBa::kProbe) return;
+        b.state = ApBa::kProbe;
+        b.probing = b.have_sn = false;
+        b.wait_ms = kApBaWaitMs;
+        return;
+    case ApBa::kProbe: {
+        if (!b.have_sn) {
+            if (!b.wait_ms) ++b.tries, ba_pause(c);
+            return;
+        }
+        b.ssn = static_cast<uint16_t>((b.sn + 1u + b.since) & 0xfffu); /* of the next frame the card gets */
+        if (!++ap.dialogs) ++ap.dialogs;
+        b.dialog = ap.dialogs;
+        uint8_t frame[wlan::kMgmtMax];
+        to_station(ap, c, frame,
+                   wlan::build_addba_request(frame, ap.own, c.mac, b.dialog, 0, kBaSlots, b.ssn));
+        ++b.tries;
+        b.state = ApBa::kAsked;
+        b.wait_ms = kApBaWaitMs;
+        return;
+    }
+    case ApBa::kAsked:
+        if (!b.wait_ms) ba_pause(c);
+        return;
+    case ApBa::kOn:
+        return;
+    }
 }
 
 void answer(Ap &ap, const wlan::Request &r) noexcept {
@@ -222,15 +381,18 @@ void answer(Ap &ap, const wlan::Request &r) noexcept {
             c->wmm = r.wmm;
             if (!c->auth.start(ap.pmk, ap.own, c->mac, r.rsn, r.rsn_len, rsn, sizeof(rsn), nonce, ap.gtk,
                                1) ||
-                ap_client_update(*ap.dev, ap.net.band, index, c->mac, aid, r.wmm, true) != Err::kOk)
+                ap_client_update(*ap.dev, ap.net.band, index, c->mac, aid, r.wmm, true,
+                                 r.ht ? &r : nullptr) != Err::kOk)
                 status = wlan::kStatusRefused;
         }
-        reply(wlan::build_assoc_answer(out, ap.net, ap.own, r.from, status, aid, r.wmm));
+        reply(wlan::build_assoc_answer(out, ap.net, ap.own, r.from, status, aid, r.wmm, r.ht));
         if (status) {
             refuse(status);
             drop(ap, *c, 0);
             return;
         }
+        forget_sessions(ap, *c);
+        c->ht = r.ht;
         c->state = ClientState::kHandshake;
         c->wait_ms = c->quiet_ms = 0;
         for (uint64_t &pn : c->pn)
@@ -240,6 +402,23 @@ void answer(Ap &ap, const wlan::Request &r) noexcept {
     }
     case wlan::Ask::kLeave:
         if (ApClient *const c = find(ap, r.from)) drop(ap, *c, 0);
+        return;
+    case wlan::Ask::kAddba:
+        if (ApClient *const c = find(ap, r.from); c && c->ht) c->ask[r.tid] = {true, r.dialog, r.ssn, r.size};
+        return;
+    case wlan::Ask::kAddbaAnswer:
+        if (ApClient *const c = find(ap, r.from); c && c->ht) ba_answer(ap, *c, r);
+        return;
+    case wlan::Ask::kDelba:
+        if (ApClient *const c = find(ap, r.from); c && c->ht && !r.tid) {
+            Sorted s{&ap, c};
+            if (r.initiator)
+                reorder_stop(*c->reorder, in_order, &s);
+            else if (c->ba.state == ApBa::kOn) {
+                (void)sta_tx_ba(*ap.dev, 0, c->ba.ssn, c->ba.window, false, record_of(ap, *c));
+                ba_pause(*c);
+            }
+        }
         return;
     }
 }
@@ -288,7 +467,15 @@ void clock(Ap &ap, ApClient &c, uint32_t ms) noexcept {
             drop(ap, c, kReasonHandshake);
         return;
     case ClientState::kUp:
-        if (c.quiet_ms >= kApQuietMs) drop(ap, c, kReasonInactive);
+        if (c.quiet_ms >= kApQuietMs) {
+            drop(ap, c, kReasonInactive);
+        } else if (c.ht) {
+            Sorted s{&ap, &c};
+            for (uint8_t tid = 0; tid < 16; ++tid)
+                if (c.ask[tid].pending) answer_addba(ap, c, tid);
+            reorder_age(*c.reorder, ms, in_order, &s);
+            ba_clock(ap, c, ms);
+        }
         return;
     }
 }
@@ -298,15 +485,19 @@ void clock(Ap &ap, ApClient &c, uint32_t ms) noexcept {
 Err ap_start(Ap &ap, const wlan::ApNetwork &net, const uint8_t pmk[32]) noexcept {
     uint8_t body[wlan::kApBodyMax];
     uint32_t tim_at = 0;
-    const uint32_t len = wlan::build_beacon_body(body, net, tim_at);
+    wlan::ApNetwork offered = net;
+    offered.ht = ap.reorder != nullptr;
+    const uint32_t len = wlan::build_beacon_body(body, offered, tim_at);
     if (!len || !ap.host.random) return Err::kTooLong;
     if (ap.on) return Err::kNotReady;
-    ap.net = net;
+    ap.net = offered;
     copy(ap.pmk, pmk, sizeof(ap.pmk));
     ap.host.random(ap.gtk, sizeof(ap.gtk));
     ap.requests = ap.eapols = 0;
     for (ApClient &c : ap.client)
-        c.auth.reset(), c.state = ClientState::kFree;
+        c.auth.reset(), c.state = ClientState::kFree,
+                        c.reorder = ap.reorder ? ap.reorder + (&c - ap.client) : nullptr,
+                        forget_sessions(ap, c);
     ap.dev->stray = stray;
     ap.dev->stray_context = &ap;
     ap.dev->spill = spill;
@@ -316,7 +507,7 @@ Err ap_start(Ap &ap, const wlan::ApNetwork &net, const uint8_t pmk[32]) noexcept
     Err e = remove_interface(*ap.dev, ap.own);
     if (e == Err::kOk) e = add_interface(*ap.dev, ap.own, true);
     if (e == Err::kOk) e = set_fixed_rates(ap.dev->io);
-    if (e == Err::kOk) e = ap_bss_update(*ap.dev, bss, ap.own, false);
+    if (e == Err::kOk) e = ap_bss_update(*ap.dev, bss, ap.own, offered.ht);
     if (e == Err::kOk) e = ap_beacon_times(*ap.dev, net.interval, net.dtim);
     if (e == Err::kOk) e = ap_group_update(*ap.dev);
     if (e == Err::kOk) e = set_key(*ap.dev, ap.own, false, 1, ap.gtk, nullptr);
@@ -347,7 +538,9 @@ bool ap_poll(Ap &ap, uint32_t elapsed_ms) noexcept {
             uint32_t len = 0;
             if (ring_receive(*ap.dev, *ring, buf, kRxBufBytes, len, 0) != Err::kOk) break;
             any = true;
-            take(ap, buf, len < kRxBufBytes ? len : kRxBufBytes);
+            if (len > kRxBufBytes) len = kRxBufBytes;
+            note_status(ap, buf, len);
+            if (ring != &ap.dev->rx_mcu || !firmware_event(ap, buf, len)) take(ap, buf, len);
         }
     for (uint32_t i = 0; i < elapsed_ms && i < kApTxLimitMs; ++i)
         tx_age(ap.tx, kApTxLimitMs);
@@ -381,7 +574,7 @@ Err ap_send(Ap &ap, const uint8_t *frame, uint32_t len) noexcept {
     if (!ap.on) return e;
     if (frame[0] & 1u) {
         if (ap_joined(ap)) e = send_group(ap, frame, len);
-    } else if (const ApClient *const c = find(ap, frame); c && c->state == ClientState::kUp) {
+    } else if (ApClient *const c = find(ap, frame); c && c->state == ClientState::kUp) {
         e = to_client(ap, *c, frame, len, true);
     }
     if (e == Err::kOk) ++ap.sent;

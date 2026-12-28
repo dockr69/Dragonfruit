@@ -23,10 +23,11 @@ struct World {
     Fake f;
     Dev d;
     Ap ap{};
+    std::vector<Reorder> reorder;
     std::vector<std::pair<uint16_t, Bytes>> uni;
     std::vector<Sent> sent;
     std::vector<Bytes> up;
-    World() {
+    explicit World(bool ht = false) : reorder(ht ? kApClients : 0) {
         f.on_uni = [this](const Bytes &m) {
             const uint16_t cid = static_cast<uint16_t>(m[34] | m[35] << 8);
             uni.push_back({cid, Bytes(m.begin() + kUniHeader, m.end())});
@@ -44,6 +45,7 @@ struct World {
         d = make(f);
         CHECK(wfsys_reset(d.io) == Err::kOk && dma_start(d) == Err::kOk);
         ap.dev = &d;
+        ap.reorder = ht ? reorder.data() : nullptr;
         memcpy(ap.own, kOwn, 6);
         ap.host = {
             this,
@@ -76,6 +78,7 @@ struct Sta {
     Supplicant wpa;
     uint64_t pn = 0;
     uint8_t wlan = 0; /* the card's record */
+    bool ht = false;
     Sta(World &world, uint8_t n) : w(world), mac{2, 0, 0, 0, 1, n} {}
     void auth() {
         uint8_t f[wlan::kMgmtMax];
@@ -88,7 +91,8 @@ struct Sta {
         const auto n = World::net();
         b.band = 1, b.channel = 6, b.ssid_len = n.ssid_len;
         memcpy(b.ssid, n.ssid, b.ssid_len), memcpy(b.bssid, kOwn, 6);
-        w.air(f, wlan::build_assoc(f, mac, b));
+        uint32_t len = wlan::build_assoc(f, mac, b, ht);
+        w.air(f, len);
         w.poll();
     }
     /* a data frame, as the card hands it over */
@@ -217,6 +221,123 @@ void joins_and_talks() {
     CHECK(w.sent.size() == quiet && w.ap.client[0].state == ClientState::kFree);
 }
 
+/* 802.11n: both block-ack sessions of a station, and what may move their windows */
+void aggregates() {
+    static World w(true);
+    Sta a(w, 1), old(w, 2);
+    a.ht = true;
+    a.join(), old.join();
+    ApClient &c = w.ap.client[0];
+    CHECK(c.ht && !w.ap.client[1].ht);
+    CHECK(w.records(a.wlan, 9) >= 1 &&
+          !w.records(old.wlan, 9)); /* HT in the record of the one, not the other */
+    const auto ba_records = [&](uint8_t wlan, uint8_t type) {
+        std::vector<Bytes> v;
+        for (const auto &[cid, p] : w.uni)
+            if (cid == kUniStaRec && p[1] == wlan && p[8] == 6 && p[13] == type) v.push_back(p);
+        return v;
+    };
+    const auto action = [&](const Sta &from, const Bytes &body) {
+        Bytes f = {0xd0, 0, 0, 0};
+        f.insert(f.end(), kOwn, kOwn + 6);
+        f.insert(f.end(), from.mac, from.mac + 6);
+        f.insert(f.end(), kOwn, kOwn + 6);
+        f.insert(f.end(), 2, 0);
+        f.insert(f.end(), body.begin(), body.end());
+        w.air(f.data(), static_cast<uint32_t>(f.size()));
+        w.poll();
+    };
+    const auto ask = [&](const Sta &from, uint8_t tid, uint16_t ssn) {
+        const uint16_t p = static_cast<uint16_t>(2 | tid << 2 | 64 << 6), q = static_cast<uint16_t>(ssn << 4);
+        action(from, {3, 0, 7, static_cast<uint8_t>(p), static_cast<uint8_t>(p >> 8), 0, 0,
+                      static_cast<uint8_t>(q), static_cast<uint8_t>(q >> 8)});
+    };
+    const auto numbered = [&](uint16_t sn, uint64_t pn, bool sealed = true) {
+        Bytes v = rx_buffer(a.eth(kOwn, static_cast<uint8_t>(sn)), 6, -50, 5 | 1u << 3, 2, a.wlan,
+                            sealed ? 4 : 0, true, pn);
+        v[32] = 0x88, v[33] = 0x01; /* group 4 is first: frame control, ..., sequence and QoS control */
+        v[40] = static_cast<uint8_t>(sn << 4), v[41] = static_cast<uint8_t>(sn >> 4);
+        CHECK(w.f.receive(kRxqData, v));
+        w.poll();
+    };
+    /* what it sends */
+    size_t before = w.sent.size();
+    ask(old, 0, 1);
+    CHECK(w.sent.size() == before && !w.ap.rx_sessions); /* not an 802.11n station */
+    ask(a, 5, 1);
+    CHECK(w.sent.back().frame[27] == 37 && !c.reorder->active); /* another TID is declined */
+    ask(a, 0, 100);
+    const Bytes yes = w.sent.back().frame;
+    CHECK(yes[24] == 3 && yes[25] == 1 && yes[26] == 7 && !yes[27] && !memcmp(&yes[4], a.mac, 6) &&
+          w.sent.back().wlan() == a.wlan);
+    CHECK(c.reorder->active && c.reorder->head == 100 && w.ap.rx_sessions == 1);
+    CHECK(ba_records(a.wlan, 2).size() == 1 && ba_records(old.wlan, 2).empty());
+    numbered(101, 11), numbered(102, 12);
+    CHECK(w.up.empty());
+    numbered(3000, 900, false); /* in the clear: moves nothing */
+    CHECK(w.up.empty() && c.reorder->head == 100);
+    numbered(100, 10);
+    CHECK(w.up.size() == 3 && w.up[0] == a.eth(kOwn, 100) && w.up[2] == a.eth(kOwn, 102));
+    numbered(3000, 12); /* an old packet number moves nothing either */
+    CHECK(w.up.size() == 3 && c.reorder->head == 103);
+    numbered(104, 14);
+    w.poll(kReorderWaitMs), w.poll(kReorderWaitMs);
+    CHECK(w.up.size() == 4 && c.reorder->head == 105); /* the gap is given up */
+
+    /* what we send */
+    Bytes down = a.eth(a.mac, 5);
+    memcpy(&down[6], kOwn, 6);
+    const auto send = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            CHECK(ap_send(w.ap, down.data(), static_cast<uint32_t>(down.size())) == Err::kOk);
+            w.poll();
+        }
+    };
+    const auto status = [&](uint16_t sn) {
+        Bytes b;
+        word(b, 48), word(b, 0), word(b, 0), word(b, 0);
+        for (uint32_t v :
+             {0u, uint32_t{sn} << 20, uint32_t{a.wlan} << 16, uint32_t{kTxsBaPid} << 24, 0u, 0u, 0u, 0u})
+            word(b, v);
+        CHECK(w.f.receive(kRxqMcu, b));
+        w.poll();
+    };
+    const auto answer = [&](uint8_t dialog, uint8_t code) {
+        action(a, {3, 1, dialog, code, 0, 2, 32 << 6 >> 8, 0, 0});
+    };
+    for (uint32_t i = 0; c.ba.state == ApBa::kIdle && i < kApBaAfter; ++i)
+        send(1);
+    CHECK(c.ba.state == ApBa::kProbe);
+    send(3); /* the first asks for its status, two follow */
+    CHECK(c.ba.probing && !c.ba.have_sn);
+    status(4094);
+    const Bytes req = w.sent.back().frame;
+    CHECK(c.ba.state == ApBa::kAsked && req[24] == 3 && req[25] == 0 && w.sent.back().wlan() == a.wlan);
+    CHECK((req[31] | req[32] << 8) >> 4 == 1); /* 4095 and 0 went behind it */
+    answer(static_cast<uint8_t>(req[26] + 1), 0);
+    CHECK(c.ba.state == ApBa::kAsked && !w.ap.tx_sessions); /* not the answer to our request */
+    answer(req[26], 0);
+    CHECK(c.ba.state == ApBa::kOn && c.ba.window == 32 && w.ap.tx_sessions == 1);
+    CHECK(ba_records(a.wlan, 1).size() == 1);
+    action(old, {3, 2, 0, 0, 0, 0});
+    CHECK(c.ba.state == ApBa::kOn); /* another station cannot end it */
+    action(a, {3, 2, 0, 0, 0, 0});
+    CHECK(c.ba.state == ApBa::kIdle && c.ba.wait_ms && ba_records(a.wlan, 1).size() == 2);
+    /* refused, and never answered: it stops asking */
+    for (uint32_t i = 0; i < 3 * kApBaTries; ++i) {
+        w.poll(kApBaPauseMs), send(static_cast<int>(kApBaAfter) + 1);
+        if (c.ba.state == ApBa::kProbe) status(50);
+        if (c.ba.state == ApBa::kAsked && i % 2) answer(c.ba.dialog, 37);
+        w.poll(kApBaWaitMs);
+    }
+    CHECK(c.ba.tries == kApBaTries && c.ba.state == ApBa::kIdle && w.ap.ba_refused >= 1);
+    /* gone: nothing of the sessions stays */
+    uint8_t f[wlan::kMgmtMax];
+    w.air(f, wlan::build_deauth(f, a.mac, kOwn, 3));
+    w.poll();
+    CHECK(!c.ht && !c.reorder->active && !c.ba.tries);
+}
+
 void raw_frames() { /* the same handshake where the card did not translate the header */
     static World w;
     Sta a(w, 1);
@@ -320,16 +441,17 @@ void control_interface() {
 }
 
 void noise() {
-    static World w;
+    static World w(true);
     Sta a(w, 1);
+    a.ht = true;
     a.join();
     srand(1);
     for (int i = 0; i < 30000; ++i) {
         Bytes z(static_cast<size_t>(24 + rand() % 200));
         for (auto &c : z)
             c = static_cast<uint8_t>(rand());
-        static const uint8_t kKinds[] = {0x00, 0x08, 0x40, 0x88, 0xb0, 0xc0};
-        z[0] = kKinds[rand() % 6], z[1] &= 1;
+        static const uint8_t kKinds[] = {0x00, 0x08, 0x40, 0x88, 0xb0, 0xc0, 0xd0};
+        z[0] = kKinds[rand() % 7], z[1] &= 1;
         memcpy(&z[4], kOwn, 6), memcpy(&z[16], kOwn, 6), z[10] = 2;
         CHECK(w.f.receive(kRxqData, rx_buffer(z, 6, -50, static_cast<uint32_t>(rand() % 16), 2,
                                               static_cast<uint32_t>(rand() % 6), rand() % 2 ? 4 : 0,
@@ -345,6 +467,7 @@ void noise() {
 int main() {
     starts();
     joins_and_talks();
+    aggregates();
     raw_frames();
     failures();
     control_interface();

@@ -5,7 +5,8 @@ namespace malum::wlan {
 
 namespace {
 
-constexpr uint8_t kSsid = 0, kRates = 1, kMoreRates = 50, kRsn = 48, kVendor = 221;
+constexpr uint8_t kSsid = 0, kRates = 1, kMoreRates = 50, kRsn = 48, kVendor = 221, kHtCapability = 45,
+                  kHtOperation = 61;
 
 bool same(const uint8_t *a, const uint8_t *b, uint32_t n) noexcept {
     for (uint32_t i = 0; i < n; ++i)
@@ -47,6 +48,14 @@ constexpr uint8_t k5g[] = {0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c};
 constexpr uint8_t kWmm[] = {0x00, 0x50, 0xf2, 2, 1,    1,    0,    0, 0x03, 0xa4, 0,    0,
                             0x27, 0xa4, 0,    0, 0x42, 0x43, 0x5e, 0, 0x62, 0x32, 0x2f, 0};
 
+/* What our own station says of itself in 20 MHz (wlan_frames.cpp): short guard interval, no power saving of streams,
+ * MCS 0 to 15, A-MPDU up to 32 KiB with 2 us between frames; and the network's channel. */
+void add_ht(Out &o, const ApNetwork &n) noexcept {
+    uint8_t cap[26] = {0x2c, 0, 0x12, 0xff, 0xff}, operation[22] = {n.channel};
+    o.element(kHtCapability, cap, sizeof(cap));
+    o.element(kHtOperation, operation, sizeof(operation));
+}
+
 } // namespace
 
 bool ap_valid(const ApNetwork &n) noexcept {
@@ -75,6 +84,7 @@ uint32_t build_beacon_body(uint8_t *out, const ApNetwork &n, uint32_t &tim_at) n
         o.element(50, k2gMore, sizeof(k2gMore));
     }
     o.at += build_rsn(out + o.at);
+    if (n.ht) add_ht(o, n);
     o.element(221, kWmm, sizeof(kWmm));
     return o.at;
 }
@@ -128,9 +138,31 @@ Request parse_request(const uint8_t *f, uint32_t len, const uint8_t own[6], cons
         }
         for (uint32_t at = 0; at + 2 <= left && at + 2 + ies[at + 1] <= left; at += 2u + ies[at + 1])
             if (ies[at] == kVendor && ies[at + 1] >= 5 && same(ies + at + 2, kWmm, 4)) r.wmm = true;
+        const uint8_t *const ht = find_element(ies, left, kHtCapability, n);
+        if (net.ht && r.wmm && ht && n >= 26) {
+            r.ht = true;
+            r.ht_capability = static_cast<uint16_t>(ht[0] | ht[1] << 8);
+            r.ht_ampdu = ht[2], r.ht_mcs[0] = ht[3], r.ht_mcs[1] = ht[4];
+        }
         r.kind = Ask::kAssoc;
     } else if (kind == 10 || kind == 12) {
         r.kind = Ask::kLeave;
+    } else if (kind == 13 && size >= 6 && body[0] == 3) { /* block ack; no A-MSDU, immediate */
+        const auto parameters = [&r](uint16_t v) {
+            r.tid = (v >> 2) & 15u, r.size = v >> 6;
+            return (v & 2u) != 0;
+        };
+        if (body[1] == 0 && size >= 9 && parameters(word(3))) {
+            r.dialog = body[2], r.ssn = word(7) >> 4;
+            r.kind = Ask::kAddba;
+        } else if (body[1] == 1 && size >= 9) {
+            r.dialog = body[2], r.status = word(3);
+            if (!parameters(word(5)) && !r.status) r.status = kStatusRefused;
+            r.kind = Ask::kAddbaAnswer;
+        } else if (body[1] == 2) {
+            r.initiator = word(2) & 0x800u, r.tid = static_cast<uint8_t>(word(2) >> 12);
+            r.kind = Ask::kDelba;
+        }
     }
     return r.kind == Ask::kNone ? kNothing : r;
 }
@@ -169,12 +201,13 @@ uint32_t build_auth_answer(uint8_t *out, const uint8_t own[6], const uint8_t to[
 }
 
 uint32_t build_assoc_answer(uint8_t *out, const ApNetwork &net, const uint8_t own[6], const uint8_t to[6],
-                            uint16_t status, uint16_t aid, bool wmm) noexcept {
+                            uint16_t status, uint16_t aid, bool wmm, bool ht) noexcept {
     const bool g = net.band == kBand2g;
     Out o = answer(out, 0x10, own, to);
     two(o, g ? 0x0431 : 0x0011), two(o, status), two(o, status ? 0 : aid | 0xc000);
     o.element(kRates, g ? k2g : k5g, 8);
     if (g) o.element(kMoreRates, k2gMore, sizeof(k2gMore));
+    if (ht) add_ht(o, net);
     if (wmm) o.element(kVendor, kWmm, sizeof(kWmm));
     return o.at;
 }

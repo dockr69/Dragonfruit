@@ -80,6 +80,7 @@ void run(void *) noexcept {
             /* on the heap: the kext's static memory is small */
             if (auto *ap = kheap::array<mt::Ap>(1)) {
                 ap->dev = &g_dev;
+                ap->reorder = kheap::array<mt::Reorder>(mt::kApClients); /* without it: no 802.11n */
                 for (int i = 0; i < 6; ++i)
                     ap->own[i] = g_cap.mac[i];
                 if (net::start(*ap)) {

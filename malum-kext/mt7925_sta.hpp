@@ -3,6 +3,7 @@
  * descriptor as in Linux mt76 (mt7925/mcu.c, mac.c, mt76_connac_mcu.c); not yet seen on this board. Host-tested
  * (tests/mt7925_link_driver.cpp). */
 #include "mt7925_radio.hpp"
+#include "wlan_ap.hpp"
 
 namespace malum::mt7925 {
 
@@ -33,14 +34,15 @@ Err bss_channel(Dev &dev, const wlan::Bss &bss, bool ht) noexcept;
 /* The record for the access point: before authentication, and again once associated. */
 Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bool ht = false) noexcept;
 /* The card acknowledges the access point's aggregates of `tid`, up to `window` frames from `ssn`. */
-Err sta_rx_ba(Dev &dev, uint8_t tid, uint16_t ssn, uint16_t window) noexcept;
+Err sta_rx_ba(Dev &dev, uint8_t tid, uint16_t ssn, uint16_t window, uint8_t wlan = kWlanPeer) noexcept;
 /* The card aggregates our frames of `tid` from `ssn`, `window` at most (mt7925_mcu_uni_tx_ba); off: stops. */
-Err sta_tx_ba(Dev &dev, uint8_t tid, uint16_t ssn, uint16_t window, bool on) noexcept;
+Err sta_tx_ba(Dev &dev, uint8_t tid, uint16_t ssn, uint16_t window, bool on,
+              uint8_t wlan = kWlanPeer) noexcept;
 Err sta_remove(Dev &dev, uint8_t wlan = kWlanPeer) noexcept;
 /* As an access point: the record `wlan` for a station at `mac`, new before its association and with its number after
- * it; 802.11a or g rates only. */
+ * it; `ht`: what an 802.11n station said of itself, null for one with 802.11a or g rates only. */
 Err ap_client_update(Dev &dev, uint8_t band, uint8_t wlan, const uint8_t mac[6], uint16_t aid, bool wmm,
-                     bool associated) noexcept;
+                     bool associated, const wlan::Request *ht = nullptr) noexcept;
 /* The access point's channel access parameters, after the association (mt7925_mcu_set_tx). */
 Err set_edca(Dev &dev, const wlan::Edca (&ac)[4]) noexcept;
 /* No power saving: the access point is not to hold frames back for us (mt7925_mcu_uni_bss_ps). */

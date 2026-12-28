@@ -319,7 +319,7 @@ bool attach() noexcept {
 void run_ap() noexcept {
     uint32_t busy = 0, waited = kIdleMs, since = 0;
     bool up = false;
-    uint32_t joined = 0, refused = 0, wrong = 0;
+    uint32_t joined = 0, refused = 0, wrong = 0, sessions = 0;
     for (;;) {
         kpi_IOLockLock(g_lock);
         if (g_quiesced) {
@@ -332,12 +332,16 @@ void run_ap() noexcept {
         const bool input = g_input, wake = g_stalled && g_ap->tx.in_card != held, on = g_ap->on;
         if (wake) g_stalled = false;
         since += waited;
-        const bool news = since >= kReportMs && (g_ap->joined != joined || g_ap->refused != refused ||
-                                                 g_ap->wrong_password != wrong);
-        const uint32_t here = mt::ap_joined(*g_ap), probes = g_ap->probes, received = g_ap->delivered,
-                       sent = g_ap->sent, raw = g_ap->raw, dropped = g_ap->dropped,
-                       status = g_ap->last_status;
-        if (news) joined = g_ap->joined, refused = g_ap->refused, wrong = g_ap->wrong_password, since = 0;
+        const bool news =
+            since >= kReportMs && (g_ap->joined != joined || g_ap->refused != refused ||
+                                   g_ap->rx_sessions + g_ap->tx_sessions + g_ap->ba_refused != sessions ||
+                                   g_ap->wrong_password != wrong);
+        const uint32_t here = mt::ap_joined(*g_ap), received = g_ap->delivered, sent = g_ap->sent,
+                       raw = g_ap->raw, dropped = g_ap->dropped, status = g_ap->last_status,
+                       in = g_ap->rx_sessions, out = g_ap->tx_sessions, no = g_ap->ba_refused;
+        if (news)
+            joined = g_ap->joined, refused = g_ap->refused, wrong = g_ap->wrong_password,
+            sessions = in + out + no, since = 0;
         kpi_IOLockUnlock(g_lock);
 
         if (input) kpi_IONetworkInterface_flushInputQueue(g_iface);
@@ -350,8 +354,8 @@ void run_ap() noexcept {
         if (news)
             klog("[Q8B-WIFI] access point: %u stations; joined %u, refused %u (last status %u), wrong "
                  "password %u; "
-                 "searches %u, received %u, sent %u, dropped %u, not translated %u\n",
-                 here, joined, refused, status, wrong, probes, received, sent, dropped, raw);
+                 "received %u, sent %u, dropped %u, not translated %u; sessions in %u, out %u, refused %u\n",
+                 here, joined, refused, status, wrong, received, sent, dropped, raw, in, out, no);
         waited = busy ? kBusyMs : kIdleMs;
         if (busy) --busy;
         kpi_IOSleep(waited);

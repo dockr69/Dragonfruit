@@ -329,8 +329,9 @@ Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bo
 namespace {
 
 /* STA_REC_BA (mt7925_mcu_sta_ba): `type` 1 we send the aggregates, 2 we receive them. */
-Err sta_ba(Dev &dev, uint8_t tid, uint8_t type, bool on, uint16_t ssn, uint16_t window) noexcept {
-    Record r = sta_record(dev, kWlanPeer, 0);
+Err sta_ba(Dev &dev, uint8_t wlan, uint8_t tid, uint8_t type, bool on, uint16_t ssn,
+           uint16_t window) noexcept {
+    Record r = sta_record(dev, wlan, 0);
     if (uint8_t *p = r.add(6, 12)) {
         p[0] = tid;
         p[1] = type;
@@ -343,12 +344,12 @@ Err sta_ba(Dev &dev, uint8_t tid, uint8_t type, bool on, uint16_t ssn, uint16_t 
 
 } // namespace
 
-Err sta_rx_ba(Dev &dev, uint8_t tid, uint16_t ssn, uint16_t window) noexcept {
-    return sta_ba(dev, tid, 2, true, ssn, window);
+Err sta_rx_ba(Dev &dev, uint8_t tid, uint16_t ssn, uint16_t window, uint8_t wlan) noexcept {
+    return sta_ba(dev, wlan, tid, 2, true, ssn, window);
 }
 
-Err sta_tx_ba(Dev &dev, uint8_t tid, uint16_t ssn, uint16_t window, bool on) noexcept {
-    return sta_ba(dev, tid, 1, on, ssn, window);
+Err sta_tx_ba(Dev &dev, uint8_t tid, uint16_t ssn, uint16_t window, bool on, uint8_t wlan) noexcept {
+    return sta_ba(dev, wlan, tid, 1, on, ssn, window);
 }
 
 Err set_edca(Dev &dev, const wlan::Edca (&ac)[4]) noexcept {
@@ -379,7 +380,7 @@ Err set_power_save_off(Dev &dev) noexcept {
 }
 
 Err ap_client_update(Dev &dev, uint8_t band, uint8_t wlan, const uint8_t mac[6], uint16_t aid, bool wmm,
-                     bool associated) noexcept {
+                     bool associated, const wlan::Request *ht) noexcept {
     const bool g = band == wlan::kBand2g;
     Record r = sta_record(dev, wlan, 0);
     if (uint8_t *p = r.add(0, 16)) {
@@ -392,9 +393,18 @@ Err ap_client_update(Dev &dev, uint8_t band, uint8_t wlan, const uint8_t mac[6],
     }
     if (uint8_t *p = r.add(0x15, 8)) {
         put16(p, g ? 0xfu : 0x15u); /* basic rates */
-        p[2] = g ? 1 | 2 : 8;       /* HR-DSSS and ERP, or OFDM */
+        p[2] = static_cast<uint8_t>((g ? 1 | 2 : 8) | (ht ? 16 : 0)); /* HR-DSSS and ERP, or OFDM; HT */
+        if (ht) {
+            p[6] = ht->ht_ampdu & 3u; /* the longest A-MPDU it takes, and the spacing of the frames in it */
+            p[3] = ht->ht_ampdu & 0x1fu;
+        }
     }
-    if (uint8_t *p = r.add(1, 12)) put16(p, g ? 0x3fcfu : 0x3fc0u); /* legacy rates */
+    if (ht)
+        if (uint8_t *p = r.add(9, 4)) put16(p, ht->ht_capability);
+    if (uint8_t *p = r.add(1, 12)) {
+        put16(p, g ? 0x3fcfu : 0x3fc0u); /* legacy rates */
+        if (ht) p[2] = ht->ht_mcs[0], p[3] = ht->ht_mcs[1];
+    }
     if (uint8_t *p = r.add(7, 12)) p[0] = associated ? 2 : 0;
     if (associated)
         if (uint8_t *p = r.add(0x20, 24)) { /* one link */
