@@ -86,6 +86,7 @@ struct Fake {
         return uint32_t(p[3]) << 24 | uint32_t(p[2]) << 16 | uint32_t(p[1]) << 8 | p[0];
     }
 
+    std::string chip_text;
     void mcu_command(const std::vector<uint8_t> &m) {
         CHECK(m.size() >= kUniHeader);
         const uint32_t txd0 = le32(&m[0]), txd1 = le32(&m[4]);
@@ -97,6 +98,12 @@ struct Fake {
             m[36] != kCmdPatchFinish && m[36] != kCmdPatchSem) { /* uni: cid is 16 bits, seq at 39 */
             if (on_uni && ((m[34] | m[35] << 8) != kUniChipConfig)) return on_uni(m);
             CHECK((m[34] | m[35] << 8) == kUniChipConfig && m[43] == 0x6);
+            if (m[52] == 2) { /* a line of text, not answered */
+                CHECK(m.size() == kUniHeader + 336 && (m[54] | m[55] << 8) == 332);
+                chip_text = reinterpret_cast<const char *>(&m[64]);
+                CHECK(m[60] == chip_text.size() + 1);
+                return;
+            }
             CHECK(m.size() == kUniHeader + 8 && (m[52] | m[53] << 8) == kUniNicCapability && m[54] == 4);
             log.push_back("capability");
             std::vector<uint8_t> p = {3, 0, 0, 0};

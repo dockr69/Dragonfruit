@@ -59,6 +59,9 @@ class Drivers(unittest.TestCase):
         self.run_scenario(self.parsers, "six")
         self.run_scenario(self.link, "six")
 
+    def test_access_point_holds_frames_back(self) -> None:
+        self.run_scenario(self.link, "held")
+
     def test_eht(self) -> None:
         self.run_scenario(self.parsers, "eht")
 

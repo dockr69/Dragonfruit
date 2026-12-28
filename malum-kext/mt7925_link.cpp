@@ -246,6 +246,7 @@ void take(Link &l, const uint8_t *buf, uint32_t len, wlan::MgmtInfo *mgmt) noexc
         for (uint32_t i = 0; !l.bad && i < 16; ++i)
             l.first_bad[i / 4] = l.first_bad[i / 4] >> 8 | uint32_t(buf[i]) << 24;
         ++l.bad;
+        if (rx.len >= 6 && same(rx.header_translated ? rx.data : rx.data + 4, l.own, 6)) ++l.bad_to_us;
         if (l.diag) diag_error(*l.diag, rx);
         return;
     }
@@ -273,7 +274,10 @@ void take(Link &l, const uint8_t *buf, uint32_t len, wlan::MgmtInfo *mgmt) noexc
     if (rx.len >= wlan::kMacHeader && same(rx.data + 10, l.bss.bssid, 6)) {
         l.quiet_ms = 0;
         if (management && rx.has_signal) l.signal = rx.signal;
-        if (rx.data[0] == 0x80) ++l.heard;
+        if (rx.data[0] == 0x80) {
+            ++l.heard;
+            if (wlan::beacon_holds(rx.data, rx.len, l.aid)) l.held = true;
+        }
     }
     bool believed = true;
     if (management && wlan::robust(rx.data, rx.len) && same(rx.data + 10, l.bss.bssid, 6))
@@ -539,6 +543,7 @@ LinkFail associate(Link &l) noexcept {
     if (!exchange(l, frame, n, wlan::Mgmt::kAssoc, got)) return LinkFail::kNoAssoc;
     l.status = got.status;
     if (got.status || !got.aid || got.aid > 2007) return LinkFail::kAssocRefused;
+    l.aid = got.aid;
     l.ht = offer && (l.bss.six ? got.he : got.ht);
     l.bss.he = l.bss.he && got.he;
     l.bss.eht = l.bss.he && l.bss.eht && got.eht;
@@ -614,12 +619,15 @@ void join_bss(Link &l, const wlan::Bss &bss) noexcept {
     l.dev->stray_context = &l;
     l.dev->spill = spill;
     l.quiet_ms = 0;
+    l.aid = 0;
+    l.held = false;
     for (uint64_t &pn : l.pairwise_pn)
         pn = 0;
     l.mgmt_pn = 0;
     l.query = {};
     const LinkFail why = associate(l);
     (void)roc_abort(*l.dev);
+    if (why == LinkFail::kNone) (void)bss_channel(*l.dev, l.bss, l.ht);
     if (why != LinkFail::kNone) {
         down(l, why);
         l.fail = why;
@@ -669,6 +677,14 @@ bool poll(Link &l, uint32_t elapsed_ms) noexcept {
             if (l.ask[tid].pending) answer_addba(l, tid);
         reorder_age(*l.reorder, elapsed_ms, reordered, &l);
         if (l.own_tx_ba) run_tx_ba(l, elapsed_ms);
+    }
+    if (l.held && l.state != LinkState::kDown) {
+        uint8_t frame[wlan::kMgmtMax];
+        const uint8_t rate = l.bss.band == wlan::kBand2g ? kRateCck1 : kRateOfdm6;
+        if (send_mgmt(*l.dev, l.tx, frame, wlan::build_null(frame, l.own, l.bss.bssid), rate) == Err::kOk) {
+            l.held = false;
+            ++l.woken;
+        }
     }
     if (protects(l) && l.state != LinkState::kDown) run_sa_query(l, elapsed_ms);
     for (uint32_t i = 0; i < elapsed_ms && i < kTxLimitMs; ++i)

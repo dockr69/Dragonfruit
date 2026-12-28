@@ -6,7 +6,7 @@ namespace malum::wlan {
 namespace {
 
 constexpr uint8_t kIeHtCapability = 45, kIeRsnxe = 244, kCategoryBlockAck = 3, kCategorySaQuery = 8;
-constexpr uint8_t kIeSsid = 0, kIeDsParams = 3, kIeRsn = 48, kIeHtOperation = 61, kIeVendor = 221,
+constexpr uint8_t kIeSsid = 0, kIeDsParams = 3, kIeRsn = 48, kIeHtOperation = 61, kIeVendor = 221, kIeTim = 5,
                   kIeVhtCapability = 191, kIeVhtOperation = 192, kIeExtension = 255, kExtHeCapability = 35,
                   kExtHeOperation = 36, kExtHe6gCapability = 59, kExtEhtOperation = 106,
                   kExtEhtCapability = 108;
@@ -515,6 +515,23 @@ uint32_t build_addba_response(uint8_t *out, const uint8_t own[6], const uint8_t 
     put16(out + at + 2, 2u | (tid & 0xfu) << 2 | (buffers & 0x3ffu) << 6); /* immediate block ack */
     put16(out + at + 4, 0);                                                /* no timeout */
     return at + 6;
+}
+
+uint32_t build_null(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6]) noexcept {
+    const uint32_t at = header(out, 0x48, own, bssid);
+    out[1] = 1; /* to the access point */
+    return at;
+}
+
+bool beacon_holds(const uint8_t *frame, uint32_t len, uint16_t aid) noexcept {
+    if (!aid || len < kMacHeader + kBeaconFixed || frame[0] != 0x80) return false;
+    uint32_t n = 0;
+    const uint8_t *const tim =
+        find_element(frame + kMacHeader + kBeaconFixed, len - kMacHeader - kBeaconFixed, kIeTim, n);
+    if (!tim || n < 4)
+        return false; /* DTIM count and period, bitmap control, then the bitmap from an even byte on */
+    const uint32_t first = tim[2] & 0xfeu, byte = aid / 8u;
+    return byte >= first && byte - first < n - 3 && (tim[3 + byte - first] & (1u << (aid % 8u)));
 }
 
 uint32_t build_deauth(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6], uint16_t reason) noexcept {

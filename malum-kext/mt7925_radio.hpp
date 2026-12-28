@@ -44,6 +44,8 @@ Err remove_interface(Dev &dev, const uint8_t mac[6]) noexcept;
 Err rx_filter(Dev &dev) noexcept;
 /* Long frames are announced with RTS/CTS, with Linux's thresholds (mt7925_mcu_set_rts_thresh). */
 Err rts_threshold(Dev &dev) noexcept;
+/* The firmware may not put the card into deep sleep. */
+Err keep_awake(Dev &dev) noexcept;
 /* Forgets what the card holds about a station's admitted traffic (MT_WTBL_UPDATE_ADM_COUNT_CLEAR). */
 Err wtbl_clear(const Io &io, uint32_t wlan) noexcept;
 

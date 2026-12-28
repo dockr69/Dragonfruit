@@ -113,6 +113,10 @@ uint32_t build_addba_request(uint8_t *out, const uint8_t own[6], const uint8_t b
 /* The answer to a block-ack request: `status` 0 accepts `buffers` frames of `tid`, without A-MSDU. */
 uint32_t build_addba_response(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6], uint8_t dialog,
                               uint8_t tid, uint16_t status, uint16_t buffers) noexcept;
+/* "We are awake": a data frame without data, power management off. */
+uint32_t build_null(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6]) noexcept;
+/* Whether a beacon says that the access point holds frames back for the station `aid`, taking it to be asleep. */
+bool beacon_holds(const uint8_t *frame, uint32_t len, uint16_t aid) noexcept;
 uint32_t build_deauth(uint8_t *out, const uint8_t own[6], const uint8_t bssid[6], uint16_t reason) noexcept;
 
 enum class Mgmt : uint8_t {

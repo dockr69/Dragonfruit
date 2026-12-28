@@ -272,6 +272,7 @@ bool bring_up(mt::Dev &dev, mt::Io &io, mt::Capability &cap, const uint8_t *addr
         !stage("interface", mt::add_interface(dev, address ? address : cap.mac)) ||
         !stage("receive filter", mt::rx_filter(dev)) || !stage("RTS threshold", mt::rts_threshold(dev)))
         return false;
+    (void)stage("no deep sleep", mt::keep_awake(dev));
     uint32_t rules = 0;
     const mt::Err clc = mt::load_clc(dev, fw.ram, fw.ram_size, rules);
     klog("[Q8B-WIFI] regulatory tables for the world domain: %u rules sent: %s\n", rules, mt::err_name(clc));

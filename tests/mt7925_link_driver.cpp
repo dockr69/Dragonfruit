@@ -178,7 +178,7 @@ int main(int argc, char **argv) {
         for (const auto &u : w.uni)
             if (u.first != kUniScan) ids.push_back(u.first);
         CHECK((ids == std::vector<uint16_t>{kUniBssInfo, kUniStaRec, kUniRoc, kUniBssInfo, kUniStaRec,
-                                            kUniBssInfo, kUniRoc}));
+                                            kUniBssInfo, kUniRoc, kUniBssInfo}));
         for (const auto &u : w.uni)
             if (u.first == kUniBssInfo || u.first == kUniStaRec) {
                 const Bytes &p = u.second;
@@ -418,6 +418,11 @@ int main(int argc, char **argv) {
         both.insert(both.end(), vht.begin(), vht.end());
         run(true, both);
         Bytes rlm = tlv(kUniBssInfo, 4, 2);
+        /* once the granted time is over, the channel alone, with its width: the radio may still be at 20 MHz */
+        const auto &last = w.uni.back();
+        CHECK(last.first == kUniBssInfo && last.second.size() == 20 && last.second[2] == 1 &&
+              last.second[4] == 2);
+        CHECK(w.uni[w.uni.size() - 2].first == kUniRoc);
         CHECK(rlm[0] == 36 && rlm[1] == 42 && rlm[3] == 2 && rlm[6] == 4 && rlm[7] == 1 && rlm[8] == 2);
         CHECK(tlv(kUniBssInfo, 4, 0)[21] == (1 | 16 | 32));
         Bytes phy = tlv(kUniStaRec, 8, 0x15);
@@ -499,6 +504,24 @@ int main(int argc, char **argv) {
         const Bytes be = tlv(kUniStaRec, 8, 0x22);
         CHECK(be.size() == 36 && be[0] == 0xff && be[2] == 2 && be[4] == 1 && be[12] == 9);
         CHECK(be[24] == 0x22 && be[27] == 0x22 && be[28] == 0x21 && be[29] == 0x12 && !be[20] && !be[30]);
+    } else if (s == "held") {
+        /* the beacon says frames wait for us (AID 3): the access point is told that we are awake, once per beacon */
+        join_net(l);
+        const auto tim = [](uint8_t offset, Bytes map) {
+            map.insert(map.begin(), {0, 1, offset});
+            return rx_buffer(beacon(1, "net", 36, true, element(5, map)), 36, -50);
+        };
+        const size_t before = w.sent.size();
+        for (const Bytes &b : {tim(0, {0x04}), tim(2, {0x08}), tim(0, {}), tim(1, {0x01, 0x00})})
+            CHECK(w.f.receive(kRxqData, b));
+        poll(l, 1);
+        CHECK(w.sent.size() == before && !l.woken);
+        CHECK(w.f.receive(kRxqData, tim(1, {0x08})));
+        poll(l, 1), poll(l, 1);
+        CHECK(w.sent.size() == before + 1 && l.woken == 1);
+        const Bytes &null = w.sent.back();
+        CHECK(null.size() == 24 && null[0] == 0x48 && null[1] == 1 && !memcmp(&null[4], &null[16], 6));
+        CHECK((Fake::le32(&w.txwi.back()[8]) & 0x3f) == (2 << 4 | 4));
     } else if (s == "clogged") {
         /* the data ring is full and the answer to a command stands behind more frames */
         join_net(l);

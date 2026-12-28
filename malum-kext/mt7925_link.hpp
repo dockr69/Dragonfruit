@@ -114,6 +114,11 @@ struct Link {
     } ask[16];     /* block-ack requests by TID, the latest of each; answered by the next poll() */
     bool rx_ended; /* the firmware saw TID 0's session end: the next poll() stops reordering */
     /* what the firmware said about block acks, and replayed frames marked as sent again */
+    /* This station never sleeps. An access point that thinks so keeps our frames, so it is told otherwise. */
+    uint16_t aid;
+    bool held;
+    uint32_t woken;     /* how often */
+    uint32_t bad_to_us; /* of `bad`: addressed to this station */
     bool keying;      /* a key is on its way into the card */
     uint32_t spilled; /* data frames taken while a command waited */
     uint32_t fw_rx_add, fw_rx_delete, fw_tx_add, fw_tx_window, repeats;

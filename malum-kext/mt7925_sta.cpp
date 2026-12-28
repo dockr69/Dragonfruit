@@ -44,6 +44,20 @@ Record bss_record(Dev &dev) noexcept {
     p[0] = kBssIndex;
     return {{p, kRecordBytes, 4, false}, 0};
 }
+void add_channel(Record &r, const wlan::Bss &bss, bool ht) noexcept { /* mt7925_mcu_bss_rlm_tlv */
+    if (uint8_t *p = r.add(2, 12)) {
+        const bool wide = ht && bss.width != wlan::Width::k20;
+        p[0] = p[1] = bss.channel;
+        if (wide) {
+            p[1] = bss.centre;
+            p[3] = static_cast<uint8_t>(bss.width);
+            p[6] = 4;                                /* 40 MHz allowed */
+            p[7] = bss.channel < bss.centre ? 1 : 3; /* the primary channel is below or above the centre */
+        }
+        p[4] = p[5] = 2; /* both antennas */
+        p[8] = bss.band;
+    }
+}
 Record sta_record(Dev &dev, uint8_t wlan, uint8_t muar) noexcept {
     uint8_t *p = dev.work->cmd;
     for (uint32_t i = 0; i < kRecordBytes; ++i)
@@ -153,18 +167,13 @@ Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connec
         }
         if (uint8_t *p = r.add(4, 4)) p[0] = connected && bss.he_color, p[1] = connected ? bss.he_color : 0;
     }
-    if (uint8_t *p = r.add(2, 12)) {                           /* the channel (mt7925_mcu_bss_rlm_tlv) */
-        const bool wide = ht && bss.width != wlan::Width::k20;
-        p[0] = p[1] = bss.channel;
-        if (wide) {
-            p[1] = bss.centre;
-            p[3] = static_cast<uint8_t>(bss.width);
-            p[6] = 4;                                /* 40 MHz allowed */
-            p[7] = bss.channel < bss.centre ? 1 : 3; /* the primary channel is below or above the centre */
-        }
-        p[4] = p[5] = 2; /* both antennas */
-        p[8] = bss.band;
-    }
+    add_channel(r, bss, ht);
+    return r.send(dev, kUniBssInfo);
+}
+
+Err bss_channel(Dev &dev, const wlan::Bss &bss, bool ht) noexcept {
+    Record r = bss_record(dev);
+    add_channel(r, bss, ht);
     return r.send(dev, kUniBssInfo);
 }
 
@@ -364,7 +373,7 @@ Err send_mgmt(Dev &dev, Tx &tx, const uint8_t *frame, uint32_t len, uint8_t rate
     uint32_t w[8];
     txwi_common(w, len, kQueueMgmt, kWlanPeer);
     w[1] |= 2u << 14 | (wlan::kMacHeader / 2) << 16 | 1u << 31; /* 802.11 header, fixed rate */
-    w[2] = (frame[0] >> 4) & 0xfu;                              /* frame type 0 */
+    w[2] = ((frame[0] >> 2) & 3u) << 4 | ((frame[0] >> 4) & 0xfu); /* type and subtype */
     w[3] |= 1u << 28;                                           /* no block ack */
     w[6] |= uint32_t(rate) << 16;
     if (frame[1] & 0x40) w[3] |= 1u << 1; /* the card encrypts it and adds the CCMP header */

@@ -590,6 +590,11 @@ void service_link(Native &n) noexcept {
     /* a wrong password ends here: the access point repeats message 1, deauthenticates or says nothing */
     const uint16_t why = down ? reason : kReasonHandshakeTimeout;
     klog("[Q8B-WIFI-NATIVE] handshake failed (reason %u): wrong password?\n", why);
+    report_failed_handshake(n);
+    klog("[Q8B-WIFI-NATIVE] in that time: beacons=%u quiet_ms=%u unprotected=%u spilled=%u woken=%u bad=%u "
+         "bad_to_us=%u\n",
+         n.link.heard, n.link.quiet_ms, n.link.unprotected, n.link.spilled, n.link.woken, n.link.bad,
+         n.link.bad_to_us);
     drop_connection(n);
     forget_pmk(n.station);
     post_connect_complete(n, bssid, 1, why);

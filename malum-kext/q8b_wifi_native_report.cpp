@@ -62,6 +62,10 @@ void report_kinds(const mt::RxDiag &d) noexcept {
 
 } // namespace
 
+void report_failed_handshake(const Native &n) noexcept {
+    if (n.link.diag) report_kinds(*n.link.diag);
+}
+
 void restart_stats(Native &n) noexcept {
     n.stats_us = now_usec();
     n.stats_rx = n.station.rx_packets;
@@ -87,9 +91,9 @@ void report_reception(Native &n) noexcept {
         klog("[Q8B-WIFI-NATIVE] ht fw ba: rx_add=%u rx_delete=%u tx_add=%u tx_window=%u\n", l.fw_rx_add,
              l.fw_rx_delete, l.fw_tx_add, l.fw_tx_window);
         klog("[Q8B-WIFI-NATIVE] ht loop: rounds=%u longest_gap_ms=%u most_per_round=%u ring_full=%u "
-             "scans=%u busy_ms=%u of %u spilled=%u\n",
+             "scans=%u busy_ms=%u of %u spilled=%u woken=%u\n",
              n.rounds, n.longest_gap_ms, l.burst, l.ring_full, n.scans, n.busy_us / 1000u,
-             static_cast<uint32_t>((now_usec() - n.stats_us) / 1000u), l.spilled);
+             static_cast<uint32_t>((now_usec() - n.stats_us) / 1000u), l.spilled, l.woken);
         const uint32_t *const t = l.tx.done_ms;
         klog("[Q8B-WIFI-NATIVE] ht tx queue: done_ms 0=%u 1-2=%u 3-9=%u 10-99=%u 100+=%u, sent=%u full=%u "
              "reclaimed=%u most_in_card=%u most_waiting=%u\n",

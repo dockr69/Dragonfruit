@@ -208,8 +208,9 @@ uint8_t *Tlv::add(uint16_t tag, uint32_t body) noexcept {
     return p + 4;
 }
 
-Err uni(Dev &dev, uint16_t cid, const uint8_t *payload, uint32_t n, uint8_t *event, uint32_t cap, uint32_t &event_len,
-        bool query) noexcept {
+namespace {
+
+Err post(Dev &dev, uint16_t cid, const uint8_t *payload, uint32_t n, uint8_t option) noexcept {
     if (n > kUniMax) return Err::kTooLong;
     uint8_t head[kUniHeader] = {};
     dev.seq = (dev.seq + 1) & 0xf;
@@ -221,8 +222,15 @@ Err uni(Dev &dev, uint16_t cid, const uint8_t *payload, uint32_t n, uint8_t *eve
     put16(head + 34, cid);
     head[37] = 0xa0;
     head[39] = dev.seq;
-    head[43] = query ? kOptionQuery : kOptionSet;
-    Err e = ring_send(dev, dev.wm, head, sizeof(head), payload, n);
+    head[43] = option;
+    return ring_send(dev, dev.wm, head, sizeof(head), payload, n);
+}
+
+} // namespace
+
+Err uni(Dev &dev, uint16_t cid, const uint8_t *payload, uint32_t n, uint8_t *event, uint32_t cap,
+        uint32_t &event_len, bool query) noexcept {
+    const Err e = post(dev, cid, payload, n, query ? kOptionQuery : kOptionSet);
     if (e != Err::kOk) return e;
     for (uint32_t i = 0; i < 64; ++i) {
         /* short waits first: most answers take less than a millisecond. A frame counts as one of them. */
@@ -325,6 +333,17 @@ Err rts_threshold(Dev &dev) noexcept {
     put32(req + 8, 0x92b); /* bytes */
     put32(req + 12, 2);    /* packets */
     return uni(dev, kUniBandConfig, req, sizeof(req));
+}
+
+Err keep_awake(Dev &dev) noexcept {
+    static constexpr char kText[] = "KeepFullPwr 1";
+    static uint8_t req[336];
+    put16(req + 4, 2); /* UNI_CHIP_CONFIG_CHIP_CFG: a line of text for the firmware */
+    put16(req + 6, sizeof(req) - 4);
+    put16(req + 12, sizeof(kText));
+    for (uint32_t i = 0; i < sizeof(kText); ++i)
+        req[16 + i] = static_cast<uint8_t>(kText[i]);
+    return post(dev, kUniChipConfig, req, sizeof(req), kOptionSet & ~1u); /* never answered */
 }
 
 Err wtbl_clear(const Io &io, uint32_t wlan) noexcept {

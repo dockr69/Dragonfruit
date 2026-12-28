@@ -45,6 +45,7 @@ struct Native {
 };
 
 bool stop_requested(const Native &n) noexcept;
+void report_failed_handshake(const Native &n) noexcept;
 /* One look at the card: what it received goes up, what waits goes out, the handshake goes on. */
 void serve_link(Native &n) noexcept;
 void nap(Native &n) noexcept; /* 100 us */

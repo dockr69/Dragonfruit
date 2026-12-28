@@ -17,6 +17,9 @@ Err set_fixed_rates(const Io &io) noexcept;
 /* The BSS record: the network's address, channel and security; `connected` once associated. */
 Err bss_update(Dev &dev, const wlan::Bss &bss, const uint8_t own[6], bool connected,
                bool ht = false) noexcept;
+/* Only the BSS's channel again. The first association after the card's start keeps the radio at 20 MHz until this is
+ * sent once the granted time is over, and the access point's wider frames are lost. */
+Err bss_channel(Dev &dev, const wlan::Bss &bss, bool ht) noexcept;
 /* The record for the access point: before authentication, and again once associated. */
 Err sta_update(Dev &dev, const wlan::Bss &bss, bool associated, uint16_t aid, bool ht = false) noexcept;
 /* The card acknowledges the access point's aggregates of `tid`, up to `window` frames from `ssn`. */
