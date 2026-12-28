@@ -563,6 +563,7 @@ void case_six() {
     using namespace malum::wifi_native::native;
     g_six_arg = 1, g_ht_arg = 4, g_wpa3_arg = 1;
     StationEndpoint *station = started();
+    CHECK(station->modes.six && !station->modes.eht);
     const auto &c = station->channels;
     CHECK(c.count == 13 + 25 + 24 && c.entries[38].chanspec == 0x5001 && c.entries[61].chanspec == 0x505d);
     CHECK(c.entries[38].flags == (0x2000 | 0x02));

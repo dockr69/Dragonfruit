@@ -250,7 +250,12 @@ IOReturn hardware_version(void *, void *, uint8_t *version) noexcept {
 }
 
 IOReturn card_capabilities(void *, void *, uint8_t *data) noexcept {
-    return write_card_capabilities(data, kCardCapabilityBytes, registry.endpoint->wpa3)
+#ifdef MALUM_Q8B
+    const CardModes modes = registry.endpoint->modes;
+#else
+    constexpr CardModes modes{};
+#endif
+    return write_card_capabilities(data, kCardCapabilityBytes, registry.endpoint->wpa3, modes)
                ? kIOReturnSuccess
                : kIOReturnBadArgument;
 }

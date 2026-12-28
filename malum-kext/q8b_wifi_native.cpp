@@ -149,6 +149,7 @@ void worker(void *context) noexcept {
             if (n.link.diag) n.link.tx.status_every = 64; /* what rate the card sends with */
         }
         fill_channels(station->channels, n.link.bands);
+        station->modes = {n.link.use_he && n.cap.he, n.link.use_eht && n.cap.eht, has_band(n, wlan::kBand6g)};
         /* The station is still owned exclusively here: set the radio "on" before registering, so the menu
          * never sees a window in which the interface exists but reports the radio off. */
         station->radio_up = true;

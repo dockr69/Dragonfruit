@@ -1,6 +1,7 @@
 #pragma once
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 
+#include "wifi_io80211_26b131.hpp"
 #include "wifi_tx_rings.hpp"
 #include "cyw43455_link.hpp"
 #include "wifi_native_channels.hpp"
@@ -44,6 +45,7 @@ struct StationEndpoint {
     bool scan_running;
     bool scan_abort_pending;
 #ifdef MALUM_Q8B
+    malum::wifi_native::native::CardModes modes; /* set by the worker before the registration */
     unsigned scans_dropped; // Queued scans cancelled before the worker saw them; each still owes its "done".
     bool announce_pending;  // macOS switched the radio on, so it is listening for the availability event.
 #endif

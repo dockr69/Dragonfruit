@@ -25,7 +25,13 @@ inline constexpr size_t kChannelDataBytes = 16;
 inline constexpr size_t kRateDataBytes = 24;
 inline constexpr size_t kCipherKeyBytes = 148;
 
-constexpr bool write_card_capabilities(uint8_t *destination, size_t capacity, bool wpa3 = false) noexcept {
+/* What the radio can do beyond 802.11ac: macOS scans 6 GHz only for a card that says so. */
+struct CardModes {
+    bool he, eht, six;
+};
+
+constexpr bool write_card_capabilities(uint8_t *destination, size_t capacity, bool wpa3 = false,
+                                       CardModes modes = {}) noexcept {
     if (!destination || capacity < kCardCapabilityBytes) return false;
     for (size_t i = 0; i < kCardCapabilityBytes; ++i)
         destination[i] = 0;
@@ -46,6 +52,10 @@ constexpr bool write_card_capabilities(uint8_t *destination, size_t capacity, bo
         destination[13] |= 0x08u;
         destination[16] |= 0x08u;
     }
+    // Likewise for the features 67 (802.11ax), 116 (802.11be) and 93 (6 GHz); WCLDeviceConfiguration reads them.
+    if (modes.he) destination[21] |= 0x80u;
+    if (modes.eht) destination[21] |= 0x30u;
+    if (modes.six) destination[15] |= 0x40u;
     return true;
 }
 
