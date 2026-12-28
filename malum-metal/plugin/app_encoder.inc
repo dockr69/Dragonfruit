@@ -1551,10 +1551,15 @@ RV_TILE_SETTERS
     // any CPU access, blit, event or barrier).
     MalumV3DTexture *root = rv_tex_root(_colorTexs[0]);
     const BOOL mirOK = !_mir.n || (async && wb == MALUM_WB_NONE);
-    const BOOL surfOK = root && (!root->_iosurface || (async && !gIsWindowServer));
+    BOOL surfOK = root && (!root->_iosurface || (async && !gIsWindowServer));
+#ifdef MALUM_GPU_VULKAN
+    if (!root && !gIsWindowServer) /* only depth or stencil: these are never surfaces */
+        surfOK = (_zsTexs[0] || _zsTexs[1]) && async;
+#endif
     const uint32_t queuedBefore = _cb ? __atomic_load_n(&_cb->_renderTicket.queued, __ATOMIC_RELAXED) : 0;
     /* (NULL: a resumed pass came with the ticket, and is waited for as well then) */
-    const BOOL later = mirOK && _cb && surfOK && !root->_parentBuf && !_resolveTexs[0] && _pd.color[0].store;
+    const BOOL later = mirOK && _cb && surfOK && !_resolveTexs[0] &&
+                       (!root || (!root->_parentBuf && _pd.color[0].store));
     mfrp_enqueue(p, later ? &_cb->_renderTicket : NULL);
     for (NSUInteger i = _mir.exactFrom; _mir.exact && i < _mir.n; ++i)
         mfrp_pass_note_range(p, _mir.b[i]->_mirHandle, _mir.rng[i].lo, _mir.rng[i].hi);

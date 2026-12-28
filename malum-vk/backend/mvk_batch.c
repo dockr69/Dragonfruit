@@ -1,5 +1,5 @@
-/* Passes that may run later share a submission (mvk.h). Only in WindowServer (mvk_batch_on), and not with the word
- * 'nobatch' in the switch file.
+/* Passes that may run later share a submission (mvk.h), unless the switch file says 'nobatch', or 'noappbatch' for
+ * all programs but WindowServer.
  *
  * Which passes: those the caller queued (mfrp_enqueue). It already waits for them before the CPU touches their memory
  * (mfrp_finish, mfrp_wait_*, the barriers, all before -commit returns), as it must on the V3D, whose passes run later.
@@ -104,7 +104,7 @@ bool mvk_batch_wanted(void) {
 bool mvk_batch_on(void) {
     if (batch.forced >= 0) return batch.forced;
     if (getenv("MALUM_VK_BATCH")) return true; /* runs of the finished plug-in on a Mac */
-    return !mvk_switched("nobatch") && mvk_batch_wanted();
+    return !mvk_switched("nobatch") && (mvk_batch_wanted() || !mvk_switched("noappbatch"));
 }
 
 /* --- boxes --------------------------------------------------------------- */
@@ -719,7 +719,7 @@ static uint64_t load(VkCommandBuffer copy, struct mvk_kept *k, const uint32_t *b
     memcpy(v, want, 16);
     return bytes;
 }
-void mvk_batch_ended(struct mvk_kept *k, VkCommandBuffer copy, const uint32_t *box) {
+void mvk_batch_ended(struct mvk_kept *k, VkCommandBuffer copy, const uint32_t *box, bool stored) {
     const uint32_t all[4] = {0, 0, k->img.t.width, k->img.t.height};
     const uint32_t *drawn = box ? box : all;
     lock();
@@ -728,11 +728,11 @@ void mvk_batch_ended(struct mvk_kept *k, VkCommandBuffer copy, const uint32_t *b
                                (int64_t)load(copy, k, k->stays ? all : box)); /* the screen shows all of it */
     else if (!box)
         memcpy(k->valid, all, 16);
-    join(k->dirty, k->open_dirty);
-    join(k->dirty, drawn);
+    /* not stored: nobody may ask what memory holds after this, so it need not be written back */
+    if (stored) join(k->dirty, k->open_dirty), join(k->dirty, drawn);
     memset(k->open_dirty, 0, sizeof k->open_dirty);
     k->open = false;
-    MVK_COUNT(kept_out, mvk_box_bytes(&k->img, drawn)); /* what a pass of its own would have written back */
+    if (stored) MVK_COUNT(kept_out, mvk_box_bytes(&k->img, drawn)); /* what a pass of its own would have written back */
     outdate(k);
     unlock();
 }

@@ -72,6 +72,69 @@ static void batched(void) {
     mvk_batch_force(-1);
     mvk_bo_release(h), mvk_bo_release(other);
 }
+/* A target with depth and stencil, as a program draws its scene: the passes share the images, and memory gets both. */
+static void with_depth(void) {
+    enum { COLOUR = 32 * 128, PITCH = 160, BOTH = 32 * PITCH };
+    mvk_batch_force(1);
+    struct mfrp_ticket t = {0};
+    const uint32_t h = filled(COLOUR, 0), z = filled(BOTH, 0x11), one = filled(COLOUR, 0);
+    struct mvk_bo bo = {0};
+    mvk_bo_get(z, &bo);
+    const float *depth = bo.map;
+    const uint8_t *stencil = (const uint8_t *)bo.map + 32 * 128;
+    struct mfrp_pass_desc d = {.width = 32, .height = 32, .color[0] = attachment(h, 80, 128, 2),
+                               .depth = attachment(z, 260, PITCH, 2), .stencil = attachment(z, 260, PITCH, 2)};
+    d.depth.clear[0] = 0.5, d.stencil.clear[1] = 7;
+    const struct mvk_stats before = mvk_stats;
+    expect(queued(&d, &t), "a queued clear of colour, depth and stencil");
+    d.color[0].load = d.depth.load = d.stencil.load = 1;
+    expect(queued(&d, &t) && queued(&d, &t), "two queued passes that load them");
+    struct mfrp_pass_desc only = {.width = 32, .height = 32, .depth = attachment(z, 260, PITCH, 1), .stencil = attachment(z, 260, PITCH, 1)};
+    expect(queued(&only, &t) && mvk_stats.jobs == before.jobs, "one without colour; nothing has run yet");
+    mfrp_wait_cpu(z, 0);
+    expect(mvk_stats.jobs - before.jobs == 1 && pixels(h, 0xffffffffu), "one submission for the four");
+    expect(depth[0] == 0.5f && depth[32 * 32 - 1] == 0.5f && stencil[0] == 7 && stencil[32 * 32 - 1] == 7,
+           "memory has the depth and the stencil");
+    expect(mvk_stats.target_in == before.target_in && mvk_stats.target_out - before.target_out == COLOUR + BOTH,
+           "no copy in, one copy out of each");
+
+    /* drawn from in the same submission: the image serves, memory does not have it yet */
+    struct mfrp_pipeline *read = plain_pipeline("v_full", "f_read");
+    char why[300] = "";
+    d.color[0].load = d.depth.load = d.stencil.load = 2, d.depth.clear[0] = 1;
+    bool ok = queued(&d, &t);
+    const struct mfrp_pass_desc shown = {.width = 32, .height = 32, .color[0] = attachment(one, 80, 128, 1)};
+    struct mfrp_pass *p = read ? mfrp_pass_begin(&shown, why, sizeof why) : NULL;
+    struct mfrp_draw_state st = {.pipeline = read, .viewport = {0, 0, 32, 32, 0, 1}, .depth_compare = 7};
+    st.fs.textures[0] = (struct mfcs_texture){.handle = z, .width = 32, .height = 32, .pitch = PITCH, .pixel_format = 260};
+    const struct mfrp_draw dr = {.primitive = 3, .vertex_count = 3, .instance_count = 1};
+    ok = ok && p && mfrp_draw(p, &st, &dr, why, sizeof why);
+    if (p) mfrp_enqueue(p, &t);
+    ok = p && mfrp_pass_end(p, NULL, why, sizeof why) && ok;
+    expect(ok && depth[0] == 0.5f && mfrp_finish(&t) && pixels(one, 0xffffffffu), "the depth is sampled from the batch's image");
+    mfrp_pipeline_destroy(read);
+
+    /* not stored: not written back */
+    d.color[0].load = d.depth.load = d.stencil.load = 2, d.depth.clear[0] = 0.25;
+    d.depth.store = d.stencil.store = 0;
+    const uint64_t out = mvk_stats.target_out;
+    expect(queued(&d, &t) && mfrp_finish(&t) && mvk_stats.target_out - out == COLOUR, "depth that is not stored stays away");
+
+    /* one plane loaded and the other cleared: a job of its own, and right */
+    d.depth.store = d.stencil.store = 1, d.depth.load = 1;
+    d.stencil.clear[1] = 9, d.depth.clear[0] = 0;
+    mfrp_wait_cpu(z, 0);
+    ((float *)bo.map)[5] = 0.75f;
+    expect(queued(&d, &t) && mfrp_finish(&t) && depth[5] == 0.75f && stencil[5] == 9, "depth loaded and stencil cleared");
+
+    /* the scene's depth as a single plane */
+    d.stencil = (struct mfrp_attachment){0};
+    d.depth = attachment(one, 252, 128, 2), d.depth.clear[0] = 0.125;
+    mvk_bo_get(one, &bo);
+    expect(queued(&d, &t) && mfrp_finish(&t) && ((float *)bo.map)[77] == 0.125f, "a depth texture without stencil");
+    mvk_batch_force(-1);
+    mvk_bo_release(h), mvk_bo_release(z), mvk_bo_release(one);
+}
 /* Partial draws into one target, sampled in between: memory ends up the same batched and not. */
 struct mfrp_pipeline *plain_pipeline(const char *vs, const char *fs) {
     char why[300] = "";
@@ -529,6 +592,7 @@ void checks_batch(void) {
     keeps_imports();
     waits_for_writers();
     batched();
+    with_depth();
     batched_reads();
     barrier_meanwhile();
     destroyed_while_pending();

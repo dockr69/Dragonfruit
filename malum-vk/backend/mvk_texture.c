@@ -224,11 +224,16 @@ bool mvk_image_make(const VkImageCreateInfo *ci, VkImageAspectFlags aspect, VkCo
     mvk_image_begin(cb, o->image, aspect);
     return true;
 }
-/* A buffer of an application's that a pass reads as a texture. A Vulkan program's texel buffers are such, and a pass
- * reads little of them: Minecraft's are 67 MB each, and were copied three times a picture. */
-static bool buffer_rows(const struct mvk_bo *bo, VkImageUsageFlags usage, uint64_t bytes) {
-    return !bo->surface && !bo->texture && usage == VK_IMAGE_USAGE_SAMPLED_BIT && bytes >= 1u << 20 &&
-           !mvk_batch_on();
+/* An application's memory that is used where it is, though it is no surface's:
+ * - A buffer that a pass reads as a texture. A Vulkan program's texel buffers are such, and a pass reads little of them:
+ *   Minecraft's are 67 MB each, and were copied three times a picture.
+ * - A texture that is drawn into. A program ends several submissions a picture, and each copied its targets from memory
+ *   and back: 500 MB for one of Minecraft's 4K pictures.
+ * What is only sampled is copied once, and stays (mvk_lasting.c). */
+static bool in_place(const struct mvk_bo *bo, VkImageUsageFlags usage, uint64_t bytes) {
+    if (bo->surface || bytes < 1u << 20 || mvk_batch_wanted()) return false;
+    if (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) return bo->texture;
+    return usage == VK_IMAGE_USAGE_SAMPLED_BIT && (!bo->texture || bo->drawn);
 }
 /* A linear image on the surface's or the buffer's memory, when it can be one that has the texture's rows. false: copy. A linear image
  * keeps its bytes through the change from UNDEFINED in Lavapipe and Turnip, the two drivers this runs on. */
@@ -237,7 +242,7 @@ static bool direct(const struct mvk_images *list, const struct mfcs_texture *t, 
     const VkImageUsageFlags target = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
                             served = target | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     if (direct_forced == 0 || (direct_forced < 0 && mvk_switched("nodirect"))) return false;
-    if (!(bo->surface || buffer_rows(bo, usage, (uint64_t)t->pitch * t->height)) || (usage & ~served) ||
+    if (!(bo->surface || in_place(bo, usage, (uint64_t)t->pitch * t->height)) || (usage & ~served) ||
         t->kind != MFCS_TEX_2D || t->levels > 1 || t->layers > 1 || f->block != 1 ||
         f->aspect != VK_IMAGE_ASPECT_COLOR_BIT)
         return false;
@@ -335,7 +340,7 @@ struct mvk_image *mvk_image_get(struct mvk_images *list, struct mvk_use *u, VkCo
             return kept;
         }
     }
-    const bool app = fill && usage == VK_IMAGE_USAGE_SAMPLED_BIT && !mvk_batch_on();
+    const bool app = fill && usage == VK_IMAGE_USAGE_SAMPLED_BIT && !list->batched && !mvk_batch_wanted();
     if (app) {
         struct mvk_image *mine = calloc(1, sizeof *mine);
         if (mine && mvk_lasting_find(t, &bo, u, mine)) {
@@ -357,6 +362,7 @@ struct mvk_image *mvk_image_get(struct mvk_images *list, struct mvk_use *u, VkCo
         *i = (struct mvk_image){list->first, *t, f, usage, o->image, bo.buffer, base, false, true};
         list->first = i;
         mvk_image_begin(copy, o->image, f->aspect);
+        if (!sampled) mvk_bo_drawn(t->handle);
         return i;
     }
     const VkImageCreateInfo ci = {

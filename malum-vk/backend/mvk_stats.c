@@ -2,7 +2,8 @@
  *   stats   every 5 s two lines in the log: passes, draws, jobs, time waited for the GPU, memory copied and flushed;
  *           the time to encode passes, and the plug-in's CPU clears and presents
  *   whole   loaded targets are copied whole again, not only where the scissors reach (to compare)
- *   batch   in WindowServer, queued passes share a submission and keep their images for it (mvk_batch.c)
+ *   batch   queued passes share a submission and keep their images for it (mvk_batch.c); off with nobatch, or with
+ *           noappbatch in all programs but WindowServer
  *   noappgpu   applications that start get no Metal device, as when the GPU refuses them: they draw on the CPU
  *   sysmem, gmem, automode   passes render straight to memory, in tiles, or as the driver chooses (to compare).
  *           Else straight to memory in WindowServer, whose passes touch little of a large target; the driver's choice

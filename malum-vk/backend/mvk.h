@@ -137,9 +137,11 @@ struct mvk_bo {
         surface; /* the IOSurface it is the memory of; its CPU caches are cleaned around every job (mvk_run) */
     uint32_t id; /* the surface's: two imports of one surface are two buffers with one memory */
     bool texture; /* mvk_bo_texture */
+    bool drawn;   /* mvk_bo_drawn */
 };
 uint32_t mvk_bo_create(uint64_t size);
 void mvk_bo_texture(uint32_t handle); /* it was made for a texture alone, and nobody else has a pointer into it */
+void mvk_bo_drawn(uint32_t handle); /* a pass draws into its memory, not into a copy of it */
 void mvk_bo_release(uint32_t handle); /* the memory stays until the passes that use it have run */
 bool mvk_bo_get(uint32_t handle, struct mvk_bo *bo); /* false: no such buffer */
 uint32_t mvk_bo_import(uint32_t surface); /* the IOSurface with this id; released like any buffer */
@@ -454,7 +456,7 @@ struct mvk_image *mvk_kept_image(struct mvk_kept *k);
 /* After a segment of the pass, and after its last one: box NULL, the target was cleared and so is all new; else it
  * was loaded and drawn inside the box, which mvk_batch_ended loads in 'copy' as far as the image lacks it. */
 void mvk_batch_drawn(struct mvk_kept *k, const uint32_t *box);
-void mvk_batch_ended(struct mvk_kept *k, VkCommandBuffer copy, const uint32_t *box);
+void mvk_batch_ended(struct mvk_kept *k, VkCommandBuffer copy, const uint32_t *box, bool stored);
 struct mvk_image *mvk_batch_sampled(VkCommandBuffer copy, const struct mfcs_texture *t,
                                     const struct mvk_bo *bo, uint64_t lo, uint64_t hi,
                                     VkImageUsageFlags usage);

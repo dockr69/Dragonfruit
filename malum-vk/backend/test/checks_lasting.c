@@ -93,6 +93,34 @@ static void in_an_application(uint32_t red) {
     mvk_bo_release(other);
     mvk_batch_force(1);
 }
+/* A large texture that an application draws into: the pass draws into its memory, and the next one samples it there. */
+static void drawn_in_place(uint32_t red, uint32_t blue) {
+    for (int batch = 0; batch < 2; batch++) {
+        mvk_batch_force(batch), mvk_direct_force(1);
+        const uint32_t h = texture(0x11, true);
+        const struct mvk_stats before = mvk_stats;
+        struct mfrp_ticket t = {0};
+        struct mvk_bo bo = {0};
+        char why[300] = "";
+        const struct mfrp_pass_desc d = {.width = WIDE, .height = HIGH, .color[0] = {.pixel_format = 80, .handle = h,
+                                         .width = WIDE, .height = HIGH, .pitch = WIDE * 4, .load = 1, .store = 1}};
+        const struct mfrp_draw dr = {.primitive = 4, .vertex_count = 4, .instance_count = 1};
+        for (unsigned k = 0; k < 2; k++) {
+            struct mfrp_pass *p = mfrp_pass_begin(&d, why, sizeof why);
+            struct mfrp_draw_state st = {.pipeline = quad, .viewport = {0, 0, WIDE, k ? HIGH / 2 : HIGH, 0, 1}, .depth_compare = 7};
+            st.vs.buffers[1].handle = k ? blue : red;
+            const bool drew = p && mfrp_draw(p, &st, &dr, why, sizeof why);
+            if (p) mfrp_enqueue(p, &t);
+            expect(p && mfrp_pass_end(p, NULL, why, sizeof why) && drew && mfrp_finish(&t), "a pass draws into it");
+        }
+        expect(mvk_stats.target_in == before.target_in && mvk_stats.target_out == before.target_out, "without copies");
+        const uint32_t *px = mvk_bo_get(h, &bo) ? bo.map : NULL;
+        expect(px && px[0] == 0xff0000ff && px[WIDE * HIGH - 1] == 0xffff0000, "and memory has both passes");
+        expect(shows(h, 0xff0000ff, false), "it is sampled without a copy");
+        mvk_bo_release(h);
+    }
+    mvk_direct_force(-1), mvk_batch_force(1);
+}
 void checks_lasting(void) {
     mvk_batch_force(1);
     quad = plain_pipeline("v_plain", "f_color"), copy = plain_pipeline("v_full", "f_read");
@@ -124,12 +152,19 @@ void checks_lasting(void) {
     h = texture(0x44, true);
     expect(shows(h, 0x44444444, true), "a new texture is not taken for one that is gone");
     const uint32_t other = texture(0x55, false);
+    mvk_direct_force(0);
     expect(shows(other, 0x55555555, true) && shows(other, 0x55555555, true), "a buffer the app can write is read each time");
+    mvk_direct_force(1);
+    expect(shows(other, 0x55555555, false), "or where it is, by an application's batch");
+    fill(other, 0x66);
+    expect(shows(other, 0x66666666, false), "with what was written since");
+    mvk_direct_force(-1);
     expect(shows(h, 0x44444444, false), "beside the one that is kept");
     for (unsigned i = 0; i < 250; i++)
         mvk_lasting_collect(mvk_lasting_next());
     expect(shows(h, 0x44444444, true), "one that is not used for a while is given up");
     in_an_application(red);
+    drawn_in_place(red, blue);
     mvk_bo_release(h), mvk_bo_release(other), mvk_bo_release(red), mvk_bo_release(blue);
     mfrp_pipeline_destroy(quad), mfrp_pipeline_destroy(copy);
     mvk_batch_force(-1);

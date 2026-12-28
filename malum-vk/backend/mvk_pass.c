@@ -47,7 +47,7 @@ struct mfrp_pass {
     char first_drawn[48];
     bool timed; /* mvk_draw_times.c */
     struct mfrp_ticket *ticket;
-    struct mvk_kept *kept[MFRP_MAX_RTS];
+    struct mvk_kept *kept[MFRP_MAX_RTS], *kept_zs;
     bool open;  /* the segment is rendering */
     bool drawn; /* something, since the segment began */
     bool wrote; /* a draw may have written to buffers */
@@ -275,8 +275,15 @@ static bool begin_segment(struct mfrp_pass *p, char *err, size_t err_size) {
             p->boxed_zs = !samples && keep && (!z || d->depth.load == 1) && (!s || d->stencil.load == 1) &&
                           !(a->pixel_format == 260 && z != s) && a->width <= p->width && a->height <= p->height &&
                           !mvk_copies_whole();
-            p->zs = mvk_image_get(&p->targets, &p->use, copy, &t, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-                                  keep && !p->boxed_zs, err, err_size);
+            if (p->batched) {
+                p->boxed_zs = keep; /* batches() has seen to the rest */
+                p->kept_zs = mvk_batch_target(&p->targets, &p->use, copy, &t,
+                                              VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                              err, err_size);
+                p->zs = p->kept_zs ? mvk_kept_image(p->kept_zs) : NULL;
+            } else
+                p->zs = mvk_image_get(&p->targets, &p->use, copy, &t, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                                      keep && !p->boxed_zs, err, err_size);
             if (!p->zs) return false;
             if (!samples) mvk_use_range(&p->use, p->zs->buffer, 0, UINT64_MAX, true);
         }
@@ -324,7 +331,7 @@ static void end_segment(struct mfrp_pass *p, bool last) {
             /* kept in the image, whatever the store action says: more stored than asked is allowed */
             const uint32_t *box = p->boxed_color[i] ? p->box : NULL;
             if (last)
-                mvk_batch_ended(p->kept[i], p->cb[0], box);
+                mvk_batch_ended(p->kept[i], p->cb[0], box, true);
             else
                 mvk_batch_drawn(p->kept[i], box);
         } else if (p->color[i]) {
@@ -337,7 +344,13 @@ static void end_segment(struct mfrp_pass *p, bool last) {
     const bool z = d->depth.handle && d->depth.store, s = d->stencil.handle && d->stencil.store;
     if (p->zs == &p->planes.image)
         mvk_planes_store(draw, &p->planes, !last || z, !last || s, p->box);
-    else if (p->zs && (!last || z || s))
+    else if (p->kept_zs) {
+        const uint32_t *box = p->boxed_zs ? p->box : NULL;
+        if (last)
+            mvk_batch_ended(p->kept_zs, p->cb[0], box, z || s);
+        else
+            mvk_batch_drawn(p->kept_zs, box);
+    } else if (p->zs && (!last || z || s))
         MVK_COUNT(target_out, mvk_image_store(draw, p->zs, p->boxed_zs ? p->box : NULL));
     for (const struct mvk_image *i = p->textures.first; i; i = i->next)
         if (i->written) {
@@ -351,7 +364,7 @@ static void end_segment(struct mfrp_pass *p, bool last) {
         if (p->color[i] && p->boxed_color[i] && !p->batched)
             MVK_COUNT(target_in, mvk_image_load(p->cb[0], p->color[i], p->box));
     if (p->zs == &p->planes.image) mvk_planes_load_box(p->cb[0], &p->planes, p->box);
-    if (p->zs && p->boxed_zs) MVK_COUNT(target_in, mvk_image_load(p->cb[0], p->zs, p->box));
+    if (p->zs && p->boxed_zs && !p->kept_zs) MVK_COUNT(target_in, mvk_image_load(p->cb[0], p->zs, p->box));
     mvk_barrier(p->cb[0]);
 }
 void mfrp_pass_abort(struct mfrp_pass *p) {
@@ -365,6 +378,25 @@ void mfrp_pass_abort(struct mfrp_pass *p) {
     }
     mvk_use_end(&p->use);
     free(p);
+}
+/* Whether the pass can share a submission: one sample, one layer, and targets of its size. Depth and stencil are in
+ * one image, and are both loaded or neither: a kept image is brought up to date as a whole. */
+static bool batches(const struct mfrp_pass *p) {
+    const struct mfrp_pass_desc *d = &p->d;
+    const struct mfrp_attachment *z = d->depth.pixel_format && d->depth.handle ? &d->depth : NULL,
+                                 *s = d->stencil.pixel_format && d->stencil.handle ? &d->stencil : NULL,
+                                 *zs = z ? z : s;
+    if (!mvk_batch_on() || d->samples > 1 || d->layers > 1) return false;
+    if (zs && (mvk_batch_wanted() || zs->width != p->width || zs->height != p->height)) return false;
+    if (z && s && (z->handle != s->handle || z->offset != s->offset || z->pixel_format != 260 || s->pixel_format != 260 ||
+                   (z->load == 1) != (s->load == 1)))
+        return false;
+    if (zs && zs->pixel_format == 260 && !(z && s)) return false;
+    for (unsigned i = 0; i < MFRP_MAX_RTS; i++)
+        if (d->color[i].pixel_format && d->color[i].handle &&
+            (d->color[i].width != p->width || d->color[i].height != p->height))
+            return false;
+    return true;
 }
 struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, size_t err_size) {
     if (d->samples > 1 && d->samples != 4)
@@ -390,16 +422,10 @@ struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, siz
         if (!p->width || all[i]->width < p->width) p->width = all[i]->width;
         if (!p->height || all[i]->height < p->height) p->height = all[i]->height;
     }
-    /* Batched: colour targets the size of the pass, and one pass at a time */
-    bool batched =
-        mvk_batch_on() && d->samples <= 1 && d->layers <= 1 && !d->depth.handle && !d->stencil.handle;
-    for (unsigned i = 0; batched && i < MFRP_MAX_RTS; i++)
-        if (d->color[i].pixel_format && d->color[i].handle)
-            batched = d->color[i].width == p->width && d->color[i].height == p->height;
     if (!p->width || !p->height)
         mvk_fail(err, err_size, "a pass without a size");
     else if (mvk_use_begin(&p->use, err, err_size)) {
-        p->batched = p->textures.batched = batched && mvk_batch_begin(&p->use);
+        p->batched = p->textures.batched = batches(p) && mvk_batch_begin(&p->use); /* one at a time */
         if (!p->batched) mvk_batch_flush(MVK_END_OTHER); /* what is pending runs first */
         p->timed = p->batched && mvk_draw_times_on();
         if (begin_segment(p, err, err_size)) return p;
