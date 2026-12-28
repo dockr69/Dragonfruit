@@ -1,4 +1,5 @@
 /* malum-share's plan: what it refuses, the order, and that a failure at any step leaves nothing behind. */
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 
