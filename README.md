@@ -30,7 +30,7 @@ in macOS.
 | **AirPlay** | Partly | Sound, and videos sent to the board. Mirroring has no picture |
 | **HDMI sound** | Works | Through the audio DSP |
 | **NVMe** | Works | As the system disk |
-| **Ethernet** | Works | `malum-kext/tools/malum-share.cpp` can bridge the LAN ports to the USB-C network port: a Mac on the cable got its address from the router (one trial of 60 seconds) |
+| **Ethernet** | Works | `malum-kext/tools/malum-share.cpp` can bridge the LAN ports to the USB-C network port: a Mac on the cable got its address from the router (one trial of 60 seconds). `malum-kext/tools/dragonlink/` is a menu bar item with a root service that shows the ports and switches the bridge; `install.sh` there installs it |
 | **Bluetooth** | Partly | Keyboard and mouse. The mouse can drop out when Wi-Fi starts at the same time |
 | **Wi-Fi** | Partly | macOS finds and joins WPA2 networks (`malum_q8b_wifi=2`), and WPA3 ones with `malum_wifi_wpa3=1`. With `malum_q8b_wifi_ht=4` TCP ran at about 245 Mbit/s from the board and 280 to it (802.11ax, 40 MHz), but [not with every firmware](malum-kext/README.md); 802.11be runs on one link (`malum_q8b_wifi_ht=5`) and 6 GHz with 160 MHz (`malum_q8b_wifi_6g=1`), both so far without being faster: the receive ring is too small |
 | **USB network to a Mac** | Partly | USB 3 at 6.4 Gbit/s to the Mac and 6.1 Gbit/s from it (`malum_usb3=2 malum_usb_queue=8`); in some starts only USB 2 at 0.3 |
