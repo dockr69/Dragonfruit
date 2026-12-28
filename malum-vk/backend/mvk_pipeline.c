@@ -3,6 +3,7 @@
 #include <dispatch/dispatch.h>
 #include <os/log.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <time.h>
 #include "vk_internal_exts.h"
 #include "compiler/nir/nir_builder.h"
@@ -424,6 +425,22 @@ static struct mvk_variant *find(struct mfrp_pipeline *p, const struct mvk_varian
     p->variants = v;
     return v;
 }
+static void (*_Atomic compile_note)(const char *line);
+void mfrp_set_compile_note(void (*note)(const char *line)) {
+    atomic_store(&compile_note, note);
+}
+/* The line of mfcs.h, without the size: Vulkan does not tell it. */
+static void note_compile(const struct mvk_variant *v, uint64_t ms, bool ok, bool waited) {
+    void (*const note)(const char *) = atomic_load(&compile_note);
+    if (!note) return;
+    const time_t now = time(NULL);
+    struct tm t;
+    char at[16] = "", line[sizeof v->owner->name + 100];
+    if (localtime_r(&now, &t)) strftime(at, sizeof at, "%H:%M:%S", &t);
+    snprintf(line, sizeof line, "%s %s: %s in %llu ms %s", at, v->owner->name, ok ? "compiled" : "failed",
+             (unsigned long long)ms, waited ? "while a draw waited" : "in the background");
+    note(line);
+}
 /* Compiles a queued variant, unless another thread has begun to. Holds the lock on entry and on return. */
 static void compile(struct mvk_variant *v) {
     if (v->state != MVK_QUEUED) return;
@@ -452,11 +469,13 @@ static void compile(struct mvk_variant *v) {
     ralloc_free(nir[0]);
     ralloc_free(nir[1]);
     const uint64_t ms = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1000000;
+    const bool waited = pthread_equal(pthread_self(), compiler.drawing);
+    note_compile(v, ms, ok, waited);
     if (ms >= 100)
         os_log(OS_LOG_DEFAULT, "[malum:vk] %{public}s compiled in %llu ms (%x %x, %x %x, %x %x, %u)%{public}s", p->name,
                ms, v->key.storage[0], v->key.storage[1], v->key.srgb[0], v->key.srgb[1], v->key.xr[0], v->key.xr[1],
                v->key.topology,
-               pthread_equal(pthread_self(), compiler.drawing) ? ", the drawing thread waited" : "");
+               waited ? ", the drawing thread waited" : "");
     pthread_mutex_lock(&compiler.lock);
     compiler.now[slot] = NULL;
     if (!ok) v->why = strdup(why);
