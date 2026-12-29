@@ -11,6 +11,7 @@
 #include "display_q8b.hpp"
 #include "iomfb_pi5.hpp"
 #include "q8b_devtree.hpp"
+#include "q8b_dp_replug_kext.hpp"
 #include "vma2_kpi.hpp"
 
 namespace malum::display_q8b {
@@ -202,6 +203,7 @@ bool register_display() noexcept {
         return false;
     }
     log_live_memory(pixels);
+    q8b_dp_replug_kext::start_if_requested(); /* silent without malum_dp_replug=1 or 2 */
     attach_boot_framebuffer(prov, g);
     if (!load_mobile_graphics()) return g_boot_fb != nullptr;
 
