@@ -540,11 +540,12 @@ static void rv_cb_await_over(MalumV3DCommandBuffer *cb, int completed) { /* its 
     rv_handlers_add(&_committed, (id)block);
 }
 - (void)encodeSignalEvent:(id)ev value:(uint64_t)val {
-    /* the compositor's events are signalled at -commit */
-    if (_status < 2)
-        rv_encode_barrier(self);
-    else
+    /* the compositor's events are signalled at -commit, a program's once its passes have run (rv_cb_send_signals) */
+    const BOOL later = rv_blits_queue() && _status < 2 && ev && malum_is_cls(ev, "MalumV3DEvent");
+    if (_status >= 2)
         rv_render_barrier(self);
+    else if (!later)
+        rv_encode_barrier(self);
     MALUM_TRACE("cb sigEv ev=%p val=%llu", ev, (unsigned long long)val);
     if (ev && strcmp(object_getClassName(ev), "MalumV3DEvent") == 0 && _status < 2 && rv_cb_defers(self)) {
         /* in order with the recorded work (it may be waited for later in this command buffer) */

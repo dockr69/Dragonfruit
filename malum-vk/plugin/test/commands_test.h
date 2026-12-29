@@ -402,3 +402,43 @@ static void blits_between_passes(void) {
     keep_texture(b, 0), keep_texture(c, 0);
     keep(rows.contents, rows.length), keep(tint.contents, 1024);
 }
+/* events: signalled between passes, waited for by the next command buffer and by the CPU, when the passes have run */
+static void signals_between_passes(void) {
+    id<MTLRenderPipelineState> p = listed_pipeline(MTLColorWriteMaskAll);
+    id<MTLTexture> t = texture(MTLPixelFormatRGBA8Unorm, 96, 96, false, MTLStorageModePrivate);
+    id<MTLBuffer> rows = buffer(4 * 96 * 384, 1);
+    id<MTLSharedEvent> shared = [dev newSharedEvent];
+    id<MTLEvent> own = [dev newEvent];
+    if (!need(shared, @"shared event", nil) || !need(own, @"event", nil) || problem) return;
+    for (int i = 0; i < 4 && !problem; i++) {
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        if (i) [cb encodeWaitForEvent:own value:i];
+        for (int k = 0; k < 2; k++) {
+            MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
+            r.colorAttachments[0].texture = t;
+            r.colorAttachments[0].loadAction = i + k ? MTLLoadActionLoad : MTLLoadActionClear;
+            r.colorAttachments[0].storeAction = MTLStoreActionStore;
+            id<MTLRenderCommandEncoder> d = [cb renderCommandEncoderWithDescriptor:r];
+            const float s = 0.9f - 0.1f * (2 * i + k);
+            [d setRenderPipelineState:p];
+            [d setVertexBytes:(float[]){k ? s : -s, i & 1 ? s : -s, 0.5, 0} length:16 atIndex:0];
+            [d setFragmentBytes:(float[]){0.25f * i, k, 0.5f, 1} length:16 atIndex:0];
+            [d drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            [d endEncoding];
+            if (!k) {
+                id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+                [e copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:(MTLOrigin){0, 0, 0}
+                               sourceSize:(MTLSize){96, 96, 1} toBuffer:rows destinationOffset:i * 96 * 384
+                    destinationBytesPerRow:384 destinationBytesPerImage:0];
+                [e endEncoding];
+                [cb encodeSignalEvent:shared value:i + 1];
+            }
+        }
+        [cb encodeSignalEvent:own value:i + 1];
+        [cb commit];
+        for (int ms = 0; shared.signaledValue < (uint64_t)i + 1 && ms < 5000; ms++)
+            usleep(1000);
+        if (shared.signaledValue != (uint64_t)i + 1) problem = @"an event that is not signalled";
+        keep((char *)rows.contents + i * 96 * 384, 96 * 384); /* the copy before the signal has run */
+    }
+}

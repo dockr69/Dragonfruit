@@ -1221,6 +1221,7 @@ static const struct {
              {"listed_dispatches", listed_dispatches, 0},
              {"kernel_arguments", kernel_arguments, 0},
              {"blits_between_passes", blits_between_passes, 1},
+             {"signals_between_passes", signals_between_passes, 1},
              {"whole_kernels", whole_kernels, 1},
              {"whole_draws", whole_draws, 1},
              {"described_arguments", described_arguments, 0},
