@@ -89,6 +89,12 @@ void checks_stays(void) {
     /* the same surface under another handle, as a texture and as a target */
     const uint32_t b = mvk_bo_import(surface);
     expect(draw(copy, other, 0, b, whole, &t) && mfrp_finish(&t) && all(seen.map, BLUE, RED), "read by another name");
+    /* the copy is the only pass of a picture that is handed over, and brings memory up to date */
+    expect(draw(quad, a, red, 0, left, &t) && mfrp_finish(&t) && all(px, BLUE, RED), "behind once more");
+    expect(draw(copy, other, 0, b, whole, &t) && mvk_plugin_hand_over(), "read by another name, in flight");
+    mfrp_wait_cpu(a, 1);
+    expect(all(px, RED, RED), "the CPU waits for the picture that writes the surface back");
+    expect(draw(quad, a, blue, 0, left, &t) && mfrp_finish(&t), "as before");
     expect(draw(quad, b, red, 0, left, &t) && mfrp_finish(&t) && show(b) && all(test_screen_memory(), RED, RED),
            "drawn by another name");
     mfrp_wait_cpu(b, 1);

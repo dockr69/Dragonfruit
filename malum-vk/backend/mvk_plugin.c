@@ -76,7 +76,7 @@ bool mvk_plugin_copy(const struct mvk_plugin_copy *c) {
         mvk_barrier(cb);
         vk.CmdCopyBuffer(cb, from, to, n, rows);
         mvk_barrier(cb);
-        ok = mvk_run(&u, &cb, 1, NULL, 0);
+        ok = mvk_batch_run_alone(&u, &cb, 1, NULL, 0);
     }
     free(rows);
     mvk_use_end(&u);

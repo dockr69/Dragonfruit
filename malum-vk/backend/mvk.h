@@ -183,6 +183,11 @@ struct mvk_use {
     } *late; /* copies by the CPU when the job starts: the plug-in fills buffers until then */
     struct mvk_draw_times *times; /* mvk_draw_times.c */
 };
+struct mvk_hold {
+    struct mvk_hold *next;
+    struct mvk_shared *s;
+    uint64_t lo, hi, wlo, whi; /* the bytes used, and written; empty: lo >= hi */
+};
 bool mvk_use_begin(struct mvk_use *u, char *err, size_t err_size);
 void mvk_objects_end(struct mvk_object *first); /* destroys the list, and what nobody else shares */
 void mvk_use_end(struct mvk_use *u);
@@ -202,6 +207,7 @@ bool mvk_use_bo(struct mvk_use *u, uint32_t handle, struct mvk_bo *bo);
  * with mvk_use_range. */
 bool mvk_use_memory(struct mvk_use *u, uint32_t handle, struct mvk_bo *bo);
 void mvk_use_range(struct mvk_use *u, VkBuffer buffer, uint64_t lo, uint64_t hi, bool written);
+const struct mvk_bo *mvk_hold_bo(const struct mvk_hold *h);
 bool mvk_use_holds(const struct mvk_use *u, uint32_t handle);
 uint32_t mvk_use_buffers(const struct mvk_use *u, VkBuffer *to); /* all it holds; to NULL: how many */
 void mvk_use_copy_now(struct mvk_use *u);                        /* makes the copies of mvk_use_copy */
@@ -380,10 +386,13 @@ enum { MVK_END_BARRIER, MVK_END_WAIT, MVK_END_NOT_QUEUED, MVK_END_OTHER, MVK_END
 struct mvk_kept; /* an image the batch keeps */
 bool mvk_batch_on(void);
 bool mvk_batch_wanted(void); /* this is WindowServer, whatever the switches say */
+/* mvk_run for a job of its own that was recorded while others could batch: what they have drawn since into the memory
+ * it uses is written there first, and what it writes is read from there afterwards. */
+bool mvk_batch_run_alone(struct mvk_use *u, VkCommandBuffer *cb, uint32_t count, char *err, size_t err_size);
 void mvk_batch_hold(bool on); /* the batch's lock, around the steps of the thread that encodes */
 extern void (*mvk_batch_test_point)(
     void);                            /* tests: between a pass's last commands and its joining the batch */
-void mvk_batch_force(int on);         /* for the tests; -1: as the switch says */
+void mvk_batch_force(int on);         /* for the tests; 2: as in WindowServer, -1: as the switch says */
 bool mvk_batch_flush(unsigned cause); /* runs what is pending */
 /* The same before a job of its own that says what memory it uses: mvk_batch_memory */
 void mvk_batch_flush_known(void);

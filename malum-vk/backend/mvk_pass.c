@@ -471,7 +471,7 @@ int mfrp_pass_end(struct mfrp_pass *p, uint64_t *gpu_us, char *err, size_t err_s
         p->output.mark = NULL; /* the batch's to report */
         mvk_batch_hold(false);
     } else
-        ok = ok && mvk_run(&p->use, p->cb, 2 * p->segments, err, err_size) && read_counts(p, err, err_size);
+        ok = ok && mvk_batch_run_alone(&p->use, p->cb, 2 * p->segments, err, err_size) && read_counts(p, err, err_size);
     if (ok && p->d.samples > 1) {
         for (unsigned i = 0; i < MFRP_MAX_RTS; i++)
             if (p->color[i]) mvk_samples_drawn(p->color[i]->image);

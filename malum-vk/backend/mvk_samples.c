@@ -163,7 +163,7 @@ bool mvk_samples_copy(const struct mfcs_texture *from, uint32_t x, uint32_t y, c
                         &(VkImageCopy){layer, {(int32_t)x, (int32_t)y, 0}, layer, {(int32_t)to_x, (int32_t)to_y, 0},
                                        {w, h, 1}});
         mvk_barrier(cb);
-        ok = mvk_run(&u, &cb, 1, err, err_size);
+        ok = mvk_batch_run_alone(&u, &cb, 1, err, err_size);
         if (ok) mvk_samples_drawn(a->image), mvk_samples_drawn(b->image);
     }
     mvk_images_drop(&list);

@@ -245,7 +245,7 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *b, const uint32
     } else if (batched)
         mvk_batch_abort();
     else if (ok)
-        ok = mvk_run(&u, cb, 2, err, err_size);
+        ok = mvk_batch_run_alone(&u, cb, 2, err, err_size);
     if (batched) mvk_batch_hold(false);
     mvk_images_drop(&images);
     mvk_use_end(&u);

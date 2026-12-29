@@ -169,11 +169,6 @@ struct mvk_shared {
     struct mvk_bo bo;
     uint32_t refs; /* the table's and one per mvk_use */
 };
-struct mvk_hold {
-    struct mvk_hold *next;
-    struct mvk_shared *s;
-    uint64_t lo, hi, wlo, whi; /* the bytes used, and written; empty: lo >= hi */
-};
 static struct mvk_shared **table; /* handle - 1 */
 static uint32_t table_size;
 
@@ -248,7 +243,8 @@ static void unref(struct mvk_shared *s) {
     const bool last = !--s->refs;
     pthread_mutex_unlock(&gpu.lock);
     if (!last) return;
-    if (s->bo.id && s->bo.map && mvk_batch_on())
+    /* not in a program: it may go idle for good, and nothing would let go of them */
+    if (s->bo.id && s->bo.map && mvk_batch_on() && mvk_batch_wanted())
         idle_keep(s);
     else
         destroy(s);
@@ -369,7 +365,7 @@ bool mvk_use_begin(struct mvk_use *u, char *err, size_t err_size) {
 enum { SPARES = 256, SPARE_BLOCKS = 256, /* a pass has one or more: 60 to 90 passes a picture */ BLOCK = 65536 };
 /* WindowServer's half-float pictures of a 4K screen are 66 MB each, and a window that is dragged takes several. */
 static uint64_t spare_bytes(void) {
-    return (mvk_batch_on() ? 768ull : 256ull) << 20;
+    return (mvk_batch_on() && mvk_batch_wanted() ? 768ull : 256ull) << 20;
 }
 static struct {
     pthread_mutex_t lock;
@@ -591,6 +587,9 @@ void mvk_use_range(struct mvk_use *u, VkBuffer buffer, uint64_t lo, uint64_t hi,
         widen(&h->lo, &h->hi, lo, hi);
         if (written) widen(&h->wlo, &h->whi, lo, hi);
     }
+}
+const struct mvk_bo *mvk_hold_bo(const struct mvk_hold *h) {
+    return &h->s->bo;
 }
 bool mvk_use_holds(const struct mvk_use *u, uint32_t handle) {
     pthread_mutex_lock(&gpu.lock);

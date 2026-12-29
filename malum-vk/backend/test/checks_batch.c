@@ -427,7 +427,7 @@ static void tracked_output(void) {
 static void keeps_imports(void) {
     const uint32_t id = test_surface(32, 32), other = test_surface(32, 32);
     const uint64_t before = mvk_stats.imports;
-    mvk_batch_force(1);
+    mvk_batch_force(2);
     uint32_t h = mvk_bo_import(id);
     struct mvk_bo first, again;
     expect(h && mvk_bo_get(h, &first) && mvk_stats.imports == before + 1, "an import");
@@ -445,8 +445,34 @@ static void keeps_imports(void) {
     mvk_bo_release(h), mvk_bo_release(second), mvk_bo_release(o);
     h = mvk_bo_import(id);
     expect(h && mvk_stats.imports == before + 4, "without batching nothing is kept");
+    mvk_batch_force(1);
+    mvk_bo_release(h);
+    h = mvk_bo_import(id);
+    expect(h && mvk_stats.imports == before + 5, "nor in a program: nothing would let go of it once it is idle");
     mvk_bo_release(h);
     mvk_batch_force(-1);
+}
+/* A job fails that something else than the end of a command buffer has asked for: the command buffer is told. */
+static VKAPI_ATTR VkResult VKAPI_CALL no_submit(VkQueue q, uint32_t n, const VkSubmitInfo *s, VkFence f) {
+    (void)q, (void)n, (void)s, (void)f;
+    return VK_ERROR_DEVICE_LOST;
+}
+static void tells_who_failed(void) {
+    mvk_batch_force(1);
+    const uint32_t a = filled(32 * 128, 0), b = filled(32 * 128, 0);
+    struct mfrp_ticket t = {0}, u = {0};
+    struct mfrp_pass_desc d = {.width = 32, .height = 32, .color[0] = attachment(a, 80, 128, 2)};
+    expect(queued(&d, &t), "a pass of one command buffer");
+    d.color[0] = attachment(b, 80, 128, 2);
+    expect(queued(&d, &u), "and of another");
+    const __typeof__(vk.QueueSubmit) works = vk.QueueSubmit;
+    vk.QueueSubmit = no_submit;
+    mfrp_wait_cpu(a, 1);
+    vk.QueueSubmit = works;
+    expect(!mfrp_finish(&t) && !mfrp_finish(&u), "both hear that the job failed, which a wait has submitted");
+    expect(queued(&d, &t) && mfrp_finish(&t) && pixels(b, 0xffffffffu), "the next one runs");
+    mvk_batch_force(-1);
+    mvk_bo_release(a), mvk_bo_release(b);
 }
 static void waits_for_writers(void) {
     struct mfrp_pipeline *quad = plain_pipeline("v_plain", "f_color");
@@ -590,6 +616,7 @@ void checks_batch(void) {
     buffer_writes_seen();
     kernel_destroyed_while_pending();
     keeps_imports();
+    tells_who_failed();
     waits_for_writers();
     batched();
     with_depth();

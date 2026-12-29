@@ -148,6 +148,76 @@ static void drawn_and_stays(uint32_t red, uint32_t blue) {
     expect(mvk_stays_count() == stayed, "it goes with its texture");
     mvk_bo_release(other);
 }
+/* Many targets: only some of them stay, for the batch has room for so many images. */
+static void many_stay(uint32_t red) {
+    enum { MANY = 400 };
+    static uint32_t h[MANY];
+    struct mfrp_ticket t = {0};
+    unsigned drawn = 0, most = 0;
+    uint64_t alone = 0;
+    mvk_stays_force(1);
+    for (unsigned i = 0; i < MANY; i++) {
+        mvk_bo_texture(h[i] = filled(32 * 128, 0));
+        drawn += pass(h[i], 128, quad, red, 0, &t) && mfrp_finish(&t);
+        if (mvk_stays_count() > most) most = mvk_stays_count();
+    }
+    expect(drawn == MANY, "all of many targets are drawn");
+    expect(most > 32 && most < 192, "some of them stay");
+    alone = mvk_stats.jobs;
+    expect(pass(h[0], 128, quad, red, 0, &t) && pass(h[MANY - 1], 128, quad, red, 0, &t) && mvk_stats.jobs == alone,
+           "and passes still share a submission");
+    expect(mfrp_finish(&t), "which runs");
+    for (unsigned i = 0; i < MANY; i++)
+        mvk_bo_release(h[i]);
+    mvk_stays_force(-1);
+}
+/* Encoders side by side: only one pass at a time is batched. The other one's job reads and writes memory when it ends,
+ * after what was batched and has ended meanwhile. */
+static struct mfrp_pass *begin_on(uint32_t h, uint32_t vertices, uint32_t high) {
+    char why[300] = "";
+    const struct mfrp_pass_desc d = {.width = WIDE, .height = HIGH, .color[0] = {.pixel_format = 80, .handle = h,
+                                     .width = WIDE, .height = HIGH, .pitch = WIDE * 4, .load = 1, .store = 1}};
+    const struct mfrp_draw dr = {.primitive = 4, .vertex_count = 4, .instance_count = 1};
+    struct mfrp_draw_state st = {.pipeline = quad, .viewport = {0, 0, WIDE, high, 0, 1}, .depth_compare = 7};
+    st.vs.buffers[1].handle = vertices;
+    struct mfrp_pass *p = mfrp_pass_begin(&d, why, sizeof why);
+    if (p && mfrp_draw(p, &st, &dr, why, sizeof why)) return p;
+    mfrp_pass_abort(p);
+    return NULL;
+}
+static bool sampled_as(uint32_t h, uint32_t value) {
+    const uint32_t target = filled(32 * 128, 0);
+    struct mfrp_ticket t = {0};
+    const bool right = pass(target, 128, copy, 0, h, &t) && mfrp_finish(&t) && pixels(target, value);
+    mvk_bo_release(target);
+    return right;
+}
+static void side_by_side(uint32_t red, uint32_t blue) {
+    const uint32_t RED = 0xffff0000, BLUE = 0xff0000ff, GREEN = 0xff00ff00;
+    const uint32_t h = texture(0x11, true), small = filled(32 * 128, 0), green = colour(0, 1, 0);
+    char why[300] = "";
+    struct mvk_bo bo;
+    struct mfrp_ticket t = {0}, u = {0};
+    const struct mfrp_pass_desc d = {.width = 32, .height = 32, .color[0] = attachment(small, 80, 128, 2)};
+    for (unsigned draws = 0; draws < 2 && mvk_bo_get(h, &bo); draws++) {
+        expect(draw_top(h, red, false, &t), "a texture stays, all red");
+        struct mfrp_pass *x = mfrp_pass_begin(&d, why, sizeof why), *y = begin_on(h, blue, HIGH / 2);
+        if (!x || !y) return expect(false, "two passes are open");
+        mfrp_enqueue(x, &t), mfrp_enqueue(y, &t);
+        expect(mfrp_pass_end(x, NULL, why, sizeof why), "the batched one ends");
+        if (draws) {
+            struct mfrp_pass *z = begin_on(h, green, HIGH);
+            if (z) mfrp_enqueue(z, &u);
+            expect(z && mfrp_pass_end(z, NULL, why, sizeof why), "a third one draws all of the texture");
+        } else
+            expect(sampled_as(h, RED), "a third one samples the texture");
+        expect(mfrp_pass_end(y, NULL, why, sizeof why) && mfrp_finish(&t) && mfrp_finish(&u), "the other one ends");
+        expect(sampled_as(h, BLUE), "what it drew is sampled");
+        mfrp_wait_cpu(h, 1);
+        expect(memory_has(bo.map, BLUE, draws ? GREEN : RED), "and is in memory, over what was there");
+    }
+    mvk_bo_release(h), mvk_bo_release(small), mvk_bo_release(green);
+}
 void checks_lasting(void) {
     mvk_batch_force(1);
     quad = plain_pipeline("v_plain", "f_color"), copy = plain_pipeline("v_full", "f_read");
@@ -192,6 +262,8 @@ void checks_lasting(void) {
     expect(shows(h, 0x44444444, true), "one that is not used for a while is given up");
     in_an_application(red);
     drawn_and_stays(red, blue);
+    many_stay(red);
+    side_by_side(red, blue);
     mvk_bo_release(h), mvk_bo_release(other), mvk_bo_release(red), mvk_bo_release(blue);
     mfrp_pipeline_destroy(quad), mfrp_pipeline_destroy(copy);
     mvk_batch_force(-1);

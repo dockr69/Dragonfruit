@@ -26,7 +26,7 @@
 #include <dlfcn.h>
 
 static const uint64_t stay_least = 1ull << 20, stay_most = 768ull << 20; /* a program's */
-enum { PENDING = 160, IMAGES = 384, DONE = 4 * PENDING, WRITTEN = 4, SHOWN = 8, IDLE = 240 };
+enum { PENDING = 160, IMAGES = 384, STAYING = 96 /* a program's: well below IMAGES / 2 */, DONE = 4 * PENDING, WRITTEN = 4, SHOWN = 8, IDLE = 240 };
 
 /* x0, y0, x1, y1; empty: x0 >= x1 */
 struct mvk_kept {
@@ -103,7 +103,7 @@ void mvk_batch_force(int on) {
     batch.forced = on;
 }
 bool mvk_batch_wanted(void) {
-    return !strcmp(getprogname(), "WindowServer");
+    return batch.forced == 2 || !strcmp(getprogname(), "WindowServer");
 }
 bool mvk_batch_on(void) {
     if (batch.forced >= 0) return batch.forced;
@@ -145,11 +145,12 @@ static bool may_stay(const struct mvk_bo *bo, uint64_t bytes) {
     if (!surface) {
         if (!bo->texture || mvk_batch_wanted()) return false;
         if (batch.stays_forced < 0 && (bytes < stay_least || mvk_switched("nostay"))) return false;
+        unsigned staying = 0;
         for (unsigned i = 0; i < IMAGES; i++) {
             const struct mvk_kept *k = &batch.image[i];
-            if (k->live && k->stays && !k->surface) bytes += k->hi - k->lo;
+            if (k->live && k->stays && !k->surface) bytes += k->hi - k->lo, staying++;
         }
-        return bytes <= stay_most;
+        return bytes <= stay_most && staying < STAYING;
     }
     if (batch.stays_forced < 0 && (bytes < 16u << 20 || mvk_switched("nostay"))) return false;
     for (unsigned i = 0; i < SHOWN; i++)
@@ -251,8 +252,6 @@ static void write_back(VkCommandBuffer cb, const struct mvk_kept *k) {
 }
 
 /* --- submitting ---------------------------------------------------------- */
-static struct mfrp_ticket *finishing; /* the ticket mfrp_finish asks about */
-
 static void drop_images(void) {
     batch.number++;
     for (unsigned i = 0; i < IMAGES; i++) {
@@ -387,7 +386,7 @@ static bool submit(unsigned cause, void (*then)(void *), void *arg) {
             lost();
             fprintf(stderr, "[malum:vk] a batch of %u passes failed: %s\n", batch.count, why);
             for (uint32_t i = 0; i < batch.count; i++)
-                if (finishing && batch.pending[i].ticket == finishing) finishing->failed = 1;
+                if (batch.pending[i].ticket) batch.pending[i].ticket->failed = 1; /* whoever asked for it */
         }
         for (uint32_t i = 0; i < batch.count; i++) {
             if (batch.open && batch.ndone < DONE)
@@ -454,7 +453,7 @@ bool mvk_batch_hand_over(void) {
         announce(MVK_END_BARRIER);
         for (unsigned i = 0; i < IMAGES; i++) {
             const struct mvk_kept *k = &batch.image[i];
-            if (k->live && k->target && (!k->stays || k->touched)) j.wrote[j.writes++] = (struct mvk_job_write){k->img.buffer, k->surface};
+            if (k->live && k->target && (!k->stays || k->touched || k->want)) j.wrote[j.writes++] = (struct mvk_job_write){k->img.buffer, k->surface};
         }
         for (uint32_t i = 0; i < batch.count; i++) {
             const struct pending *p = &batch.pending[i];
@@ -817,6 +816,35 @@ void mvk_batch_memory(const struct mvk_bo *bo, uint64_t lo, uint64_t hi, bool wr
     }
     unlock();
 }
+bool mvk_batch_run_alone(struct mvk_use *u, VkCommandBuffer *cb, uint32_t count, char *err, size_t err_size) {
+    lock();
+    bool newer = batch.count;
+    for (const struct mvk_hold *h = u->holds; h; h = h->next)
+        for (unsigned i = 0; i < IMAGES; i++) {
+            struct mvk_kept *k = &batch.image[i];
+            const struct mvk_bo *bo = mvk_hold_bo(h);
+            if (k->live && k->target && (!empty(k->dirty) || !empty(k->behind)) &&
+                overlaps(k, bo->buffer, bo->id, h->lo, h->hi))
+                newer = k->want = true;
+        }
+    if (newer) submit(MVK_END_OTHER, NULL, NULL);
+    const bool ok = mvk_run(u, cb, count, err, err_size);
+    for (const struct mvk_hold *h = u->holds; h; h = h->next) {
+        const struct mvk_bo *bo = mvk_hold_bo(h);
+        if (h->wlo >= h->whi) continue;
+        mvk_lasting_written(bo->buffer, h->wlo, h->whi);
+        for (unsigned i = 0; i < IMAGES; i++) {
+            struct mvk_kept *k = &batch.image[i];
+            if (!k->live || !overlaps(k, bo->buffer, bo->id, h->wlo, h->whi)) continue;
+            if (!k->target)
+                k->live = false;
+            else if (empty(k->open_dirty)) /* else its pass goes on over what it has drawn */
+                memset(k->valid, 0, sizeof k->valid);
+        }
+    }
+    unlock();
+    return ok;
+}
 void mvk_batch_released(uint32_t handle) {
     struct mvk_bo bo;
     if (!mvk_bo_get(handle, &bo) || !bo.texture) return;
@@ -907,8 +935,7 @@ void mvk_batch_abort(void) {
     /* every job has run; an image that the failed pass took into use never was */
     for (unsigned i = 0; i < IMAGES; i++) {
         struct mvk_kept *k = &batch.image[i];
-        if (k->stays) mvk_use_end(&k->own);
-        if (k->stays) k->live = k->stays = false;
+        if (k->stays) mvk_use_end(&k->own), k->live = k->stays = false;
     }
     unlock();
 }
@@ -920,11 +947,9 @@ int mfrp_finish(struct mfrp_ticket *ticket) {
     bool pending = false;
     for (uint32_t i = 0; i < batch.count && !pending; i++)
         pending = batch.pending[i].ticket == ticket;
-    if (pending) {
-        finishing = ticket;
+    if (pending)
         submit(MVK_END_BARRIER, NULL, NULL);
-        finishing = NULL;
-    } else if (mvk_flight_has(ticket))
+    else if (mvk_flight_has(ticket))
         land();
     const int ok = !ticket->failed;
     ticket->failed = 0;
