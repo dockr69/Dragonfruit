@@ -249,7 +249,8 @@
     v->_rvLvlPitch[0] = basePitch;
     for (NSUInteger l = 1; l < lv.length && l < RV_MAX_LEVELS; ++l) {
         const NSUInteger rl = absBase + l, rh = root->_height >> rl ? root->_height >> rl : 1;
-        v->_rvLvlOff[l] = root->_rvLvlOff[rl] + absSlice * root->_rvLvlPitch[rl] * rh - baseOff;
+        const NSUInteger rows = malum_blocks(rh, malum_block_side(pf));
+        v->_rvLvlOff[l] = root->_rvLvlOff[rl] + absSlice * root->_rvLvlPitch[rl] * rows - baseOff;
         v->_rvLvlPitch[l] = root->_rvLvlPitch[rl];
     }
     v->_rvKind = (uint8_t)vk;

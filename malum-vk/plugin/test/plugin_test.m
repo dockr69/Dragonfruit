@@ -243,6 +243,11 @@ static void bc_shapes(void) {
                                    textureType:MTLTextureType2D
                                         levels:NSMakeRange(1, 1)
                                         slices:NSMakeRange(4, 1)], 1, 255);
+    /* several levels from a later slice on */
+    unpack([cube newTextureViewWithPixelFormat:MTLPixelFormatBC7_RGBAUnorm
+                                   textureType:MTLTextureType2DArray
+                                        levels:NSMakeRange(1, 4)
+                                        slices:NSMakeRange(2, 3)], 3, 255);
 }
 /* into a slice and level from a buffer, from texture to texture, and back into a buffer */
 static void bc_copies(void) {
