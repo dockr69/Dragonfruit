@@ -5,6 +5,15 @@ kernel void saxpy(device float *y [[buffer(0)]], const device float *x [[buffer(
                   uint i [[thread_position_in_grid]]) {
     y[i] = a * x[i] + y[i];
 }
+/* two shifts that Apple's compiler joins to llvm.fshl or llvm.fshr */
+kernel void turn(device uint *y [[buffer(0)]], const device uint *x [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+    const uint n = i & 31, a = x[i], b = x[i ^ 1];
+    const ushort h = ushort(a);
+    y[4 * i] = (a << 7) | (a >> 25);
+    y[4 * i + 1] = rotate(a, n);
+    y[4 * i + 2] = (a << 13) | (b >> 19);
+    y[4 * i + 3] = ushort((h << 5) | (h >> 11));
+}
 kernel void paint(texture2d<float, access::write> out [[texture(0)]], texture2d<float> in [[texture(1)]],
                   uint2 p [[thread_position_in_grid]]) {
     out.write(in.read(p).bgra * 0.5 + float4(float2(p) / 64, 0, 0.5), p);

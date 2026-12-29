@@ -102,6 +102,24 @@ static void compute(void) {
     run(cb);
     keep(y.contents, 4096);
 }
+static void turned_bits(void) {
+    NSError *e = nil;
+    id<MTLComputePipelineState> p =
+        [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"turn"] error:&e];
+    id<MTLBuffer> x = [dev newBufferWithLength:256 options:0], y = [dev newBufferWithLength:1024 options:0];
+    if (!need(p, @"pipeline", e) || !need(x, @"buffer", nil) || !need(y, @"buffer", nil)) return;
+    for (uint32_t i = 0; i < 64; i++)
+        ((uint32_t *)x.contents)[i] = 0x9e3779b9u * (i + 1);
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLComputeCommandEncoder> c = [cb computeCommandEncoder];
+    [c setComputePipelineState:p];
+    [c setBuffer:y offset:0 atIndex:0];
+    [c setBuffer:x offset:0 atIndex:1];
+    [c dispatchThreads:MTLSizeMake(64, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    [c endEncoding];
+    run(cb);
+    keep(y.contents, 1024);
+}
 static void heap(void) {
     MTLHeapDescriptor *d = [MTLHeapDescriptor new];
     d.size = 65536;
@@ -923,6 +941,7 @@ static const struct {
     void (*run)(void);
     int apart; /* how far a byte may be off: the rounding of colours */
 } tests[] = {{"compute", compute, 0},
+             {"turned_bits", turned_bits, 0},
              {"heap", heap, 0},
              {"blits", blits, 0},
              {"mipmaps", mipmaps, 1},
