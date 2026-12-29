@@ -186,3 +186,45 @@ kernel void read_depth(device float *y [[buffer(0)]], depth2d<float> t [[texture
                        uint2 p [[thread_position_in_grid]]) {
     y[p.y * 64 + p.x] = t.read(p);
 }
+/* an argument buffer with everything in it: constants of all sizes, samplers, arrays, a struct in a struct */
+struct Inner {
+    float3 shift [[id(0)]];
+    texture2d<float> from [[id(1)]];
+};
+struct Whole {
+    float4 tint [[id(0)]];
+    half scale [[id(1)]];
+    texture2d<float> from [[id(2)]];
+    sampler how [[id(3)]];
+    uint3 steps [[id(4)]];
+    array<sampler, 2> more [[id(5)]];
+    device float4 *out [[id(8)]];
+    array<float, 5> weights [[id(10)]];
+    array<Inner, 2> inner [[id(20)]];
+    float2x3 turn [[id(30)]];
+};
+static float4 whole(constant Whole &w, float2 uv, uint i) {
+    float4 c = w.from.sample(w.how, uv, level(0)) * w.tint * float(w.scale);
+    c += w.inner[1].from.sample(w.more[1], uv * 1.7f, level(0)) * w.weights[i % 5];
+    c += w.inner[0].from.sample(w.more[0], uv * 2.3f, level(0)) * w.weights[4];
+    c.rgb += w.inner[i & 1].shift + w.turn * uv + float3(w.steps) / 64;
+    return c;
+}
+kernel void whole_kernel(constant Whole &w [[buffer(3)]], uint2 p [[thread_position_in_grid]]) {
+    const uint i = p.y * 32 + p.x;
+    w.out[i] = whole(w, (float2(p) + 0.5f) / 32, i);
+}
+fragment float4 whole_fragment(float4 p [[position]], constant Whole &w [[buffer(3)]]) {
+    return whole(w, p.xy / 96, uint(p.x)) * 0.25f;
+}
+/* the layout of an encoder made from descriptors */
+struct Described {
+    float3 a [[id(0)]];
+    device float4 *out [[id(1)]];
+    array<half2, 3> b [[id(2)]];
+    float4x3 c [[id(7)]];
+    uchar d [[id(9)]];
+};
+kernel void described_kernel(constant Described &w [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    w.out[i] = float4(w.a * i + w.c[i & 3], w.b[i % 3].y + w.d);
+}

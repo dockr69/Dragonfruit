@@ -556,6 +556,12 @@ int mfrp_pipeline_indirect(const struct mfrp_pipeline *p, unsigned stage, unsign
     const struct mf_air_info *info = &p->stage[stage].info;
     return mvk_indirect(info->indirect, info->indirect_count, i, slot, buffer, id);
 }
+int mfrp_pipeline_indirect_sampler(const struct mfrp_pipeline *p, unsigned stage, unsigned i, unsigned *slot,
+                                   unsigned *buffer, unsigned *id) {
+    if (stage > 1 || !p->stage[stage].nir) return 0;
+    const struct mf_air_info *info = &p->stage[stage].info;
+    return mvk_indirect(info->indirect_sampler, info->indirect_sampler_count, i, slot, buffer, id);
+}
 int mfrp_pipeline_indirect_texture(const struct mfrp_pipeline *p, unsigned stage, unsigned i, unsigned *slot,
                                    unsigned *buffer, unsigned *id) {
     if (stage > 1 || !p->stage[stage].nir) return 0;

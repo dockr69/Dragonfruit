@@ -108,7 +108,7 @@ struct mf_air_varyings {
 #define MF_AIR_MAX_INDIRECT 16
 struct mf_air_indirect {
     uint8_t slot, buffer;
-    uint16_t id;
+    uint16_t id; /* MF_GPU_VA64: not [[id(n)]] but the entry's byte in the argument buffer */
 };
 
 struct mf_air_info {
@@ -153,6 +153,8 @@ struct mf_air_info {
     struct mf_air_indirect indirect[MF_AIR_MAX_INDIRECT];
     uint8_t indirect_texture_count;
     struct mf_air_indirect indirect_texture[MF_AIR_MAX_INDIRECT];
+    uint8_t indirect_sampler_count; /* MF_GPU_VA64 only */
+    struct mf_air_indirect indirect_sampler[MF_AIR_MAX_INDIRECT];
     uint32_t list_mask; /* kernel: the buffers that are indirect command buffers it fills (air_command_layout.h) */
 };
 

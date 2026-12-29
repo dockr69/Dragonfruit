@@ -10,16 +10,21 @@ struct rv_cs_state {
     MalumV3DComputePipelineState *pso;
     MalumV3DBuffer *bufs[31];
     MalumV3DTexture *texs[16];
+    id samps[16];
+    uint8_t lod[16];
     NSUInteger offs[31], bytes[31], inl[12], tg[31], ib[2];
 };
 static void rv_cs_save(MalumV3DComputeCommandEncoder *e, struct rv_cs_state *s) {
     _Static_assert(sizeof(s->bufs) == sizeof(e->_boundBufs) && sizeof(s->texs) == sizeof(e->_boundTexs) &&
+                       sizeof(s->samps) == sizeof(e->_boundSamps) && sizeof(s->lod) == sizeof(e->_sampLodSet) &&
                        sizeof(s->offs) == sizeof(e->_boundOffs) && sizeof(s->bytes) == sizeof(e->_csBytesLen) &&
                        sizeof(s->inl) == sizeof(e->_inlineLens) && sizeof(s->tg) == sizeof(e->_tgLen),
                    "the encoder's bindings");
     s->pso = [e->_pso retain];
     memcpy(s->bufs, e->_boundBufs, sizeof(s->bufs));
     memcpy(s->texs, e->_boundTexs, sizeof(s->texs));
+    memcpy(s->samps, e->_boundSamps, sizeof(s->samps));
+    memcpy(s->lod, e->_sampLodSet, sizeof(s->lod));
     memcpy(s->offs, e->_boundOffs, sizeof(s->offs));
     memcpy(s->bytes, e->_csBytesLen, sizeof(s->bytes));
     memcpy(s->inl, e->_inlineLens, sizeof(s->inl));
@@ -29,7 +34,7 @@ static void rv_cs_save(MalumV3DComputeCommandEncoder *e, struct rv_cs_state *s) 
     for (int i = 0; i < 31; ++i)
         [s->bufs[i] retain];
     for (int i = 0; i < 16; ++i)
-        [s->texs[i] retain];
+        [s->texs[i] retain], [s->samps[i] retain];
 }
 static void rv_cs_restore(MalumV3DComputeCommandEncoder *e, struct rv_cs_state *s) {
     [e setComputePipelineState:s->pso];
@@ -41,7 +46,10 @@ static void rv_cs_restore(MalumV3DComputeCommandEncoder *e, struct rv_cs_state *
     for (NSUInteger i = 0; i < 16; ++i) {
         [e setTexture:s->texs[i] atIndex:i];
         [s->texs[i] release];
+        [e setSamplerState:s->samps[i] atIndex:i];
+        [s->samps[i] release];
     }
+    memcpy(e->_sampLodSet, s->lod, sizeof(s->lod)); /* the clamps themselves are still there */
     memcpy(e->_csBytesLen, s->bytes, sizeof(s->bytes));
     memcpy(e->_inlineLens, s->inl, sizeof(s->inl));
     memcpy(e->_tgLen, s->tg, sizeof(s->tg));
@@ -76,8 +84,8 @@ static void rv_cs_restore(MalumV3DComputeCommandEncoder *e, struct rv_cs_state *
 - (BOOL)rvEntry:(unsigned)ident ofBuffer:(unsigned)buffer value:(uint64_t *)value {
     MalumV3DBuffer *b = _boundBufs[buffer];
     const uint8_t *field =
-        _csBytesLen[buffer] ? malum_argument_slot(_csBytes[buffer], _csBytesLen[buffer], 0, ident)
-        : b && rv_buf_cpu(b) ? malum_argument_slot(b->_contents, b->_length, _boundOffs[buffer], ident)
+        _csBytesLen[buffer] ? rv_argument_entry(_csBytes[buffer], _csBytesLen[buffer], 0, ident)
+        : b && rv_buf_cpu(b) ? rv_argument_entry(b->_contents, b->_length, _boundOffs[buffer], ident)
                              : NULL;
     if (field) memcpy(value, field, sizeof(*value));
     return field != NULL;
@@ -124,6 +132,14 @@ static void rv_cs_restore(MalumV3DComputeCommandEncoder *e, struct rv_cs_state *
         if (value && !to) goto unknown;
         [self setTexture:to atIndex:slot];
     }
+#ifdef MALUM_GPU_VULKAN
+    for (unsigned i = 0; mfcs_pipeline_indirect_sampler(p, i, &slot, &buffer, &ident); ++i) {
+        if (![self rvEntry:ident ofBuffer:buffer value:&value]) goto unreadable;
+        MalumV3DSamplerState *to = rv_sampler_with(value);
+        if (!to) goto unknown;
+        [self setSamplerState:to atIndex:slot];
+    }
+#endif
     return YES;
 unreadable:
     snprintf(m, sizeof(m), "argument buffer %u of a kernel: entry %u is not readable", buffer, ident);
@@ -139,7 +155,8 @@ unknown:
     struct mfcs_pipeline *p = (struct mfcs_pipeline *)_pso->_mfcs;
     unsigned slot, buffer, ident;
     if (_argumentsBound || (!mfcs_pipeline_indirect(p, 0, &slot, &buffer, &ident) &&
-                            !mfcs_pipeline_indirect_texture(p, 0, &slot, &buffer, &ident)))
+                            !mfcs_pipeline_indirect_texture(p, 0, &slot, &buffer, &ident) &&
+                            !mfcs_pipeline_indirect_sampler(p, 0, &slot, &buffer, &ident)))
         return NO;
     struct rv_cs_state was;
     id lists[31] = {nil};

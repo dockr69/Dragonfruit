@@ -17,6 +17,13 @@ static inline uint8_t *malum_argument_slot(void *bytes, size_t length, size_t of
     return (uint8_t *)bytes + offset + index * sizeof(uint64_t);
 }
 
+// The eight bytes 'at' bytes into the record
+static inline uint8_t *malum_argument_at(void *bytes, size_t length, size_t offset, size_t at) {
+    if (!bytes || length < offset || length - offset < sizeof(uint64_t) || at > length - offset - sizeof(uint64_t))
+        return NULL;
+    return (uint8_t *)bytes + offset + at;
+}
+
 static inline void malum_encode(uint8_t *field, uint64_t value) {
     memcpy(field, &value, sizeof value);
 }

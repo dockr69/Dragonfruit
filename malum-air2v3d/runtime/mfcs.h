@@ -207,6 +207,8 @@ uint32_t mfcs_pipeline_tex_write_mask(const struct mfcs_pipeline *p);
 int mfcs_pipeline_indirect(const struct mfcs_pipeline *p, unsigned i, unsigned *slot, unsigned *buffer, unsigned *id);
 int mfcs_pipeline_indirect_texture(const struct mfcs_pipeline *p, unsigned i, unsigned *slot, unsigned *buffer,
                                    unsigned *id);
+int mfcs_pipeline_indirect_sampler(const struct mfcs_pipeline *p, unsigned i, unsigned *slot, unsigned *buffer,
+                                   unsigned *id);
 uint32_t mfcs_pipeline_lists(const struct mfcs_pipeline *p);
 #endif
 /* Texture slots (bit t = texture(t)) this pipeline must read at full precision: a sampled
@@ -522,6 +524,10 @@ int mfrp_pipeline_indirect(const struct mfrp_pipeline *p, unsigned stage, unsign
 /* The same for its textures: 'slot' is a texture number. */
 int mfrp_pipeline_indirect_texture(const struct mfrp_pipeline *p, unsigned stage, unsigned i, unsigned *slot,
                                    unsigned *buffer, unsigned *id);
+#ifdef MF_GPU_VA64 /* 'id' is the entry's byte in the argument buffer, in all of these */
+int mfrp_pipeline_indirect_sampler(const struct mfrp_pipeline *p, unsigned stage, unsigned i, unsigned *slot,
+                                   unsigned *buffer, unsigned *id);
+#endif
 /* Whether the variant a draw with this state needs is compiled: 1 yes (mfrp_draw will not
  * compile or wait), 0 not yet (its compile is queued on the compile threads now if nobody had
  * started it), -1 it cannot be (err says why). For callers that must not block on a cold

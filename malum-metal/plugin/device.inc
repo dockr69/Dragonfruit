@@ -1048,8 +1048,8 @@ static void rv_shared_texture_refused(const char *what, const char *why) {
     return tex;
 }
 /* Metal's function objects make an argument encoder from the compiler's reflection of the function, a
- * format only Apple's back end writes, and abort the process without it. Ours need no layout: every
- * entry [[id(n)]] is the eight bytes at 8n (arguments.h). So functions of this device get their
+ * format only Apple's back end writes, and abort the process without it. Ours take the layout from the
+ * function's AIR (V3D: every entry [[id(n)]] is the eight bytes at 8n, arguments.h). So functions of this device get their
  * encoder directly; those of any other device go on to Metal. */
 typedef id (*RvNewArgEncoder)(id, SEL, NSUInteger, void *, void *);
 enum { RV_ARG_ENCODER_FORMS = 5 };
@@ -1065,7 +1065,19 @@ static id rv_fn_arg_encoder(int form, id fn, SEL sel, NSUInteger index, void *a,
     id device = [fn device];
     if (!malum_is_cls(device, "MalumV3DMTLDevice")) return gRvArgEncoderNext[form](fn, sel, index, a, b);
     if (form >= 1 && form <= 3 && a) *(id *)a = nil; /* the reflection asked for with it */
-    return [device newArgumentEncoderWithArguments:nil];
+    MalumV3DArgumentEncoder *encoder = [device newArgumentEncoderWithArguments:nil];
+#ifdef MALUM_GPU_VULKAN
+    id air = [fn respondsToSelector:@selector(bitcodeData)] ? [fn bitcodeData] : nil;
+    if (encoder && air)
+        encoder->_layout =
+            mf_air_argument_layout([air bytes], [air length], [[fn name] UTF8String], (uint32_t)index);
+    if (encoder && !encoder->_layout) {
+        malum_public_log("argument encoder: the function has no argument buffer there that can be read");
+        [encoder release];
+        encoder = nil;
+    }
+#endif
+    return encoder;
 }
 #define RV_ARG_ENCODER_FORM(n)                                                                               \
     static id rv_fn_arg_encoder_##n(id fn, SEL sel, NSUInteger index, void *a, void *b) {                    \
@@ -2375,9 +2387,17 @@ static const char *rv_cs_desc_refusal(id desc) {
     (void)desc; (void)v; if (em) *em = nil; return [self newComputePipelineStateWithFunction:nil error:NULL];
 }
 - (id)newArgumentEncoderWithArguments:(id)args {
-    (void)args;
     MalumV3DArgumentEncoder *ae = [[MalumV3DArgumentEncoder alloc] init];
     ae->_device = self;
+#ifdef MALUM_GPU_VULKAN
+    if (args && !(ae->_layout = rv_described_arguments(args))) {
+        malum_public_log("argument encoder: a described type is not supported");
+        [ae release];
+        return nil;
+    }
+#else
+    (void)args;
+#endif
     return ae;
 }
 - (id)newFunctionWithGLIR:(void *)ir functionType:(NSUInteger)ft { (void)ir; (void)ft; return [[self newDefaultLibrary] newFunctionWithName:nil]; }

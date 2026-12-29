@@ -275,9 +275,82 @@ static int rv_cs_selftest(const char *fn) {
 }
 @end
 
+#ifdef MALUM_GPU_VULKAN
+static uint64_t rv_sampler_id(id sampler);
+/* bytes and alignment of an MTLDataType; 0: not one that a constant of an argument buffer has */
+static uint32_t rv_data_type_size(NSUInteger type, uint32_t *align) {
+    static const struct {
+        uint8_t first, size;
+    } kinds[] = {{3, 4}, {16, 2}, {29, 4}, {33, 4}, {37, 2}, {41, 2}, {45, 1}, {49, 1}, {53, 1}, {81, 8}, {85, 8}};
+    for (unsigned i = 0; i < sizeof(kinds) / sizeof(*kinds); ++i)
+        if (type >= kinds[i].first && type < kinds[i].first + 4u) {
+            const uint32_t n = (uint32_t)type - kinds[i].first + 1;
+            return *align = kinds[i].size * (n == 3 ? 4 : n);
+        }
+    const int half = type >= 20;
+    const uint32_t m = (uint32_t)type - (half ? 20 : 7); /* 2x2, 2x3, 2x4, 3x2 ...: columns x rows */
+    if (type < 7 || m > 8) return 0;
+    const uint32_t rows = m % 3 + 2;
+    *align = (half ? 2 : 4) * (rows == 3 ? 4 : rows);
+    return *align * (m / 3 + 2);
+}
+/* The layout that MTLArgumentDescriptors describe: that of a struct with these members, by their index. NULL: a type
+ * that is not known. */
+static struct mf_air_argument_layout *rv_described_arguments(NSArray *described) {
+    const NSUInteger n = [described count];
+    struct mf_air_argument_layout *l = calloc(1, sizeof(*l) + n * sizeof(l->arguments[0]));
+    if (!l) return NULL;
+    l->align = 8;
+    uint64_t at = 0, next = 0;
+    while (l->count < n) {
+        uint64_t index = UINT64_MAX;
+        id d = nil;
+        for (NSUInteger i = 0; i < n; ++i) {
+            const uint64_t x = rv_msg_u([described objectAtIndex:i], @selector(index), 0);
+            if (x >= next && x < index) index = x, d = [described objectAtIndex:i];
+        }
+        const uint64_t type = rv_msg_u(d, @selector(dataType), 0), length = rv_msg_u(d, @selector(arrayLength), 0),
+                       least = rv_msg_u(d, @selector(constantBlockAlignment), 0), count = length ? length : 1;
+        uint32_t align = 8, size = 8;
+        /* textures, samplers, pointers and indirect command buffers are numbers of eight bytes */
+        if (!(type >= 58 && type <= 60) && type != 80) size = rv_data_type_size(type, &align);
+        if (least > align && least <= 4096) align = (uint32_t)least;
+        if (!d || !size || count > UINT16_MAX || index > UINT32_MAX || align & (align - 1) || at > INT32_MAX) {
+            free(l);
+            return NULL;
+        }
+        at = (at + align - 1) & ~(uint64_t)(align - 1);
+        l->arguments[l->count++] =
+            (struct mf_air_argument){(uint32_t)index, (uint32_t)count, (uint32_t)at, size};
+        if (align > l->align) l->align = align;
+        at += count * size;
+        next = index + 1;
+    }
+    l->size = (uint32_t)((at + l->align - 1) & ~(uint64_t)(l->align - 1));
+    return l;
+}
+#endif
+
 static uint8_t *argument_field(MalumV3DArgumentEncoder *encoder, NSUInteger index) {
     MalumV3DBuffer *buffer = encoder->_argBuf;
+    const struct mf_air_argument_layout *l = encoder->_layout;
+    for (uint32_t i = 0; buffer && l && i < l->count; ++i) {
+        const struct mf_air_argument *a = &l->arguments[i];
+        if (index >= a->id && index - a->id < a->count)
+            return malum_argument_at(buffer->_contents, buffer->_length, encoder->_argOff,
+                                     a->offset + (index - a->id) * (size_t)a->stride);
+    }
+    if (l) return NULL;
     return buffer ? malum_argument_slot(buffer->_contents, buffer->_length, encoder->_argOff, index) : NULL;
+}
+
+/* Where a shader reads entry 'ident' of an argument buffer (mf_air_indirect.id) */
+static const uint8_t *rv_argument_entry(const void *bytes, size_t length, size_t offset, unsigned ident) {
+#ifdef MALUM_GPU_VULKAN
+    return malum_argument_at((void *)(uintptr_t)bytes, length, offset, ident);
+#else
+    return malum_argument_slot((void *)(uintptr_t)bytes, length, offset, ident);
+#endif
 }
 
 @implementation MalumV3DArgumentEncoder
@@ -286,15 +359,16 @@ static uint8_t *argument_field(MalumV3DArgumentEncoder *encoder, NSUInteger inde
 }
 - (void)dealloc {
     if (_argBuf) [_argBuf release];
+    free(_layout);
     if (_label) [_label release];
     [super dealloc];
 }
 - (id)device { return _device; }
 - (NSUInteger)encodedLength {
-    return MALUM_ARGUMENT_BYTES;
+    return _layout ? _layout->size : MALUM_ARGUMENT_BYTES;
 }
 - (NSUInteger)alignment {
-    return MALUM_ARGUMENT_ALIGN;
+    return _layout ? _layout->align : MALUM_ARGUMENT_ALIGN;
 }
 - (void)setArgumentBuffer:(id)buf offset:(NSUInteger)off {
     malum_assign_retained((id *)&_argBuf, buf, "MalumV3DBuffer");
@@ -302,7 +376,7 @@ static uint8_t *argument_field(MalumV3DArgumentEncoder *encoder, NSUInteger inde
     _argOff = off;
 }
 - (void)setArgumentBuffer:(id)buf startOffset:(NSUInteger)off arrayElement:(NSUInteger)el {
-    [self setArgumentBuffer:buf offset:malum_argument_offset(off, el)];
+    [self setArgumentBuffer:buf offset:_layout ? off + el * _layout->size : malum_argument_offset(off, el)];
 }
 - (void)setBuffer:(id)buf offset:(NSUInteger)off atIndex:(NSUInteger)idx {
     uint8_t *field = argument_field(self, idx);
@@ -322,7 +396,11 @@ static uint8_t *argument_field(MalumV3DArgumentEncoder *encoder, NSUInteger inde
 }
 - (void)setSamplerState:(id)s atIndex:(NSUInteger)idx {
     uint8_t *field = argument_field(self, idx);
+#ifdef MALUM_GPU_VULKAN
+    if (field) malum_encode(field, rv_sampler_id(s));
+#else
     if (field) malum_encode(field, s != nil);
+#endif
 }
 - (void)setSamplerStates:(const id *)s withRange:(NSRange)r {
     for (NSUInteger i = 0; i < r.length; ++i)
@@ -380,4 +458,9 @@ static uint8_t *argument_field(MalumV3DArgumentEncoder *encoder, NSUInteger inde
     return (uint64_t)(uintptr_t)self;
 }
 - (id)device { return _device; }
+#ifdef MALUM_GPU_VULKAN
+- (uint64_t)gpuResourceID {
+    return rv_sampler_id(self);
+}
+#endif
 @end

@@ -10,6 +10,12 @@ static void records(void) {
     assert(!malum_argument_slot(NULL, 1024, 0, 0));
     assert(!malum_argument_slot(bytes, sizeof bytes, SIZE_MAX, 0));
     assert(!malum_argument_slot(bytes, sizeof bytes, 0, SIZE_MAX));
+    assert(malum_argument_at(bytes, sizeof bytes, 16, 1000) == bytes + 1016);
+    assert(!malum_argument_at(bytes, sizeof bytes, 16, 1001));
+    assert(!malum_argument_at(bytes, sizeof bytes, 1020, 0));
+    assert(!malum_argument_at(bytes, sizeof bytes, 0, SIZE_MAX));
+    assert(!malum_argument_at(bytes, sizeof bytes, SIZE_MAX, 0));
+    assert(!malum_argument_at(NULL, 1024, 0, 0));
     for (size_t base = 0; base < sizeof bytes; ++base) {
         size_t count = (sizeof bytes - base) / 8;
         assert(!malum_argument_slot(bytes, sizeof bytes, base, count));

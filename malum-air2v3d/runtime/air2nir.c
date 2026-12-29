@@ -28,11 +28,12 @@ int mf_air_run_cleanup_passes(LLVMModuleRef mod);
 #include "air_commands.h"
 #include "air_funnel_shift.h"
 
-/* Argument buffers of kernels: only where the dispatch binds what they point to (mfcs_pipeline_indirect) */
+/* Argument buffers as the shader's struct lies in memory, with constants and samplers, in kernels, too. Without: every
+ * entry [[id(n)]] is the eight bytes at 8n. */
 #ifdef MF_GPU_VA64
-enum { KERNEL_ARGUMENTS = 1 };
+enum { WHOLE_ARGUMENTS = 1 };
 #else
-enum { KERNEL_ARGUMENTS = 0 };
+enum { WHOLE_ARGUMENTS = 0 };
 #endif
 
 enum aval_kind {
@@ -917,7 +918,7 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
             c->info->vertex_input_components[loc] = glsl_get_vector_elements(gt);
             new_val(c, arg, AV_VALUE)->def = io_load(c, var, ty);
         } else if (!strcmp(kind, "air.indirect_buffer") &&
-                   (KERNEL_ARGUMENTS || b->shader->info.stage != MESA_SHADER_COMPUTE) && loc < 31) {
+                   (WHOLE_ARGUMENTS || b->shader->info.stage != MESA_SHADER_COMPUTE) && loc < 31) {
             const int si = md_find(ops, n, "air.struct_type_info");
             if (si < 0 || (unsigned)si + 1 >= n) {
                 fail(c, "argument buffer %u without a description of its members", loc);
@@ -2084,10 +2085,11 @@ static void group_allocas(struct ctx *c, LLVMValueRef fn) {
  * is { offset, size, array length, type, name, "air.indirect_argument", X }: X is the argument's own
  * entry, or for a nested struct or array its first id, with the member's own list in front of it. */
 static int64_t argbuf_id(LLVMValueRef members, uint64_t want, int64_t base_id, const char **what) {
-    LLVMValueRef m[256];
-    const unsigned n = members ? md_ops(members, m, 256) : 0;
-    LLVMValueRef nested = NULL;
-    for (unsigned k = 0; k + 1 < n; k++) {
+    const unsigned n = members ? LLVMGetMDNodeNumOperands(members) : 0;
+    LLVMValueRef *m = calloc(n + 1, sizeof(*m)), nested = NULL;
+    int64_t id = -1;
+    if (m && n) LLVMGetMDNodeOperands(members, m);
+    for (unsigned k = 0; m && k + 1 < n; k++) {
         const char *key = md_str(m[k]);
         if (key && !strcmp(key, "air.struct_type_info")) nested = m[k + 1];
         if (!key || strcmp(key, "air.indirect_argument") || k < 5) continue;
@@ -2097,16 +2099,24 @@ static int64_t argbuf_id(LLVMValueRef members, uint64_t want, int64_t base_id, c
         if (off < 0 || size <= 0 || want < (uint64_t)off) continue;
         const uint64_t at = want - (uint64_t)off;
         if (at >= (uint64_t)size * (uint64_t)(len > 1 ? len : 1)) continue;
-        if (LLVMIsAConstantInt(x)) return len ? -1 : argbuf_id(sub, at, base_id + md_int(x, 0), what);
+        if (LLVMIsAConstantInt(x)) {
+            if (WHOLE_ARGUMENTS) /* arrays of structs, too: only the place counts */
+                id = argbuf_id(sub, at % (uint64_t)size, base_id + md_int(x, 0), what);
+            else if (!len)
+                id = argbuf_id(sub, at, base_id + md_int(x, 0), what);
+            break;
+        }
         LLVMValueRef ops[32];
         const unsigned nops = md_ops(x, ops, 32);
         const char *kind = nops > 1 ? md_str(ops[1]) : NULL;
         const int li = md_find(ops, nops, "air.location_index");
-        if (!kind || li < 0 || (unsigned)li + 1 >= nops || size != 8 || at % 8) return -1;
+        if (!kind || li < 0 || (unsigned)li + 1 >= nops || (WHOLE_ARGUMENTS ? size % 8 : size != 8) || at % 8) break;
         *what = kind;
-        return base_id + md_int(ops[li + 1], 0) + (int64_t)(at / 8);
+        id = base_id + md_int(ops[li + 1], 0) + (int64_t)(at / 8);
+        break;
     }
-    return -1;
+    free(m);
+    return id;
 }
 
 /* A pointer or texture read from an argument buffer: the buffer it points to
@@ -2131,6 +2141,27 @@ static void argbuf_texture(struct ctx *c, LLVMValueRef inst, unsigned buffer, ui
         info->texture_mask |= 1u << slot;
     }
     new_val(c, inst, AV_TEXTURE)->res = info->indirect_texture[i].slot;
+}
+
+static void argbuf_sampler(struct ctx *c, LLVMValueRef inst, unsigned buffer, uint16_t id) {
+    struct mf_air_info *info = c->info;
+    unsigned i = 0;
+    while (i < info->indirect_sampler_count &&
+           (info->indirect_sampler[i].buffer != buffer || info->indirect_sampler[i].id != id))
+        i++;
+    if (i == info->indirect_sampler_count) {
+        int slot = 15;
+        while (slot >= 0 && (info->sampler_mask & (1u << slot)))
+            slot--;
+        if (slot < 0 || i == MF_AIR_MAX_INDIRECT) {
+            fail(c, "too many samplers read through argument buffers");
+            return;
+        }
+        info->indirect_sampler[info->indirect_sampler_count++] =
+            (struct mf_air_indirect){.slot = (uint8_t)slot, .buffer = (uint8_t)buffer, .id = id};
+        info->sampler_mask |= 1u << slot;
+    }
+    new_val(c, inst, AV_SAMPLER)->res = info->indirect_sampler[i].slot;
 }
 
 static void argbuf_load(struct ctx *c, LLVMValueRef inst, const struct aval *p) {
@@ -2160,10 +2191,14 @@ static void argbuf_load(struct ctx *c, LLVMValueRef inst, const struct aval *p) 
     const LLVMTypeRef ty = LLVMTypeOf(inst);
     const unsigned space = LLVMGetTypeKind(ty) == LLVMPointerTypeKind ? LLVMGetPointerAddressSpace(ty) : 0;
     const char *what = "";
-    const int64_t id =
-        LLVMIsAArgument(at) && (space == 1 || space == 2) ? argbuf_id(p->argbuf, off, 0, &what) : -1;
+    int64_t id = LLVMIsAArgument(at) && (space == 1 || space == 2) ? argbuf_id(p->argbuf, off, 0, &what) : -1;
+    if (WHOLE_ARGUMENTS && id >= 0) id = off <= UINT16_MAX ? (int64_t)off : -1;
     if (id >= 0 && id <= UINT16_MAX && !strcmp(what, "air.texture")) {
         argbuf_texture(c, inst, p->res, (uint16_t)id);
+        return;
+    }
+    if (WHOLE_ARGUMENTS && id >= 0 && !strcmp(what, "air.sampler")) {
+        argbuf_sampler(c, inst, p->res, (uint16_t)id);
         return;
     }
     if (id >= 0 && !strcmp(what, "air.sampler")) {
@@ -5166,7 +5201,8 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
         struct aval *p = get(c, LLVMGetOperand(inst, 0));
         unsigned n, bits;
         bool f;
-        if (p && p->argbuf) {
+        if (p && p->argbuf &&
+            (!WHOLE_ARGUMENTS || LLVMGetTypeKind(LLVMTypeOf(inst)) == LLVMPointerTypeKind)) {
             argbuf_load(c, inst, p);
             break;
         }

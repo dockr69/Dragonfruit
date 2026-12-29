@@ -253,3 +253,127 @@ void mf_air_reflection_free(struct mf_air_reflection *reflection) {
     }
     free(r);
 }
+
+/* --- argument buffers ----------------------------------------------------- */
+enum { MAX_ARGUMENTS = 1 << 16 };
+struct layout {
+    struct mf_air_argument_layout *l;
+    uint32_t room;
+};
+static LLVMValueRef *operands(LLVMValueRef node, unsigned *n) {
+    *n = node && LLVMIsAMDNode(node) ? LLVMGetMDNodeNumOperands(node) : 0;
+    LLVMValueRef *ops = calloc(*n + 1, sizeof(*ops));
+    if (ops && *n) LLVMGetMDNodeOperands(node, ops);
+    if (!ops) *n = 0;
+    return ops;
+}
+static int add_argument(struct layout *to, struct mf_air_argument a) {
+    if (!to->l || to->l->count == to->room) {
+        const uint32_t room = to->room ? 2 * to->room : 32;
+        if (room > MAX_ARGUMENTS) return 0;
+        struct mf_air_argument_layout *l = realloc(to->l, sizeof(*l) + room * sizeof(a));
+        if (!l) return 0;
+        if (!to->l) *l = (struct mf_air_argument_layout){0};
+        to->l = l;
+        to->room = room;
+    }
+    to->l->arguments[to->l->count++] = a;
+    return 1;
+}
+/* The members of a struct at byte 'base', whose ids count from 'id'; *end: one past the last. Each member is
+ * { offset, size, array length, type, name, "air.indirect_argument", X }: X is the argument's own entry, or for a
+ * nested struct or array its first id, with the member's own list in front of it. */
+static int add_members(struct layout *to, LLVMValueRef members, uint32_t base, uint32_t id, uint32_t *end) {
+    unsigned n;
+    LLVMValueRef *m = operands(members, &n), nested = NULL;
+    int ok = m != NULL;
+    *end = id;
+    for (unsigned k = 0; ok && k + 1 < n; k++) {
+        if (md_is(m[k], "air.struct_type_info")) nested = m[k + 1];
+        if (k < 5 || !md_is(m[k], "air.indirect_argument")) continue;
+        const uint32_t offset = base + (uint32_t)md_int(m[k - 5], 0), size = (uint32_t)md_int(m[k - 4], 0);
+        uint32_t length = (uint32_t)md_int(m[k - 3], 0), last = id;
+        const LLVMValueRef x = m[k + 1];
+        if (LLVMIsAConstantInt(x)) {
+            const uint32_t first = id + (uint32_t)md_int(x, 0);
+            uint32_t next = first;
+            for (uint32_t i = 0; ok && i < (length ? length : 1); i++, next = last)
+                ok = i < MAX_ARGUMENTS && add_members(to, nested, offset + i * size, next, &last);
+        } else {
+            unsigned count;
+            LLVMValueRef *ops = operands(x, &count);
+            for (unsigned i = 0; i + 2 < count; i++)
+                if (md_is(ops[i], "air.location_index")) {
+                    const uint32_t ids = (uint32_t)md_int(ops[i + 2], 1);
+                    struct mf_air_argument a = {id + (uint32_t)md_int(ops[i + 1], 0), length > ids ? length : ids,
+                                                offset, size};
+                    if (!length && a.count) a.stride = size / a.count;
+                    ok = add_argument(to, a);
+                    last = a.id + a.count;
+                    break;
+                }
+            free(ops);
+        }
+        nested = NULL;
+        if (last > *end) *end = last;
+    }
+    free(m);
+    return ok;
+}
+static struct mf_air_argument_layout *argument_layout(LLVMModuleRef mod, const char *stage, const char *function,
+                                                      uint32_t index) {
+    struct layout to = {0};
+    const unsigned count = LLVMGetNamedMetadataNumOperands(mod, stage);
+    LLVMValueRef *functions = count ? calloc(count, sizeof(*functions)) : NULL;
+    if (functions) LLVMGetNamedMetadataOperands(mod, stage, functions);
+    for (unsigned i = 0; functions && i < count && !to.l; i++) {
+        unsigned n, inputs = 0;
+        size_t len = 0;
+        LLVMValueRef *ops = operands(functions[i], &n);
+        const char *name = n >= 3 ? function_name(ops[0], &len) : NULL;
+        LLVMValueRef *input = NULL;
+        if (name && !(count > 1 && function && (strlen(function) != len || memcmp(function, name, len))))
+            input = operands(ops[2], &inputs);
+        for (unsigned k = 0; k < inputs && !to.l; k++) {
+            unsigned fields;
+            LLVMValueRef *f = operands(input[k], &fields), members = NULL;
+            uint32_t at = UINT32_MAX, size = 0, align = 0, end;
+            for (unsigned j = 1; j + 1 < fields; j++) {
+                if (md_is(f[j], "air.location_index")) at = (uint32_t)md_int(f[j + 1], -1);
+                if (md_is(f[j], "air.arg_type_size")) size = (uint32_t)md_int(f[j + 1], 0);
+                if (md_is(f[j], "air.arg_type_align_size")) align = (uint32_t)md_int(f[j + 1], 0);
+                if (md_is(f[j], "air.struct_type_info")) members = f[j + 1];
+            }
+            if (fields > 1 && md_is(f[1], "air.indirect_buffer") && at == index && members) {
+                if (add_members(&to, members, 0, 0, &end) && to.l) {
+                    to.l->size = size;
+                    to.l->align = align ? align : 8;
+                } else {
+                    free(to.l);
+                    to.l = NULL;
+                }
+            }
+            free(f);
+        }
+        free(input);
+        free(ops);
+    }
+    free(functions);
+    return to.l;
+}
+struct mf_air_argument_layout *mf_air_argument_layout(const void *bitcode, size_t size, const char *function,
+                                                      uint32_t index) {
+    LLVMContextRef context = LLVMContextCreate();
+    LLVMMemoryBufferRef buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(bitcode, size, "air");
+    LLVMModuleRef mod = NULL;
+    struct mf_air_argument_layout *l = NULL;
+    if (!LLVMParseBitcodeInContext2(context, buffer, &mod)) {
+        static const char *const stages[] = {"air.vertex", "air.fragment", "air.kernel"};
+        for (int i = 0; i < 3 && !l; i++)
+            l = argument_layout(mod, stages[i], function, index);
+    }
+    if (mod) LLVMDisposeModule(mod);
+    LLVMDisposeMemoryBuffer(buffer);
+    LLVMContextDispose(context);
+    return l;
+}

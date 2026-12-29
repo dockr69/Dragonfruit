@@ -180,6 +180,38 @@ static void rv_app_sampler(struct mfcs_sampler *ms, id so) {
     ms->lod_max = ss->_rvLodMax;
     ms->max_aniso = ss->_rvAniso;
 }
+#ifdef MALUM_GPU_VULKAN
+/* The samplers whose number was asked for, one of each kind, for good: an argument buffer does not keep its samplers
+ * alive, and an application makes few kinds (Apple's GPUs have room for 1024 to 2048). */
+enum { RV_SAMPLER_KINDS = 2048 };
+static const uint64_t rv_sampler_tag = 0x5241565300000000ULL;
+static int gRvSamplerLock;
+static MalumV3DSamplerState *gRvSamplers[RV_SAMPLER_KINDS];
+static uint64_t rv_sampler_id(id sampler) {
+    struct mfcs_sampler want, have;
+    rv_app_sampler(&want, sampler);
+    if (!want.valid) return 0;
+    unsigned i = 0;
+    rv_heap_lock(&gRvSamplerLock);
+    for (; i < RV_SAMPLER_KINDS && gRvSamplers[i]; ++i) {
+        rv_app_sampler(&have, gRvSamplers[i]);
+        if (!memcmp(&want, &have, sizeof(want))) break;
+    }
+    if (i < RV_SAMPLER_KINDS && !gRvSamplers[i]) gRvSamplers[i] = [sampler retain];
+    rv_heap_unlock(&gRvSamplerLock);
+    if (i < RV_SAMPLER_KINDS) return rv_sampler_tag | (i + 1);
+    malum_public_log("argument buffers: more than 2048 kinds of samplers");
+    return 0;
+}
+static MalumV3DSamplerState *rv_sampler_with(uint64_t number) {
+    const uint64_t i = number - rv_sampler_tag - 1;
+    if (i >= RV_SAMPLER_KINDS) return nil;
+    rv_heap_lock(&gRvSamplerLock);
+    MalumV3DSamplerState *s = gRvSamplers[i];
+    rv_heap_unlock(&gRvSamplerLock);
+    return s;
+}
+#endif
 /* the encoders' lodMinClamp:lodMaxClamp: setters replace the sampler's clamps (Apple's GPU,
  * r2u/lod.m: a 1.5-2.5 sampler bound with 0.25-1.25 samples LODs 0.25-1.25) */
 static void rv_app_sampler_lod(struct mfcs_sampler *ms, id so, float lo, float hi) {
@@ -1154,10 +1186,9 @@ struct rv_indirect_texture {
 - (BOOL)rvIndirectEntry:(unsigned)ident ofBuffer:(unsigned)buffer stage:(unsigned)s value:(uint64_t *)value {
     const struct mfcs_buffer *ab = &rv_stage(self, (int)s)->buffers[buffer];
     MalumV3DBuffer *abo = _bufObj[s][buffer];
-    const uint8_t *field = abo ? malum_argument_slot(abo->_contents, abo->_length, ab->offset, ident)
-                           : ab->bytes
-                               ? malum_argument_slot((void *)(uintptr_t)ab->bytes, ab->bytes_len, 0, ident)
-                               : NULL;
+    const uint8_t *field = abo         ? rv_argument_entry(abo->_contents, abo->_length, ab->offset, ident)
+                           : ab->bytes ? rv_argument_entry(ab->bytes, ab->bytes_len, 0, ident)
+                                       : NULL;
     if (field) memcpy(value, field, sizeof(*value));
     return field != NULL;
 }
@@ -1193,6 +1224,30 @@ struct rv_indirect_texture {
     }
     return n;
 }
+#ifdef MALUM_GPU_VULKAN
+struct rv_indirect_sampler {
+    struct mfcs_sampler ms;
+    uint8_t stage, slot;
+};
+- (unsigned)rvBindIndirectSamplers:(struct rv_indirect_sampler *)was max:(unsigned)max {
+    unsigned n = 0, slot, buffer, ident;
+    for (unsigned s = 0; s < 2; ++s)
+        for (unsigned i = 0; mfrp_pipeline_indirect_sampler(_st.pipeline, s, i, &slot, &buffer, &ident); ++i) {
+            uint64_t value = 0;
+            const BOOL readable = n < max && [self rvIndirectEntry:ident ofBuffer:buffer stage:s value:&value];
+            MalumV3DSamplerState *to = readable ? rv_sampler_with(value) : nil;
+            if (!to) {
+                char m[160];
+                snprintf(m, sizeof(m), "argument buffer %u: the entry at byte %u is no sampler", buffer, ident);
+                [self rvFail:m];
+                return n;
+            }
+            was[n++] = (struct rv_indirect_sampler){rv_stage(self, (int)s)->samplers[slot], (uint8_t)s, (uint8_t)slot};
+            [self rvSetSampler:to index:slot stage:(int)s];
+        }
+    return n;
+}
+#endif
 - (unsigned)rvBindIndirect:(struct rv_indirect *)was max:(unsigned)max {
     unsigned n = 0, slot, buffer, ident;
     for (unsigned s = 0; s < 2; ++s) {
@@ -1249,6 +1304,10 @@ struct rv_indirect_texture {
     const unsigned nwas = [self rvBindIndirect:was max:2 * MFCS_MAX_BUFFERS];
     struct rv_indirect_texture twas[2 * MFCS_MAX_TEXTURES];
     const unsigned ntwas = _failed ? 0 : [self rvBindIndirectTextures:twas max:2 * MFCS_MAX_TEXTURES];
+#ifdef MALUM_GPU_VULKAN
+    struct rv_indirect_sampler swas[2 * MFCS_MAX_SAMPLERS];
+    const unsigned nswas = _failed ? 0 : [self rvBindIndirectSamplers:swas max:2 * MFCS_MAX_SAMPLERS];
+#endif
     _st.indirect_bound = !_failed;
     const uint64_t t0 = rv_uptime_ns();
     const int drawn = !_failed && mfrp_draw(_pass, &_st, dr, err, sizeof(err));
@@ -1260,6 +1319,10 @@ struct rv_indirect_texture {
     }
     for (unsigned i = ntwas; i; --i)
         rv_stage(self, twas[i - 1].stage)->textures[twas[i - 1].slot] = twas[i - 1].mt;
+#ifdef MALUM_GPU_VULKAN
+    for (unsigned i = nswas; i; --i)
+        rv_stage(self, swas[i - 1].stage)->samplers[swas[i - 1].slot] = swas[i - 1].ms;
+#endif
     if (_failed) return;
     const uint64_t ms = (rv_uptime_ns() - t0) / 1000000u;
     if (ms >= 250) {

@@ -232,3 +232,123 @@ static void listed_dispatches(void) {
     run(cb);
     keep(y.contents, 4096);
 }
+/* what the struct Whole of plugin_test.metal holds, for the function 'name' */
+static id<MTLBuffer> whole_arguments(NSString *name, id<MTLBuffer> out, id<MTLTexture> t, id<MTLTexture> u) {
+    id<MTLBuffer> ab;
+    id<MTLArgumentEncoder> a = arguments(name, 3, &ab);
+    if (problem) return nil;
+    if (a.encodedLength > 768) {
+        problem = @"an argument buffer larger than its struct";
+        return nil;
+    }
+    MTLSamplerDescriptor *d = [MTLSamplerDescriptor new];
+    d.supportArgumentBuffers = YES;
+    id<MTLSamplerState> s[3];
+    for (int i = 0; i < 3; i++) {
+        d.minFilter = d.magFilter = i ? MTLSamplerMinMagFilterNearest : MTLSamplerMinMagFilterLinear;
+        d.sAddressMode = i == 1 ? MTLSamplerAddressModeRepeat : MTLSamplerAddressModeMirrorRepeat;
+        s[i] = [dev newSamplerStateWithDescriptor:d];
+    }
+    memcpy([a constantDataAtIndex:0], (float[]){0.5, 0.25, 0.75, 1}, 16);
+    *(__fp16 *)[a constantDataAtIndex:1] = 0.75;
+    [a setTexture:t atIndex:2];
+    [a setSamplerState:s[0] atIndex:3];
+    memcpy([a constantDataAtIndex:4], (uint32_t[]){3, 9, 27}, 12);
+    [a setSamplerStates:(id<MTLSamplerState>[]){s[1], s[2]} withRange:NSMakeRange(5, 2)];
+    [a setBuffer:out offset:256 atIndex:8];
+    for (int i = 0; i < 5; i++)
+        *(float *)[a constantDataAtIndex:10 + i] = 0.1f * (i + 1);
+    for (int i = 0; i < 2; i++) {
+        memcpy([a constantDataAtIndex:20 + 2 * i], (float[]){0.01f * i, 0.125, 0.25f * i}, 12);
+        [a setTexture:i ? u : t atIndex:21 + 2 * i];
+    }
+    memcpy([a constantDataAtIndex:30], (float[]){0.1, 0.2, 0.3, 0, 0.3, 0.1, 0.05, 0}, 32);
+    return ab;
+}
+/* colours in floats, to 1/64: GPUs filter in steps of their own */
+static void keep_floats(id<MTLBuffer> b, NSUInteger from) {
+    for (NSUInteger i = from / 4; !problem && i < b.length / 4; i++) {
+        const uint8_t v = (uint8_t)lrintf(fmaxf(fminf(((float *)b.contents)[i], 3.9f), 0) * 64);
+        keep(&v, 1);
+    }
+}
+static void whole_kernels(void) {
+    id<MTLTexture> t = checkers(false), u = checkers(true);
+    id<MTLBuffer> out = buffer(32 * 32 * 16 + 256, 0), ab = whole_arguments(@"whole_kernel", out, t, u);
+    id<MTLComputePipelineState> p = listed_kernel(@"whole_kernel", false);
+    if (problem) return;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLComputeCommandEncoder> c = [cb computeCommandEncoder];
+    [c setComputePipelineState:p];
+    [c setBuffer:ab offset:256 atIndex:3];
+    [c useResource:out usage:MTLResourceUsageWrite];
+    [c useResources:(id<MTLResource>[]){t, u} count:2 usage:MTLResourceUsageRead];
+    [c dispatchThreads:MTLSizeMake(32, 32, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [c endEncoding];
+    run(cb);
+    keep_floats(out, 256);
+}
+static void whole_draws(void) {
+    NSError *e = nil;
+    id<MTLTexture> to = texture(MTLPixelFormatRGBA8Unorm, 96, 96, false, MTLStorageModeShared), t = checkers(false),
+                   u = checkers(true);
+    id<MTLBuffer> out = buffer(1024, 0), ab = whole_arguments(@"whole_fragment", out, t, u);
+    MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+    d.vertexFunction = [lib newFunctionWithName:@"slanted_vertex"];
+    d.fragmentFunction = [lib newFunctionWithName:@"whole_fragment"];
+    d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+    id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+    if (!need(p, @"pipeline", e) || problem) return;
+    MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
+    r.colorAttachments[0].texture = to;
+    r.colorAttachments[0].loadAction = MTLLoadActionClear;
+    r.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLRenderCommandEncoder> c = [cb renderCommandEncoderWithDescriptor:r];
+    [c setRenderPipelineState:p];
+    [c setVertexBytes:(float[]){1, 1, 0.5, 0} length:16 atIndex:0];
+    [c setFragmentBuffer:ab offset:256 atIndex:3];
+    [c useResources:(id<MTLResource>[]){t, u, out} count:3 usage:MTLResourceUsageRead stages:MTLRenderStageFragment];
+    [c drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [c endEncoding];
+    run(cb);
+    if (!problem) keep_texture(to, 1);
+}
+static void described_arguments(void) {
+    static const struct {
+        MTLDataType type;
+        NSUInteger index, length;
+    } have[] = {{MTLDataTypeFloat4x3, 7, 0}, {MTLDataTypeFloat3, 0, 0}, {MTLDataTypeUChar, 9, 0},
+                {MTLDataTypePointer, 1, 0},  {MTLDataTypeHalf2, 2, 3}};
+    NSMutableArray *all = [NSMutableArray array];
+    for (int i = 0; i < 5; i++) {
+        MTLArgumentDescriptor *d = [MTLArgumentDescriptor argumentDescriptor];
+        d.dataType = have[i].type;
+        d.index = have[i].index;
+        d.arrayLength = have[i].length;
+        d.access = have[i].type == MTLDataTypePointer ? MTLBindingAccessReadWrite : MTLBindingAccessReadOnly;
+        [all addObject:d];
+    }
+    [all sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"index" ascending:YES]]];
+    id<MTLArgumentEncoder> a = [dev newArgumentEncoderWithArguments:all];
+    id<MTLComputePipelineState> p = listed_kernel(@"described_kernel", false);
+    if (!need(a, @"argument encoder", nil) || problem) return;
+    id<MTLBuffer> out = buffer(4096, 0), ab = buffer(3 * a.encodedLength, 0);
+    [a setArgumentBuffer:ab startOffset:0 arrayElement:2];
+    memcpy([a constantDataAtIndex:0], (float[]){1, 2, 3}, 12);
+    [a setBuffer:out offset:0 atIndex:1];
+    for (int i = 0; i < 3; i++)
+        memcpy([a constantDataAtIndex:2 + i], (__fp16[]){1, i + 0.5}, 4);
+    for (int i = 0; i < 4; i++)
+        memcpy((float *)[a constantDataAtIndex:7] + 4 * i, (float[]){i, 10 * i, 100 * i}, 12);
+    *(uint8_t *)[a constantDataAtIndex:9] = 200;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLComputeCommandEncoder> c = [cb computeCommandEncoder];
+    [c setComputePipelineState:p];
+    [c setBuffer:ab offset:2 * a.encodedLength atIndex:0];
+    [c useResource:out usage:MTLResourceUsageWrite];
+    [c dispatchThreads:MTLSizeMake(256, 1, 1) threadsPerThreadgroup:MTLSizeMake(16, 1, 1)];
+    [c endEncoding];
+    run(cb);
+    keep(out.contents, 4096);
+}

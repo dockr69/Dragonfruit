@@ -58,6 +58,19 @@ struct mf_air_reflection *mf_air_reflect(const void *bitcode, size_t size, const
                                          size_t err_size);
 void mf_air_reflection_free(struct mf_air_reflection *reflection);
 
+/* Where the entries of an argument buffer lie: [[id(id)]] to [[id(id + count - 1)]], 'stride' bytes apart from
+ * 'offset' on */
+struct mf_air_argument {
+    uint32_t id, count, offset, stride;
+};
+struct mf_air_argument_layout {
+    uint32_t size, align, count;
+    struct mf_air_argument arguments[];
+};
+/* Of the argument buffer that 'function' has at [[buffer(index)]]. NULL if it has none there. free() it. */
+struct mf_air_argument_layout *mf_air_argument_layout(const void *bitcode, size_t size, const char *function,
+                                                      uint32_t index);
+
 #ifdef __cplusplus
 }
 #endif

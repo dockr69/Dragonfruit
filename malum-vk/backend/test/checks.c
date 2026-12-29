@@ -265,7 +265,7 @@ static void argument_buffers(void) {
         }
     }
     for (; mfrp_pipeline_indirect_texture(pl, 1, images, &slot, &buffer, &id); images++) {
-        expect(!buffer && id == 1, "the texture's place in the argument buffer");
+        expect(!buffer && id == 8, "the texture's byte in the argument buffer");
         st.fs.textures[slot] = (struct mfcs_texture){
             .handle = image, .width = 32, .height = 32, .pitch = 128, .pixel_format = 80};
     }

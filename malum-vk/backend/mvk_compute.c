@@ -332,6 +332,11 @@ int mfcs_pipeline_indirect_texture(const struct mfcs_pipeline *p, unsigned i, un
     const struct mf_air_info *info = &p->stage.info;
     return mvk_indirect(info->indirect_texture, info->indirect_texture_count, i, slot, buffer, id);
 }
+int mfcs_pipeline_indirect_sampler(const struct mfcs_pipeline *p, unsigned i, unsigned *slot, unsigned *buffer,
+                                   unsigned *id) {
+    const struct mf_air_info *info = &p->stage.info;
+    return mvk_indirect(info->indirect_sampler, info->indirect_sampler_count, i, slot, buffer, id);
+}
 uint32_t mfcs_pipeline_lists(const struct mfcs_pipeline *p) {
     return p->stage.info.list_mask;
 }

@@ -717,7 +717,7 @@ int mfrp_draw(struct mfrp_pass *p, const struct mfrp_draw_state *st, const struc
     if (!matches(p, &pl->d, err, err_size)) return 0;
     const struct mf_air_info *vs = &pl->stage[0].info, *fs = &pl->stage[1].info;
     if ((vs->indirect_count || vs->indirect_texture_count || fs->indirect_count ||
-         fs->indirect_texture_count) &&
+         fs->indirect_texture_count || vs->indirect_sampler_count || fs->indirect_sampler_count) &&
         !st->indirect_bound)
         return mvk_fail(err, err_size, "%s: what its argument buffers point to is not bound", pl->name);
     const struct mvk_variant_key key = variant_key(st, dr->primitive, p->wrote);

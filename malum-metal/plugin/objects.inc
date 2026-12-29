@@ -422,6 +422,7 @@ static inline uint64_t rv_tex_gen(MalumV3DTexture *t) {
     MalumV3DBuffer *_argBuf;
     NSUInteger _argOff;
     NSString *_label;
+    struct mf_air_argument_layout *_layout; /* NULL: every [[id(n)]] is the eight bytes at 8n */
     uint8_t _scratch[256];
 }
 - (id)device;
