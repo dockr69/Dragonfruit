@@ -84,7 +84,13 @@ bool mvk_plugin_copy(const struct mvk_plugin_copy *c) {
 }
 
 bool mvk_plugin_hand_over(void) {
-    return mvk_batch_hand_over();
+    return mvk_batch_hand_over(NULL);
+}
+bool mvk_plugin_app_flight(void) {
+    return mvk_batch_on() && !mvk_switched("noappflight");
+}
+bool mvk_plugin_app_hand_over(const struct mfrp_ticket *ticket) {
+    return mvk_batch_hand_over(ticket);
 }
 void mvk_plugin_run_picture(void) {
     mvk_flight_run();

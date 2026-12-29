@@ -10,6 +10,7 @@
  *           in applications
  *   nostay   the pictures on the screen are drawn in their surfaces' memory, not in images that stay (mvk_batch.c)
  *   nooverlap   each picture is waited for before the next one is encoded (mvk_flight.c)
+ *   noappflight   a program's -commit waits for the GPU (malum-metal/plugin/app_flight.inc)
  *   passlog  the next 600 passes and batch submissions, one line each; set it anew for more
  *   drawtime  with passlog: the GPU's time for each draw of the batched passes (mvk_draw_times.c)
  *   flushwhole  the CPU's caches of all of a surface are flushed around each job, not only the bytes it uses */

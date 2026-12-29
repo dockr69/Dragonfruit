@@ -322,6 +322,142 @@ static void draw_with(id<MTLTexture> t, id<MTLTexture> target, MTLPixelFormat cf
     [c endEncoding];
     run(cb);
 }
+/* A command buffer of the test below: 'from' over all of 'to', smaller and moved a little */
+static id<MTLCommandBuffer> next_picture(id<MTLRenderPipelineState> p, id<MTLSamplerState> s, id<MTLTexture> from,
+                                         id<MTLTexture> to, unsigned i, bool clear) {
+    static const float corners[] = {-1, -1, 0.25, 1, 0, 0, 1, -1, 0.25, 1, 1, 0,
+                                    -1, 1,  0.25, 1, 0, 1, 1, 1,  0.25, 1, 1, 1};
+    const float move[4] = {1, 1, 0, 0}, tint[4] = {i % 3 / 2.f, i % 5 / 4.f, i % 7 / 6.f, 0.25};
+    MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
+    r.colorAttachments[0].texture = to;
+    r.colorAttachments[0].loadAction = clear ? MTLLoadActionClear : MTLLoadActionLoad;
+    r.colorAttachments[0].clearColor = MTLClearColorMake(0, 0.5, 1, 1);
+    r.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLRenderCommandEncoder> c = [cb renderCommandEncoderWithDescriptor:r];
+    [c setRenderPipelineState:p];
+    [c setVertexBytes:corners length:sizeof corners atIndex:0];
+    [c setVertexBytes:move length:16 atIndex:1];
+    [c setFragmentBytes:tint length:16 atIndex:0];
+    [c setFragmentTexture:from atIndex:0];
+    [c setFragmentSamplerState:s atIndex:0];
+    [c setScissorRect:(MTLScissorRect){i % 32, i % 16, 64, 96}];
+    [c drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    [c endEncoding];
+    return cb;
+}
+static id<MTLRenderPipelineState> picture_pipeline(NSError **e) {
+    MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+    d.vertexFunction = [lib newFunctionWithName:@"quad_vertex"];
+    d.fragmentFunction = [lib newFunctionWithName:@"quad_fragment"];
+    d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    d.colorAttachments[0].blendingEnabled = YES;
+    d.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+    d.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    MTLVertexDescriptor *v = [MTLVertexDescriptor vertexDescriptor];
+    v.attributes[0].format = MTLVertexFormatFloat4;
+    v.attributes[1].format = MTLVertexFormatFloat2;
+    v.attributes[1].offset = 16;
+    v.layouts[0].stride = 24;
+    d.vertexDescriptor = v;
+    return [dev newRenderPipelineStateWithDescriptor:d error:e];
+}
+/* -commit waits neither for the GPU nor for the handlers of the command buffer before: one of them waits here for what
+ * the committing thread does later. The work, the handlers and an event keep their order. */
+static void ahead(void) {
+    enum { COUNT = 60, HELD = 5, FREED = 9 };
+    NSError *e = nil;
+    id<MTLRenderPipelineState> p = picture_pipeline(&e);
+    id<MTLSamplerState> s = [dev newSamplerStateWithDescriptor:[MTLSamplerDescriptor new]];
+    id<MTLTexture> t[2] = {texture(MTLPixelFormatBGRA8Unorm, 128, 128, false, MTLStorageModeShared),
+                           texture(MTLPixelFormatBGRA8Unorm, 128, 128, false, MTLStorageModeShared)};
+    id<MTLSharedEvent> event = [dev newSharedEvent];
+    id<MTLCommandQueue> other = [dev newCommandQueue];
+    id<MTLBuffer> copy = [dev newBufferWithLength:128 * 128 * 4 options:MTLResourceStorageModeShared];
+    if (!need(p, @"pipeline", e) || !need(s, @"sampler", nil) || !need(event, @"event", nil) ||
+        !need(copy, @"buffer", nil) || problem)
+        return;
+    dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+    __block bool freed = false, wrong = false;
+    __block unsigned scheduled = 0, completed = 0;
+    id<MTLCommandBuffer> last = nil;
+    for (unsigned i = 0; i < COUNT; i++) @autoreleasepool {
+            id<MTLCommandBuffer> cb = next_picture(p, s, i ? t[(i + 1) % 2] : checkers(false), t[i % 2], i, i < 2);
+            [cb addScheduledHandler:^(id<MTLCommandBuffer> b) {
+              wrong |= scheduled++ != i || b.status < MTLCommandBufferStatusScheduled;
+            }];
+            [cb addCompletedHandler:^(id<MTLCommandBuffer> b) {
+              wrong |= completed++ != i || b.status != MTLCommandBufferStatusCompleted;
+              if (i == HELD) freed = !dispatch_semaphore_wait(gate, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
+            }];
+            if (i == COUNT - 1) [cb encodeSignalEvent:event value:1];
+            [cb commit];
+            if (i == FREED) dispatch_semaphore_signal(gate);
+            last = cb;
+        }
+    id<MTLCommandBuffer> after = [other commandBuffer];
+    [after encodeWaitForEvent:event value:1];
+    id<MTLBlitCommandEncoder> c = [after blitCommandEncoder];
+    [c copyFromTexture:t[(COUNT - 1) % 2]
+                     sourceSlice:0
+                     sourceLevel:0
+                    sourceOrigin:MTLOriginMake(0, 0, 0)
+                      sourceSize:MTLSizeMake(128, 128, 1)
+                        toBuffer:copy
+               destinationOffset:0
+          destinationBytesPerRow:512
+        destinationBytesPerImage:0];
+    [c endEncoding];
+    run(after);
+    [last waitUntilCompleted];
+    if (!problem && !freed) problem = @"-commit waited for a handler";
+    if (!problem && (wrong || scheduled != COUNT || completed != COUNT))
+        problem = [NSString stringWithFormat:@"handlers: %u and %u of %d, %s", scheduled, completed, COUNT,
+                                             wrong ? "out of order" : "in order"];
+    keep(copy.contents, copy.length);
+    keep_texture(t[COUNT % 2], 0);
+}
+/* Four threads, each with a chain of pictures of its own, some of which it waits for; what a thread lets go of is still
+ * in use. */
+static void side_by_side(void) {
+    enum { THREADS = 4, PICTURES = 40 };
+    NSError *e = nil;
+    id<MTLRenderPipelineState> p = picture_pipeline(&e);
+    id<MTLSamplerState> s = [dev newSamplerStateWithDescriptor:[MTLSamplerDescriptor new]];
+    if (!need(p, @"pipeline", e) || !need(s, @"sampler", nil)) return;
+    NSMutableArray<NSMutableData *> *seen = [NSMutableArray array];
+    for (unsigned i = 0; i < THREADS; i++)
+        [seen addObject:[NSMutableData dataWithLength:128 * 128 * 4]];
+    id<MTLTexture> first = checkers(false);
+    __block _Atomic unsigned completed = 0, unfinished = 0;
+    dispatch_apply(THREADS, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t k) {
+      id<MTLTexture> before = first;
+      for (unsigned i = 0; i < PICTURES; i++) @autoreleasepool {
+              id<MTLTexture> now = texture(MTLPixelFormatBGRA8Unorm, 128, 128, false, MTLStorageModeShared);
+              id<MTLCommandBuffer> cb = next_picture(p, s, before, now, i + (unsigned)k, true);
+              [cb addCompletedHandler:^(id<MTLCommandBuffer> b) { completed += !b.error; }];
+              [cb commit];
+              if (i % 8 == k) {
+                  [cb waitUntilCompleted];
+                  unfinished += cb.status != MTLCommandBufferStatusCompleted;
+              }
+              before = now;
+              if (i == PICTURES - 1) {
+                  [cb waitUntilCompleted];
+                  [now getBytes:seen[k].mutableBytes
+                      bytesPerRow:512
+                       fromRegion:MTLRegionMake2D(0, 0, 128, 128)
+                      mipmapLevel:0];
+              }
+          }
+    });
+    for (int i = 0; i < 3000 && completed < THREADS * PICTURES; i++)
+        usleep(1000);
+    if (!problem && (completed != THREADS * PICTURES || unfinished))
+        problem = [NSString stringWithFormat:@"%u completed, %u waits returned early", completed, unfinished];
+    for (NSMutableData *d in seen)
+        [left appendData:d];
+}
 static void draw(id<MTLTexture> target, bool stencil) {
     draw_with(checkers(false), target, target.pixelFormat, stencil);
 }
@@ -794,6 +930,8 @@ static const struct {
              {"texture_kernel", texture_kernel, 1},
              {"render", render, 1},
              {"render_stencil", render_stencil, 1},
+             {"ahead", ahead, 4}, /* 60 pictures over each other */
+             {"side_by_side", side_by_side, 4},
              {"surface", surface, 1},
              {"two_planes", two_planes, 2},
              {"seeds", seeds, 0},

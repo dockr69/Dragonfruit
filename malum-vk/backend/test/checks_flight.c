@@ -128,6 +128,27 @@ static void many(uint32_t red, uint32_t blue) {
     for (unsigned i = 0; i < 3; i++)
         mvk_bo_release(target[i]);
 }
+/* A pass samples what one before it drew, which somebody waits for while the pass is still being encoded: the image is the
+ * first one's, whose job has run, and the picture that is handed over needs it. */
+static void of_a_job_before(uint32_t red) {
+    const uint32_t a = filled(32 * 128, 0), b = filled(32 * 128, 0);
+    struct mfrp_ticket t = {0};
+    char why[300] = "";
+    const struct mfrp_pass_desc d = {.width = 32, .height = 32, .color[0] = attachment(b, 80, 128, 2)};
+    struct mfrp_draw_state st = {.pipeline = copy, .viewport = {0, 0, 32, 32, 0, 1}, .depth_compare = 7};
+    st.fs.textures[0] = (struct mfcs_texture){.handle = a, .width = 32, .height = 32, .pitch = 128, .pixel_format = 80};
+    const struct mfrp_draw dr = {.primitive = 3, .vertex_count = 3, .instance_count = 1};
+    expect(step(quad, a, red, 0, all32, &t), "a pass");
+    struct mfrp_pass *p = mfrp_pass_begin(&d, why, sizeof why);
+    expect(p && mfrp_draw(p, &st, &dr, why, sizeof why), "another samples its target");
+    mfrp_wait_cpu(a, 1);
+    expect(pixels(a, 0xffff0000u), "the first is waited for meanwhile");
+    if (p) mfrp_enqueue(p, &t);
+    expect(p && mfrp_pass_end(p, NULL, why, sizeof why) && mvk_plugin_app_hand_over(&t), "the second is handed over");
+    expect(!mvk_plugin_app_hand_over(&t), "once");
+    expect(mfrp_finish(&t) && pixels(b, 0xffff0000u), "and has the image still");
+    mvk_bo_release(a), mvk_bo_release(b);
+}
 /* The plug-in's encoder goes on without a pass when none could be made; what it asks then is refused */
 static void without_a_pass(void) {
     char err[200] = "";
@@ -147,6 +168,7 @@ void checks_flight(void) {
     in_order(red, blue);
     reported();
     draws_timed(red, blue);
+    of_a_job_before(red);
     many(red, blue);
     mvk_bo_release(red), mvk_bo_release(blue);
     mfrp_pipeline_destroy(quad), mfrp_pipeline_destroy(copy);

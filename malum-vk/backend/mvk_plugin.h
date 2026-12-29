@@ -15,6 +15,11 @@ bool mvk_plugin_batching(void);
  * for the GPU, while the next picture is encoded here. false: not done ('nooverlap'), wait as for any other work. */
 bool mvk_plugin_hand_over(void);
 void mvk_plugin_run_picture(void);
+/* A program's queued passes, this ticket's among them: mfrp_finish(ticket) on another thread runs them. false: it has
+ * none, or it cannot be done now; mfrp_finish here, then. mvk_plugin_app_flight: not off ('noappflight') */
+struct mfrp_ticket;
+bool mvk_plugin_app_flight(void);
+bool mvk_plugin_app_hand_over(const struct mfrp_ticket *ticket);
 /* A buffer, or an IOSurface's memory as one. false: refused */
 bool mvk_plugin_create(uint64_t size, uint32_t *handle, uint64_t *address);
 bool mvk_plugin_import(uint32_t surface, uint32_t *handle, uint64_t *address, uint64_t *size);

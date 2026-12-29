@@ -397,8 +397,8 @@ bool mvk_batch_flush(unsigned cause); /* runs what is pending */
 /* The same before a job of its own that says what memory it uses: mvk_batch_memory */
 void mvk_batch_flush_known(void);
 /* What is pending becomes the picture in flight: mvk_flight_run, on any thread, runs it. false: nothing is pending, or
- * it cannot be handed over; nothing has changed then. */
-bool mvk_batch_hand_over(void);
+ * it cannot be handed over; nothing has changed then. With a ticket: only if a pass of it is pending. */
+bool mvk_batch_hand_over(const struct mfrp_ticket *ticket);
 /* The CPU is about to read the buffer for a picture that has run: runs what still writes it */
 void mvk_batch_settle(uint32_t handle);
 /* The surface goes to the screen now: from the next batch on its image stays. Returns the one that has the picture, held

@@ -436,10 +436,16 @@ static bool overlapping(void) {
     return mvk_batch_on() && !mvk_switched("nooverlap") && !mvk_switched("passtime") &&
            !mvk_draw_times_on();
 }
-bool mvk_batch_hand_over(void) {
+static bool has_pending(const struct mfrp_ticket *ticket) {
+    uint32_t i = 0;
+    while (i < batch.count && batch.pending[i].ticket != ticket)
+        i++;
+    return i < batch.count;
+}
+bool mvk_batch_hand_over(const struct mfrp_ticket *ticket) {
     struct mvk_job j = {0};
     lock();
-    bool ok = batch.count && !batch.open && overlapping();
+    bool ok = batch.count && !batch.open && overlapping() && (!ticket || has_pending(ticket));
     if (ok) {
         uint32_t cbs = 1, writes = IMAGES;
         for (uint32_t i = 0; i < batch.count; i++)
@@ -476,8 +482,10 @@ bool mvk_batch_hand_over(void) {
         for (uint32_t i = 0; j.held && i < j.uses; i++)
             j.holds += mvk_use_buffers(&j.use[i], j.held + j.holds);
         const bool known = j.held;
-        for (uint32_t i = 0; i < batch.ndone; i++)
+        for (uint32_t i = 0; i < batch.ndone; i++) { /* these have run, but the passes may name their images */
+            mvk_use_merge(&j.use[0], &batch.done[i]);
             mvk_use_end(&batch.done[i]);
+        }
         batch.count = batch.ndone = 0;
         drop_images();
         j.number = mvk_lasting_next();
@@ -827,7 +835,7 @@ bool mvk_batch_run_alone(struct mvk_use *u, VkCommandBuffer *cb, uint32_t count,
                 overlaps(k, bo->buffer, bo->id, h->lo, h->hi))
                 newer = k->want = true;
         }
-    if (newer) submit(MVK_END_OTHER, NULL, NULL);
+    newer ? (void)submit(MVK_END_OTHER, NULL, NULL) : land();
     const bool ok = mvk_run(u, cb, count, err, err_size);
     for (const struct mvk_hold *h = u->holds; h; h = h->next) {
         const struct mvk_bo *bo = mvk_hold_bo(h);
@@ -944,10 +952,7 @@ void mvk_batch_abort(void) {
 int mfrp_finish(struct mfrp_ticket *ticket) {
     lock();
     asked_from = __builtin_return_address(0);
-    bool pending = false;
-    for (uint32_t i = 0; i < batch.count && !pending; i++)
-        pending = batch.pending[i].ticket == ticket;
-    if (pending)
+    if (has_pending(ticket))
         submit(MVK_END_BARRIER, NULL, NULL);
     else if (mvk_flight_has(ticket))
         land();
@@ -955,36 +960,6 @@ int mfrp_finish(struct mfrp_ticket *ticket) {
     ticket->failed = 0;
     unlock();
     return ok;
-}
-void mfrp_wait_resource(uint32_t handle) {
-    mvk_batch_wait(handle, __builtin_return_address(0));
-}
-void mfrp_wait_cpu(uint32_t handle, int reads_stay) {
-    if (reads_stay)
-        mvk_batch_wait_writes(handle, __builtin_return_address(0));
-    else
-        mvk_batch_wait(handle, __builtin_return_address(0));
-}
-void mfrp_wait_range(uint32_t handle, uint64_t lo, uint64_t hi) {
-    (void)lo, (void)hi;
-    mvk_batch_wait(handle, __builtin_return_address(0));
-}
-void mfrp_wait_draw(uint32_t handle) {
-    mvk_batch_wait(handle, __builtin_return_address(0));
-}
-/* Before a kernel is queued behind the passes, so that its CPU cache maintenance does not race theirs: here the
- * back end does that, around the submission, and a kernel runs after what is pending (mvk_compute.c). */
-void mfrp_wait_queued_access(uint32_t handle, uint32_t sid, int presync) {
-    (void)handle, (void)sid, (void)presync;
-}
-int mfrp_resource_busy(uint32_t handle) {
-    mvk_batch_wait(handle, __builtin_return_address(0));
-    return 0;
-}
-int mfrp_range_busy(uint32_t handle, uint64_t lo, uint64_t hi) {
-    (void)lo, (void)hi;
-    mvk_batch_wait(handle, __builtin_return_address(0));
-    return 0;
 }
 void mfrp_draw_barrier(void) {
     asked_from = __builtin_return_address(0);

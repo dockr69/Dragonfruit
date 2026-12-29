@@ -1,4 +1,4 @@
-/* The rest of mfcs.h: what merges, measures or shortens the V3D's work. Queuing and waiting are mvk_batch.c's. */
+/* The rest of mfcs.h: what merges, measures or shortens the V3D's work. Queuing is mvk_batch.c's. */
 #include "mvk.h"
 
 void mfrp_pass_note_range(struct mfrp_pass *pass, uint32_t handle, uint64_t lo, uint64_t hi) {
@@ -135,4 +135,36 @@ void mfcs_log_failure(const char *what) {
     if (!f) return;
     fprintf(f, "%s\n", what);
     fclose(f);
+}
+
+/* --- what the caller waits with (mfcs.h; the rest in mvk_batch.c) ---------- */
+void mfrp_wait_resource(uint32_t handle) {
+    mvk_batch_wait(handle, __builtin_return_address(0));
+}
+void mfrp_wait_cpu(uint32_t handle, int reads_stay) {
+    if (reads_stay)
+        mvk_batch_wait_writes(handle, __builtin_return_address(0));
+    else
+        mvk_batch_wait(handle, __builtin_return_address(0));
+}
+void mfrp_wait_range(uint32_t handle, uint64_t lo, uint64_t hi) {
+    (void)lo, (void)hi;
+    mvk_batch_wait(handle, __builtin_return_address(0));
+}
+void mfrp_wait_draw(uint32_t handle) {
+    mvk_batch_wait(handle, __builtin_return_address(0));
+}
+/* Before a kernel is queued behind the passes, so that its CPU cache maintenance does not race theirs: here the
+ * back end does that, around the submission, and a kernel runs after what is pending (mvk_compute.c). */
+void mfrp_wait_queued_access(uint32_t handle, uint32_t sid, int presync) {
+    (void)handle, (void)sid, (void)presync;
+}
+int mfrp_resource_busy(uint32_t handle) {
+    mvk_batch_wait(handle, __builtin_return_address(0));
+    return 0;
+}
+int mfrp_range_busy(uint32_t handle, uint64_t lo, uint64_t hi) {
+    (void)lo, (void)hi;
+    mvk_batch_wait(handle, __builtin_return_address(0));
+    return 0;
 }

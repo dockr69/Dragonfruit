@@ -54,6 +54,7 @@ static void rv_q_run(MalumV3DCommandQueue *q) {
 }
 
 /* encodeSignalEvent:value: of a command buffer that has not been committed */
+static void rv_app_flight_drain(void); /* app_flight.inc */
 static BOOL rv_cb_add_signal(MalumV3DCommandBuffer *cb, id ev, uint64_t value) {
     if (cb->_sigCount == cb->_sigCap) {
         const int cap = cb->_sigCap ? cb->_sigCap * 2 : 16;
@@ -576,6 +577,8 @@ static void rv_cb_await_over(MalumV3DCommandBuffer *cb, int completed) { /* its 
     rv_encode_barrier(self);
     MALUM_TRACE("cb waitEv ev=%p val=%llu timeout=%u", ev, (unsigned long long)val, timeoutMs);
     if (!ev || strcmp(object_getClassName(ev), "MalumV3DEvent") != 0) return;
+    /* a command buffer in flight may signal it: rather wait than record the rest */
+    if (!gIsWindowServer && rv_event_value((MalumV3DEvent *)ev) < val) rv_app_flight_drain();
     const uint64_t cur = rv_event_value((MalumV3DEvent *)ev);
     if (!gIsWindowServer && _status < 2 && (cur < val || rv_cb_defers(self))) {
         if (cur < val) rv_cb_set_defer(self);
@@ -880,6 +883,10 @@ static MalumDispatchQueue rv_overlap_queue(void) {
 
 #ifdef MALUM_GPU_VULKAN
 #include "picture_flight.inc"
+#include "app_flight.inc"
+#else
+static const BOOL t_rvAppHandlers = NO;
+static void rv_app_flight_drain(void) {}
 #endif
 
 static void malum_stage_dual_scanout(MalumV3DMTLDevice *device, MalumV3DTexture *source, BOOL mayOverlap,
@@ -1246,7 +1253,8 @@ static int malum_present_timing_fd(void) {
             malum_fb_follow(_presentTex && (_presentTex->_width != gDisplay.mode.width ||
                                             _presentTex->_height != gDisplay.mode.height));
         if (rv_picture_hand_over(self)) return;
-    }
+    } else if (rv_app_hand_over(self))
+        return;
 #endif
     /* The scanout converter may read another import of the same IOSurface. It joins the compositor's open
      * job, so the passes folded into that job are finished after it is queued. */
@@ -1746,7 +1754,7 @@ static int malum_present_timing_fd(void) {
         dispatch_group_wait(_rvScheduledGroup, ~(uint64_t)0);
         return;
     }
-    while (_rvDefer && __atomic_load_n(&_status, __ATOMIC_ACQUIRE) == 2)
+    while ((_rvDefer || rv_overlap_job_runs(&_rvOverlap)) && __atomic_load_n(&_status, __ATOMIC_ACQUIRE) == 2)
         usleep(100u);
 }
 - (void)waitUntilCompleted {
@@ -1754,7 +1762,8 @@ static int malum_present_timing_fd(void) {
         dispatch_group_wait(_rvCompletedGroup, ~(uint64_t)0);
         return;
     }
-    while (rv_overlap_waits(&_rvOverlap, t_rvOverlapHandlers == self))
+    /* a handler waits for the work only: the other command buffer's handlers come after it */
+    while (rv_overlap_waits(&_rvOverlap, t_rvOverlapHandlers == self || t_rvAppHandlers))
         usleep(100u);
     while (_rvDefer && __atomic_load_n(&_status, __ATOMIC_ACQUIRE) >= 2 &&
            __atomic_load_n(&_status, __ATOMIC_ACQUIRE) < 4)
