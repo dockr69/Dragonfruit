@@ -413,6 +413,7 @@ static void depth_stencil_copies(void) {
 #include "simd_test.h"
 #include "commands_test.h"
 #include "choice_test.h"
+#include "tessellation_test.h"
 static void texture_kernel(void) {
     NSError *e = nil;
     id<MTLComputePipelineState> p =
@@ -1259,6 +1260,12 @@ static const struct {
              {"recorded", recorded, 0},
              {"four_samples", four_samples, 1},
              {"layered_two_textures", layered_two_textures, 1},
+             {"tessellated_triangles", tessellated_triangles, 2},
+             {"tessellated_quads", tessellated_quads, 2},
+             {"tessellated_fractions", tessellated_fractions, 2},
+             {"tessellated_limits", tessellated_limits, 2},
+             {"tessellated_order", tessellated_order, 2},
+             {"tessellation_refused", tessellation_refused, 0},
              {"without", without, 0}};
 
 static NSData *result(id<MTLDevice> d, NSString *source, unsigned i) {

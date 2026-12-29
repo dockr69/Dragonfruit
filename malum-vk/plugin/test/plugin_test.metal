@@ -341,3 +341,75 @@ struct Spread {
 kernel void chosen_buffer(constant Spread &c [[buffer(0)]], uint i [[thread_position_in_grid]]) {
     c.to[i % 2][i] = i;
 }
+
+/* --- tessellation (tessellation_test.h) --- */
+struct PatchPoint {
+    float2 pos [[attribute(0)]];
+    float4 col [[attribute(1)]];
+};
+struct Tessellated {
+    float4 pos [[position]];
+    float4 col;
+};
+/* Bulges away from the patch's middle, and colours that no straight line follows: where the tessellator puts its
+ * vertices shows in the outline and in the values inside. */
+[[patch(triangle, 3)]] vertex Tessellated bulging_triangle(patch_control_point<PatchPoint> p [[stage_in]],
+                                                           float3 b [[position_in_patch]], uint patch [[patch_id]]) {
+    const float2 middle = (p[0].pos + p[1].pos + p[2].pos) / 3;
+    const float2 at = p[0].pos * b.x + p[1].pos * b.y + p[2].pos * b.z;
+    const float bulge = b.x * b.y + b.y * b.z + b.z * b.x;
+    Tessellated o;
+    o.pos = float4(middle + (at - middle) * (1 + bulge), 0.5, 1);
+    o.col = float4(0.5 * (p[0].col.rgb * b.x + p[1].col.rgb * b.y + p[2].col.rgb * b.z) +
+                       0.5 * float3(b.x * b.x, b.y * b.y, float(patch) / 8), 1);
+    return o;
+}
+/* control points in the order: (u, v) = (0, 0), (1, 0), (1, 1), (0, 1). The sides bulge by different amounts. */
+[[patch(quad, 4)]] vertex Tessellated bulging_quad(patch_control_point<PatchPoint> p [[stage_in]],
+                                                   float2 t [[position_in_patch]], uint patch [[patch_id]]) {
+    float2 at = 0;
+    float4 col = 0;
+    for (uint i = 0; i < p.size(); i++) {
+        const float w = (i == 1 || i == 2 ? t.x : 1 - t.x) * (i >= 2 ? t.y : 1 - t.y);
+        at += p[i].pos * w;
+        col += p[i].col * w;
+    }
+    const float2 out = float2(t.x - 0.5, t.y - 0.5);
+    Tessellated o;
+    at.x += out.x * (p[1].pos.x - p[0].pos.x) * (out.x > 0 ? 0.8 : 0.4) * t.y * (1 - t.y);
+    at.y += out.y * (p[3].pos.y - p[0].pos.y) * (out.y > 0 ? 0.6 : 0.2) * t.x * (1 - t.x);
+    o.pos = float4(at, 0.5, 1);
+    o.col = float4(0.5 * col.rgb + 0.5 * float3(t.x * t.x, t.y * t.y, float(patch) / 8), 1);
+    return o;
+}
+/* without control points: the corners come from a buffer */
+[[patch(triangle)]] vertex Tessellated buffered_triangle(float3 b [[position_in_patch]], uint patch [[patch_id]],
+                                                         const device float2 *corner [[buffer(1)]]) {
+    const float2 at = corner[3 * patch] * b.x + corner[3 * patch + 1] * b.y + corner[3 * patch + 2] * b.z;
+    Tessellated o;
+    o.pos = float4(at, 0.5, 1);
+    o.col = float4(b.x * b.x, b.y * b.y, float(patch) / 8, 1);
+    return o;
+}
+fragment float4 tessellated_colour(Tessellated in [[stage_in]]) {
+    return in.col;
+}
+/* refused: per-patch data, and the instance */
+struct PatchTint {
+    patch_control_point<PatchPoint> p;
+    float4 tint [[attribute(2)]];
+};
+[[patch(triangle, 3)]] vertex Tessellated tinted_triangle(PatchTint in [[stage_in]], float3 b [[position_in_patch]]) {
+    Tessellated o;
+    o.pos = float4(in.p[0].pos * b.x + in.p[1].pos * b.y + in.p[2].pos * b.z, 0.5, 1);
+    o.col = in.tint;
+    return o;
+}
+[[patch(triangle, 3)]] vertex Tessellated instanced_triangle(patch_control_point<PatchPoint> p [[stage_in]],
+                                                             float3 b [[position_in_patch]],
+                                                             uint instance [[instance_id]]) {
+    Tessellated o;
+    o.pos = float4(p[0].pos * b.x + p[1].pos * b.y + p[2].pos * b.z + float(instance), 0.5, 1);
+    o.col = p[0].col;
+    return o;
+}
