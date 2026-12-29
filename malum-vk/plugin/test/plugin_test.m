@@ -1035,6 +1035,74 @@ static void four_samples(void) {
     keep_texture(to[1], 0);
 }
 
+/* Depth and stencil of four samples resolved: depth alone, and both planes of one texture; the second with the
+ * store actions set late */
+static void resolved_depth(void) {
+    id<MTLComputePipelineState> reads =
+        [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"read_depth"] error:NULL];
+    if (!need(reads, @"pipeline that reads depth", nil)) return;
+    for (int both = 0; both < 2 && !problem; both++) {
+        const MTLPixelFormat f = both ? MTLPixelFormatDepth32Float_Stencil8 : MTLPixelFormatDepth32Float;
+        MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+        d.vertexFunction = [lib newFunctionWithName:@"slanted_vertex"];
+        d.depthAttachmentPixelFormat = f;
+        if (both) d.stencilAttachmentPixelFormat = f;
+        d.rasterSampleCount = 4;
+        NSError *e = nil;
+        id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+        MTLDepthStencilDescriptor *zd = [MTLDepthStencilDescriptor new];
+        zd.depthCompareFunction = MTLCompareFunctionLess;
+        zd.depthWriteEnabled = YES;
+        zd.frontFaceStencil.depthStencilPassOperation = zd.backFaceStencil.depthStencilPassOperation =
+            MTLStencilOperationIncrementClamp;
+        id<MTLDepthStencilState> s = [dev newDepthStencilStateWithDescriptor:zd];
+        id<MTLTexture> z = samples(f), to = texture(f, 64, 64, false, MTLStorageModePrivate);
+        id<MTLBuffer> planes[2] = {buffer(64 * 64 * 4, 0), buffer(64 * 64, 0)};
+        if (!need(p, @"depth pipeline with four samples", e) || problem) return;
+        MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
+        r.depthAttachment.texture = z;
+        r.depthAttachment.resolveTexture = to;
+        r.depthAttachment.loadAction = MTLLoadActionClear;
+        r.depthAttachment.storeAction = both ? MTLStoreActionUnknown : MTLStoreActionMultisampleResolve;
+        if (both) {
+            r.stencilAttachment.texture = z;
+            r.stencilAttachment.resolveTexture = to;
+            r.stencilAttachment.clearStencil = 7;
+            r.stencilAttachment.loadAction = MTLLoadActionClear;
+            r.stencilAttachment.storeAction = MTLStoreActionUnknown;
+        }
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLRenderCommandEncoder> c = [cb renderCommandEncoderWithDescriptor:r];
+        [c setRenderPipelineState:p];
+        [c setDepthStencilState:s];
+        for (int i = 0; i < 2; i++) {
+            [c setVertexBytes:(float[]){i ? -1 : 1, 1, i ? 0.5f : 0.25f, 0} length:16 atIndex:0];
+            [c drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        }
+        if (both) { /* not stored as well: this Mac (M4 Max) then resolves the depth to a quarter of the texture */
+            [c setDepthStoreAction:MTLStoreActionMultisampleResolve];
+            [c setStencilStoreAction:MTLStoreActionMultisampleResolve];
+        }
+        [c endEncoding];
+        id<MTLComputeCommandEncoder> k = [cb computeCommandEncoder];
+        [k setComputePipelineState:reads];
+        [k setTexture:to atIndex:0];
+        [k setBuffer:planes[0] offset:0 atIndex:0];
+        [k dispatchThreads:MTLSizeMake(64, 64, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        [k endEncoding];
+        if (both) {
+            id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+            [b copyFromTexture:to sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                          sourceSize:MTLSizeMake(64, 64, 1) toBuffer:planes[1] destinationOffset:0
+              destinationBytesPerRow:64 destinationBytesPerImage:4096 options:MTLBlitOptionStencilFromDepthStencil];
+            [b endEncoding];
+        }
+        run(cb);
+        keep(planes[0].contents, 64 * 64 * 4);
+        keep(planes[1].contents, 64 * 64);
+    }
+}
+
 /* Layers of an array, with depth and stencil in two textures: cleared and drawn by one pass, loaded by the next */
 static void layered_two_textures(void) {
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
@@ -1148,6 +1216,7 @@ static const struct {
              {"eight_targets", eight_targets, 0},
              {"bc_shapes", bc_shapes, 0},
              {"bc_copies", bc_copies, 0},
+             {"resolved_depth", resolved_depth, 0},
              {"listed_draws", listed_draws, 0},
              {"listed_dispatches", listed_dispatches, 0},
              {"kernel_arguments", kernel_arguments, 0},

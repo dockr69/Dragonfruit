@@ -47,7 +47,8 @@ static bool open_locked(char *err, size_t err_size) {
     const VkResult found = EnumeratePhysicalDevices(inst, &n, &pd);
     if ((found != VK_SUCCESS && found != VK_INCOMPLETE) || !n) return mvk_fail(err, err_size, "no GPU");
     VkPhysicalDeviceVulkan13Properties p13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
-    VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &p13};
+    VkPhysicalDeviceVulkan12Properties p12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES, &p13};
+    VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &p12};
     GetPhysicalDeviceProperties2(pd, &p2);
     const VkPhysicalDeviceProperties p = p2.properties;
     gpu.uniform_align = p.limits.minUniformBufferOffsetAlignment;
@@ -60,6 +61,8 @@ static bool open_locked(char *err, size_t err_size) {
      * SIMD-groups share one there, too, if it has enough. */
     gpu.subgroup = p13.minSubgroupSize;
     gpu.lanes = gpu.subgroup >= 32 ? 32 : gpu.subgroup >= 16 ? gpu.subgroup / 2 : gpu.subgroup;
+    gpu.depth_resolve = p12.supportedDepthResolveModes;
+    gpu.stencil_resolve = p12.supportedStencilResolveModes;
     memcpy(gpu.group, p.limits.maxComputeWorkGroupSize, sizeof gpu.group);
     memcpy(gpu.groups, p.limits.maxComputeWorkGroupCount, sizeof gpu.groups);
     VkPhysicalDeviceMemoryProperties m;

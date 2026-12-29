@@ -70,6 +70,7 @@ struct mvk_gpu {
     uint32_t threads, shared_size; /* of a threadgroup */
     uint32_t subgroup, lanes;      /* threads in a subgroup, and in what Metal calls a SIMD-group */
     float tick_ns;                 /* of the GPU's clock */
+    VkResolveModeFlags depth_resolve, stencil_resolve;
     uint32_t group[3], groups[3];  /* the largest threadgroup and dispatch, per dimension */
     uint32_t memory_type;          /* seen by the CPU, coherent */
     uint32_t surface_type;         /* seen by the CPU and cached, for memory that is not ours */

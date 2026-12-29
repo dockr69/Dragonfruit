@@ -182,3 +182,7 @@ kernel void list_dispatches(constant Listed &l [[buffer(0)]], device float *y [[
     else
         c.concurrent_dispatch_threadgroups(uint3(3, 1, 1), uint3(32, 1, 1));
 }
+kernel void read_depth(device float *y [[buffer(0)]], depth2d<float> t [[texture(0)]],
+                       uint2 p [[thread_position_in_grid]]) {
+    y[p.y * 64 + p.x] = t.read(p);
+}

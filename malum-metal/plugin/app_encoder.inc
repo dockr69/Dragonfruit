@@ -29,6 +29,7 @@
     MalumV3DTexture *_colorTexs[MFRP_MAX_RTS];
     MalumV3DTexture *_zsTexs[2];
     MalumV3DTexture *_resolveTexs[MFRP_MAX_RTS]; /* 4x: the resolve textures (kept by rvKeep:) */
+    MalumV3DTexture *_zsResolveTexs[2];
     /* tile render pipelines: the pass (continued after -dispatchThreadsPerTile:), its colour
      * attachments' mipmap levels, tile size (0: 32), bound tile pipeline (kept by rvKeep:) and
      * the tile function's bindings */
@@ -240,7 +241,9 @@ static const char *rv_app_attachment(struct mfrp_attachment *ma, id att, BOOL co
     *samples = ms ? 4u : 1u;
     id rtex = rv_msg_o(att, @selector(resolveTexture));
     const NSUInteger store = rv_msg_u(att, @selector(storeAction), 1);
+#ifndef MALUM_GPU_VULKAN
     if (rtex && !color) return "depth/stencil multisample resolve is unsupported";
+#endif
     if (rtex && !ms) return "a resolve texture for a single-sampled attachment";
     if (rtex) {
         /* MTLStoreActionMultisampleResolve / StoreAndMultisampleResolve, or Unknown (set later) */
@@ -263,6 +266,10 @@ static const char *rv_app_attachment(struct mfrp_attachment *ma, id att, BOOL co
         ma->resolve_gpu_clean = rt.gpu_clean;
         ma->resolve_no_post_sync = rt.no_post_sync;
         ma->resolve = (store == 2 || store == 3 || store == 4) ? 1 : 0;
+#ifdef MALUM_GPU_VULKAN
+        ma->resolve_filter = (uint8_t)(rv_msg_u(att, @selector(depthResolveFilter), 0) |
+                                       rv_msg_u(att, @selector(stencilResolveFilter), 0)); /* it has one of them */
+#endif
     } else if (store == 2 || store == 3) {
         return "multisample resolve store action without a resolve texture";
     }
@@ -300,7 +307,7 @@ static const char *rv_app_attachment(struct mfrp_attachment *ma, id att, BOOL co
         ma->clear[3] = cc.alpha;
     } else {
         /* Unknown reserves backing now so the encoder can request Store later. */
-        ma->store = store == 1 || store == 4;
+        ma->store = store == 1 || store == 3 || store == 4;
         /* their stencil is UIF S8, which only a native allocation lays out */
         if ((ma->pixel_format == 260 || ma->pixel_format == 253) && (ma->load == 1 || ma->store)) {
             MalumV3DTexture *root = rv_tex_root(t);
@@ -444,6 +451,10 @@ MALUM_COMMAND_ERRORS("render command encoder")
         if (!bad && asamples) {
             _zsTexs[z] = (MalumV3DTexture *)rv_msg_o(za, @selector(texture));
             [self rvKeep:_zsTexs[z]];
+            if ((z ? pd.stencil : pd.depth).resolve_handle) {
+                _zsResolveTexs[z] = (MalumV3DTexture *)rv_msg_o(za, @selector(resolveTexture));
+                [self rvKeep:_zsResolveTexs[z]];
+            }
         }
         if (!bad && asamples && samples && asamples != samples)
             bad = "attachments of different sample counts";
@@ -1433,17 +1444,28 @@ static const void *rv_indirect_args(MalumV3DAppRenderEncoder *e, id b, NSUIntege
 }
 - (void)rvZsStoreAction:(NSUInteger)sa stencil:(BOOL)stencil {
     if (_failed || _ended) return;
-    if (sa == 2 || sa == 3) {
+    struct mfrp_attachment *a = stencil ? &_pd.stencil : &_pd.depth;
+    const BOOL resolve = sa == 2 || sa == 3, store = sa == 1 || sa == 3;
+#ifdef MALUM_GPU_VULKAN
+    if (sa != 4 && (resolve || a->resolve_handle)) {
+        if (!mfrp_pass_set_zs_resolve(_pass, stencil, resolve)) {
+            [self rvFail:"depth/stencil multisample resolve without a resolve texture"];
+            return;
+        }
+        a->resolve = resolve;
+    }
+#else
+    if (resolve) {
         [self rvFail:"depth/stencil multisample resolve is unsupported"];
         return;
     }
-    struct mfrp_attachment *a = stencil ? &_pd.stencil : &_pd.depth;
+#endif
     if (!a->pixel_format || sa == 4) return;
-    if (!mfrp_pass_set_zs_store(_pass, stencil, sa == 1)) {
+    if (!mfrp_pass_set_zs_store(_pass, stencil, store)) {
         [self rvFail:"depth/stencil store requires backing storage"];
         return;
     }
-    a->store = sa == 1;
+    a->store = store;
 }
 - (void)setDepthStoreAction:(NSUInteger)sa {
     [self rvZsStoreAction:sa stencil:NO];
@@ -1558,7 +1580,7 @@ RV_TILE_SETTERS
 #endif
     const uint32_t queuedBefore = _cb ? __atomic_load_n(&_cb->_renderTicket.queued, __ATOMIC_RELAXED) : 0;
     /* (NULL: a resumed pass came with the ticket, and is waited for as well then) */
-    const BOOL later = mirOK && _cb && surfOK && !_resolveTexs[0] &&
+    const BOOL later = mirOK && _cb && surfOK && !_resolveTexs[0] && !_zsResolveTexs[0] && !_zsResolveTexs[1] &&
                        (!root || (!root->_parentBuf && _pd.color[0].store));
     mfrp_enqueue(p, later ? &_cb->_renderTicket : NULL);
     for (NSUInteger i = _mir.exactFrom; _mir.exact && i < _mir.n; ++i)
@@ -1613,6 +1635,9 @@ RV_TILE_SETTERS
         if (_pd.depth.store) rv_tex_mark_gpu_wrote(_zsTexs[0], gIsWindowServer ? 1 : 0);
         if (_pd.stencil.store && (!_pd.depth.store || _zsTexs[1] != _zsTexs[0]))
             rv_tex_mark_gpu_wrote(_zsTexs[1], gIsWindowServer ? 1 : 0);
+        for (int z = 0; z < 2; ++z)
+            if (_zsResolveTexs[z] && (z ? _pd.stencil : _pd.depth).resolve)
+                rv_tex_mark_gpu_wrote(_zsResolveTexs[z], gIsWindowServer ? 1 : 0);
         for (unsigned i = 0; i < MFRP_MAX_RTS; ++i) {
             if (_colorTexs[i]) {
                 MalumV3DTexture *r = rv_tex_root(_colorTexs[i]);

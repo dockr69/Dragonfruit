@@ -29,10 +29,10 @@ struct mfrp_pass {
     uint32_t width, height, layers;
     struct mvk_images targets, textures;
     struct mvk_planes planes; /* zs is its image, if depth and stencil are apart in memory */
-    struct mvk_image *color[MFRP_MAX_RTS], *zs, *resolved[MFRP_MAX_RTS];
+    struct mvk_image *color[MFRP_MAX_RTS], *zs, *resolved[MFRP_MAX_RTS], *resolved_zs;
     bool boxed_color[MFRP_MAX_RTS], boxed_zs; /* copied in the box only */
     uint32_t box[4];                          /* x0, y0, x1, y1 around the draws' scissors, empty before any */
-    VkImageView view[MFRP_MAX_RTS], zs_view;
+    VkImageView view[MFRP_MAX_RTS], zs_view, resolved_view;
     VkCommandBuffer cb[MVK_PASS_CBS];
     uint32_t segments, barriers;
     struct counting *counting;
@@ -148,6 +148,11 @@ struct reading {
     size_t err_size;
     bool ok;
 };
+static VkResolveModeFlagBits depth_mode(const struct mfrp_attachment *a) {
+    return a->resolve_filter == 0   ? VK_RESOLVE_MODE_SAMPLE_ZERO_BIT
+           : a->resolve_filter == 1 ? VK_RESOLVE_MODE_MIN_BIT
+                                    : VK_RESOLVE_MODE_MAX_BIT;
+}
 /* What colour attachment i is resolved to. */
 static bool begin_resolve(struct mfrp_pass *p, VkCommandBuffer copy, unsigned i, char *err, size_t err_size) {
     const struct mfrp_attachment *a = &p->d.color[i];
@@ -160,6 +165,51 @@ static bool begin_resolve(struct mfrp_pass *p, VkCommandBuffer copy, unsigned i,
     p->resolved[i] = mvk_image_get(&p->targets, &p->use, copy, &t, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
                                    a->width > p->width || a->height > p->height, err, err_size);
     return p->resolved[i] != NULL;
+}
+/* The one image that depth and stencil are resolved to, each if it has a resolve texture. */
+static bool begin_resolve_zs(struct mfrp_pass *p, VkCommandBuffer copy, char *err, size_t err_size) {
+    const struct mfrp_attachment *z = p->d.depth.handle && p->d.depth.resolve_handle ? &p->d.depth : NULL,
+                                 *s = p->d.stencil.handle && p->d.stencil.resolve_handle ? &p->d.stencil : NULL,
+                                 *a = z ? z : s;
+    if (!a) return true;
+    if (z && s && (z->resolve_handle != s->resolve_handle || z->resolve_offset != s->resolve_offset))
+        return mvk_fail(err, err_size, "depth and stencil resolved to different textures");
+    if ((z && !(gpu.depth_resolve & depth_mode(z))) ||
+        (s && (s->resolve_filter || !(gpu.stencil_resolve & VK_RESOLVE_MODE_SAMPLE_ZERO_BIT))))
+        return mvk_fail(err, err_size, "the GPU does not resolve depth or stencil by filter %u",
+                        (z && z->resolve_filter) || !s ? z->resolve_filter : s->resolve_filter);
+    const struct mfcs_texture t = {.handle = a->resolve_handle, .va = a->resolve_va, .offset = a->resolve_offset,
+                                   .width = a->width, .height = a->height, .pitch = a->resolve_pitch,
+                                   .pixel_format = a->pixel_format};
+    /* a plane that is not resolved stays as it was */
+    p->resolved_zs = mvk_image_get(&p->targets, &p->use, copy, &t, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                                   a->width > p->width || a->height > p->height || a->pixel_format == 260, err,
+                                   err_size);
+    if (!p->resolved_zs) return false;
+    p->resolved_view = mvk_image_view(&p->use, p->resolved_zs, MF_AIR_TEX_2D, 0);
+    return p->resolved_view || mvk_fail(err, err_size, "no memory for the depth resolve texture");
+}
+/* Vulkan resolves depth only when a rendering ends: one without draws does it, once the store actions are known. */
+static void end_resolve_zs(struct mfrp_pass *p, VkCommandBuffer cb) {
+    const bool z = p->d.depth.handle && p->d.depth.resolve && p->d.depth.resolve_handle,
+               s = p->d.stencil.handle && p->d.stencil.resolve && p->d.stencil.resolve_handle;
+    if (!p->resolved_zs || (!z && !s)) return;
+    VkRenderingAttachmentInfo za = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = p->zs_view,
+                                    .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .resolveMode = depth_mode(&p->d.depth),
+                                    .resolveImageView = p->resolved_view,
+                                    .resolveImageLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                    .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE},
+                              sa = za;
+    sa.resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+    mvk_barrier(cb);
+    vk.CmdBeginRendering(cb, &(VkRenderingInfo){VK_STRUCTURE_TYPE_RENDERING_INFO,
+                                                .renderArea = {{0, 0}, {p->width, p->height}}, .layerCount = 1,
+                                                .pDepthAttachment = z ? &za : NULL,
+                                                .pStencilAttachment = s ? &sa : NULL});
+    vk.CmdEndRendering(cb);
+    mvk_barrier(cb);
+    mvk_use_range(&p->use, p->resolved_zs->buffer, 0, UINT64_MAX, true);
+    MVK_COUNT(target_out, mvk_image_store(cb, p->resolved_zs, NULL));
 }
 static void end_resolve(struct mfrp_pass *p, VkCommandBuffer cb) {
     const VkImageSubresourceLayers all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -292,6 +342,7 @@ static bool begin_segment(struct mfrp_pass *p, char *err, size_t err_size) {
             p->zs_view =
                 mvk_image_view(&p->use, p->zs, p->layers > 1 ? MF_AIR_TEX_2D_ARRAY : MF_AIR_TEX_2D, 0);
             if (!p->zs_view) return mvk_fail(err, err_size, "no memory for the depth attachment");
+            if (samples && !begin_resolve_zs(p, copy, err, err_size)) return false;
         }
         za = (VkRenderingAttachmentInfo){VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = p->zs_view,
                                          .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = load_op(a, first),
@@ -326,7 +377,7 @@ static void end_segment(struct mfrp_pass *p, bool last) {
             mvk_barrier(copy);
         }
     mvk_barrier(draw);
-    if (d->samples > 1 && last) end_resolve(p, draw);
+    if (d->samples > 1 && last) end_resolve(p, draw), end_resolve_zs(p, draw);
     for (unsigned i = 0; i < MFRP_MAX_RTS && d->samples <= 1; i++)
         if (p->color[i] && p->batched) {
             /* kept in the image, whatever the store action says: more stored than asked is allowed */
@@ -517,6 +568,13 @@ int mfrp_pass_set_zs_store(struct mfrp_pass *p, uint8_t stencil, uint8_t store) 
     struct mfrp_attachment *a = stencil ? &p->d.stencil : &p->d.depth;
     if (!a->handle) return 0;
     a->store = store;
+    return 1;
+}
+int mfrp_pass_set_zs_resolve(struct mfrp_pass *p, uint8_t stencil, uint8_t resolve) {
+    if (!p) return 0;
+    struct mfrp_attachment *a = stencil ? &p->d.stencil : &p->d.depth;
+    if (!a->handle || !a->resolve_handle) return 0;
+    a->resolve = resolve;
     return 1;
 }
 

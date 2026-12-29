@@ -387,6 +387,11 @@ struct mfrp_attachment {
     uint32_t resolve_alias;
     uint8_t resolve;
     uint8_t resolve_gpu_clean, resolve_no_post_sync;
+#ifdef MF_GPU_VA64
+    /* 'resolve...' of a depth or stencil attachment, too. MTLMultisampleDepthResolveFilter: 0 the first sample,
+    * 1 min, 2 max; stencil: 0 the first sample */
+    uint8_t resolve_filter;
+#endif
     double clear[4];      /* colour; depth in [0], stencil in [1] for the depth/stencil attachment */
     uint8_t gpu_clean;    /* 1 = no CPU writes since last V3D write/sync (skip pre-sync) */
     uint8_t no_post_sync; /* 1 = caller won't read on CPU next (skip post-sync) */
@@ -553,6 +558,10 @@ int mfrp_pass_set_color_store(struct mfrp_pass *pass, unsigned index, uint8_t st
                               char *err, size_t err_size);
 /* Set the final action of an attachment reserved with MTLStoreActionUnknown. */
 int mfrp_pass_set_zs_store(struct mfrp_pass *pass, uint8_t stencil, uint8_t store);
+#ifdef MF_GPU_VA64
+/* The same for its resolve. 0: the attachment has no resolve texture. */
+int mfrp_pass_set_zs_resolve(struct mfrp_pass *pass, uint8_t stencil, uint8_t resolve);
+#endif
 /* A render pass barrier (textureBarrier, memoryBarrier... after the fragment or tile stage):
  * what the pass's draws so far wrote is in memory before its next draws read it. V3D renders a
  * job's draws tile by tile from the tile buffer, so the job ends there (every colour target
