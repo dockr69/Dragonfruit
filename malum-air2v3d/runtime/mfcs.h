@@ -295,6 +295,19 @@ struct mfcs_constants {
     uint8_t bytes[128][16];
 };
 
+#ifdef MF_GPU_VA64
+/* What a pipeline whose vertex function is a post-tessellation one ([[patch]]) says about tessellating */
+struct mfrp_tessellation {
+    uint8_t partition;  /* MTLTessellationPartitionMode */
+    uint8_t step;       /* MTLTessellationFactorStepFunction */
+    uint8_t winding;    /* MTLWinding of the triangles made */
+    uint8_t scaled;     /* setTessellationFactorScale: counts */
+    uint8_t index_type; /* MTLTessellationControlPointIndexType */
+    uint8_t format;     /* MTLTessellationFactorFormat */
+    uint32_t max;       /* maxTessellationFactor */
+};
+#endif
+
 struct mfrp_pipeline_desc {
     const void *vs_bitcode;
     size_t vs_size;
@@ -331,6 +344,9 @@ struct mfrp_pipeline_desc {
     * once). The bitcode must stay valid for the pipeline's lifetime (WindowServer's comes from the
     * mapped metallibs); linked functions are not taken. */
     uint8_t defer_translation;
+#ifdef MF_GPU_VA64
+    struct mfrp_tessellation tess; /* read only for a [[patch]] vertex function */
+#endif
 };
 
 struct mfrp_pipeline;
@@ -428,6 +444,10 @@ struct mfrp_stencil_face {
 struct mfrp_draw_state {
     struct mfrp_pipeline *pipeline;
     struct mfrp_stage_bindings vs, fs;
+#ifdef MF_GPU_VA64
+    struct mfcs_buffer factors; /* setTessellationFactorBuffer: */
+    float factor_scale;         /* setTessellationFactorScale: */
+#endif
     double viewport[6]; /* originX, originY, width, height, znear, zfar */
     uint8_t has_scissor;
     uint32_t scissor[4];   /* x, y, width, height */
@@ -480,6 +500,10 @@ struct mfrp_draw {
     /* Vulkan only. With a handle: the GPU reads the counts, starts and bases there (MTLDraw[Indexed]PrimitivesIndirectArguments)
      * when it draws; those above are not used. */
     struct mfcs_buffer indirect;
+#ifdef MF_GPU_VA64
+    /* drawPatches: (patches 1): vertex_start and vertex_count are patchStart and patchCount */
+    uint8_t patches, patch_points; /* numberOfPatchControlPoints */
+#endif
 };
 
 struct mfrp_pass;

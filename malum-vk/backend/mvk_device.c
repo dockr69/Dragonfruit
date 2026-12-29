@@ -119,6 +119,8 @@ static bool open_locked(char *err, size_t err_size) {
     for (unsigned i = 0; i < sizeof needs / sizeof *needs; i++)
         if (!needs[i].has) return mvk_fail(err, err_size, "the GPU driver lacks %s", needs[i].name);
     ro2.robustBufferAccess2 = ro2.robustImageAccess2 = VK_FALSE;
+    gpu.tessellation = f.features.tessellationShader && p.limits.maxTessellationPatchSize >= 32 &&
+                       p.limits.maxTessellationGenerationLevel >= 64;
     const char *ext[16] = {"VK_EXT_robustness2", "VK_KHR_maintenance5", "VK_EXT_vertex_attribute_divisor",
                            "VK_EXT_rasterization_order_attachment_access",
                            "VK_KHR_dynamic_rendering_local_read"};

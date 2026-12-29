@@ -7,6 +7,7 @@
  *   mvk_samples.c   textures with four samples per pixel
  *   mvk_planes.c    depth and stencil that the image holds together and the memory apart
  *   mvk_pipeline.c  render pipelines and their variants
+ *   mvk_tess.c      tessellation: the stages around a post-tessellation function, and patch draws
  *   mvk_bind.c      a stage's resources as a descriptor set
  *   mvk_pass.c      render passes and draws
  *   mvk_compute.c   kernels
@@ -72,6 +73,7 @@ struct mvk_gpu {
     uint32_t subgroup, lanes;      /* threads in a subgroup, and in what Metal calls a SIMD-group */
     float tick_ns;                 /* of the GPU's clock */
     VkResolveModeFlags depth_resolve, stencil_resolve;
+    bool tessellation;             /* the GPU has the stages */
     uint32_t group[3], groups[3];  /* the largest threadgroup and dispatch, per dimension */
     uint32_t memory_type;          /* seen by the CPU, coherent */
     uint32_t surface_type;         /* seen by the CPU and cached, for memory that is not ours */
@@ -570,6 +572,19 @@ bool mvk_bind(struct mvk_use *u, struct mvk_images *images, VkCommandBuffer copy
               const struct mvk_stage *stage, const struct mvk_bindings *b, VkDescriptorSet *out, char *err,
               size_t err_size);
 
+/* --- mvk_tess.c ---------------------------------------------------------- */
+struct mfrp_pipeline;
+struct mvk_variant;
+/* which read the 12 bytes of push constants of a patch pipeline */
+#define MVK_PATCH_STAGES (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT)
+/* A patch pipeline: what it asks for that cannot be done is said in err. Makes patch[] (on success). */
+bool mvk_tess_prepare(struct mfrp_pipeline *p, char *err, size_t err_size);
+/* The factors and the draw, after the pipeline and its sets are bound. factors: the bytes from the factor buffer's
+ * binding on. */
+bool mvk_tess_draw(struct mvk_use *u, VkCommandBuffer cb, const struct mvk_variant *v, const struct mfrp_pipeline *p,
+                   VkBuffer factors, uint64_t at, uint64_t size, float scale, const struct mfrp_draw *dr, char *err,
+                   size_t err_size);
+
 /* --- mvk_pipeline.c ------------------------------------------------------ */
 struct mvk_variant_key {
     uint32_t storage[2], srgb[2], xr[2];
@@ -584,6 +599,7 @@ struct mvk_variant {
     char *why; /* it failed */
     struct mvk_variant_key key;
     struct mvk_set set[2];
+    VkDescriptorSetLayout patch_set; /* set 2: the tessellation factors (mvk_tess.c) */
     VkPipelineLayout layout;
     VkPipeline pipeline;
 };
@@ -591,6 +607,7 @@ struct mfrp_pipeline {
     struct mvk_stage stage[2];   /* vertex, fragment (nir NULL: none) */
     struct mfrp_pipeline_desc d; /* without the pointers */
     uint32_t vertex_buffers;     /* slots [[stage_in]] reads */
+    struct nir_shader *patch[2]; /* stage[0] is a post-tessellation function: our vertex and control shaders */
     struct air_vk_xr xr;         /* the render targets */
     struct mvk_variant *variants;
     unsigned building; /* compiles that still use it */

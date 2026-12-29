@@ -85,7 +85,8 @@ static bool blend_xr(struct mfrp_pipeline *p, unsigned target, char *err, size_t
 static bool check(struct mfrp_pipeline *p, char *err, size_t err_size) {
     const struct mfrp_pipeline_desc *d = &p->d;
     const struct mf_air_info *vs = &p->stage[0].info, *fs = &p->stage[1].info;
-    if (vs->stage != MESA_SHADER_VERTEX || (p->stage[1].nir && fs->stage != MESA_SHADER_FRAGMENT))
+    if ((vs->stage != MESA_SHADER_VERTEX && vs->stage != MESA_SHADER_TESS_EVAL) ||
+        (p->stage[1].nir && fs->stage != MESA_SHADER_FRAGMENT))
         return mvk_fail(err, err_size, "not a vertex and a fragment function");
     if (d->sample_count > 1 && d->sample_count != 4)
         return mvk_fail(err, err_size, "%u samples per pixel are not supported, only 4", d->sample_count);
@@ -120,7 +121,8 @@ static bool check(struct mfrp_pipeline *p, char *err, size_t err_size) {
     if (d->stencil_format && (!mvk_format(d->stencil_format) ||
                               !(mvk_format(d->stencil_format)->aspect & VK_IMAGE_ASPECT_STENCIL_BIT)))
         return mvk_fail(err, err_size, "stencil format %u is not supported", d->stencil_format);
-    if (!vs->vertex_input_mask) return true;
+    const bool patch = vs->stage == MESA_SHADER_TESS_EVAL;
+    if (!vs->vertex_input_mask) return !patch || mvk_tess_prepare(p, err, err_size);
     if (!d->has_vertex_desc)
         return mvk_fail(err, err_size, "[[stage_in]] attributes, but the pipeline has no vertex descriptor");
     for (unsigned i = 0; i < MFRP_MAX_ATTRS; i++) {
@@ -129,11 +131,11 @@ static bool check(struct mfrp_pipeline *p, char *err, size_t err_size) {
         if (!mvk_vertex_format(a->format, 0) || !mvk_format_fetched(mvk_vertex_format(a->format, 1)) ||
             a->buffer >= MFCS_MAX_BUFFERS)
             return mvk_fail(err, err_size, "vertex attribute %u: format %u is not supported", i, a->format);
-        if (d->layout[a->buffer].step_function > 2)
+        if (!patch && d->layout[a->buffer].step_function > 2) /* patches: mvk_tess_prepare */
             return mvk_fail(err, err_size, "vertex attribute %u: per-patch data is not supported", i);
         p->vertex_buffers |= 1u << a->buffer;
     }
-    return true;
+    return !patch || mvk_tess_prepare(p, err, err_size);
 }
 static void destroy_now(struct mfrp_pipeline *p) {
     pthread_mutex_lock(&compiler.lock);
@@ -147,11 +149,14 @@ static void destroy_now(struct mfrp_pipeline *p) {
         vk.DestroyPipelineLayout(gpu.dev, v->layout, NULL);
         vk.DestroyDescriptorSetLayout(gpu.dev, v->set[0].dsl, NULL);
         vk.DestroyDescriptorSetLayout(gpu.dev, v->set[1].dsl, NULL);
+        vk.DestroyDescriptorSetLayout(gpu.dev, v->patch_set, NULL);
         free(v->why);
         free(v);
     }
     ralloc_free(p->stage[0].nir);
     ralloc_free(p->stage[1].nir);
+    ralloc_free(p->patch[0]);
+    ralloc_free(p->patch[1]);
     free(p);
 }
 void mfrp_pipeline_destroy(struct mfrp_pipeline *p) {
@@ -251,7 +256,8 @@ static VkColorComponentFlags write_mask(uint8_t m) {
 }
 static uint32_t vertex_input(const struct mfrp_pipeline *p, VkVertexInputAttributeDescription *a) {
     uint32_t n = 0;
-    nir_foreach_variable_with_modes(v, p->stage[0].nir, nir_var_shader_in) {
+    /* a patch pipeline's vertex shader is ours, with the evaluation shader's inputs */
+    nir_foreach_variable_with_modes(v, p->patch[0] ? p->patch[0] : p->stage[0].nir, nir_var_shader_in) {
         const int i = v->data.location - VERT_ATTRIB_GENERIC0;
         if (i < 0 || i >= MFRP_MAX_ATTRS || !(p->stage[0].info.vertex_input_mask >> i & 1)) continue;
         const enum glsl_base_type t = glsl_get_base_type(v->type);
@@ -262,13 +268,43 @@ static uint32_t vertex_input(const struct mfrp_pipeline *p, VkVertexInputAttribu
     }
     return n;
 }
-static bool build(const struct mfrp_pipeline *p, struct mvk_variant *v, nir_shader *nir[2], char *err,
+/* A patch pipeline's stages before the function's: our vertex and control shaders (mvk_tess.c), with the factors
+ * in set 2. */
+static bool patch_stages(const struct mfrp_pipeline *p, struct mvk_variant *v, nir_shader *own[2],
+                         VkPipelineShaderStageNirCreateInfoMESA nc[2], VkPipelineShaderStageCreateInfo st[2], char *err,
+                         size_t err_size) {
+    static const VkShaderStageFlagBits stages[2] = {VK_SHADER_STAGE_VERTEX_BIT,
+                                                    VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT};
+    for (unsigned i = 0; i < 2; i++) {
+        own[i] = nir_shader_clone(NULL, p->patch[i]);
+        nc[i] = (VkPipelineShaderStageNirCreateInfoMESA){
+            VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_NIR_CREATE_INFO_MESA, NULL, own[i]};
+        st[i] = (VkPipelineShaderStageCreateInfo){VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, &nc[i], 0,
+                                                  stages[i], VK_NULL_HANDLE, "main", NULL};
+    }
+    const VkDescriptorSetLayoutBinding factors = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages[1], NULL};
+    MVK_TRY(vk.CreateDescriptorSetLayout(
+                gpu.dev,
+                &(VkDescriptorSetLayoutCreateInfo){VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+                                                   .bindingCount = 1, .pBindings = &factors},
+                NULL, &v->patch_set),
+            err, err_size);
+    return true;
+}
+static bool build(const struct mfrp_pipeline *p, struct mvk_variant *v, nir_shader *nir[4], char *err,
                   size_t err_size) {
     const struct mfrp_pipeline_desc *d = &p->d;
-    static const VkShaderStageFlagBits stages[2] = {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT};
-    VkPipelineShaderStageNirCreateInfoMESA nc[2];
-    VkPipelineShaderStageCreateInfo st[2];
+    const bool patch = p->patch[0] != NULL;
+    const VkShaderStageFlagBits stages[2] = {patch ? VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT
+                                                   : VK_SHADER_STAGE_VERTEX_BIT,
+                                             VK_SHADER_STAGE_FRAGMENT_BIT};
+    VkPipelineShaderStageNirCreateInfoMESA nc[4];
+    VkPipelineShaderStageCreateInfo st[4];
     uint32_t count = 0;
+    if (patch) {
+        if (!patch_stages(p, v, nir + 2, nc, st, err, err_size)) return false;
+        count = 2;
+    }
     for (unsigned i = 0; i < 2; i++) {
         VkDescriptorSetLayoutBinding b[AIR_VK_BINDINGS];
         uint32_t n = 0;
@@ -300,14 +336,16 @@ static bool build(const struct mfrp_pipeline *p, struct mvk_variant *v, nir_shad
                     NULL, &v->set[i].dsl),
                 err, err_size);
     }
-    const VkDescriptorSetLayout dsl[2] = {v->set[0].dsl, v->set[1].dsl};
+    const VkDescriptorSetLayout dsl[3] = {v->set[0].dsl, v->set[1].dsl, v->patch_set};
     /* the number of layers of the pass, for a function that picks one (limit_layer) */
-    const VkPushConstantRange layers = {VK_SHADER_STAGE_VERTEX_BIT, 0, 4};
+    /* or what the control shader reads (mvk_tess.c); a post-tessellation function cannot pick a layer */
+    const VkPushConstantRange layers = patch ? (VkPushConstantRange){MVK_PATCH_STAGES, 0, 12}
+                                             : (VkPushConstantRange){VK_SHADER_STAGE_VERTEX_BIT, 0, 4};
     MVK_TRY(vk.CreatePipelineLayout(
                 gpu.dev,
                 &(VkPipelineLayoutCreateInfo){VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-                                              .setLayoutCount = 2, .pSetLayouts = dsl,
-                                              .pushConstantRangeCount = p->stage[0].info.writes_layer ? 1 : 0,
+                                              .setLayoutCount = patch ? 3 : 2, .pSetLayouts = dsl,
+                                              .pushConstantRangeCount = patch || p->stage[0].info.writes_layer ? 1 : 0,
                                               .pPushConstantRanges = &layers},
                 NULL, &v->layout),
             err, err_size);
@@ -338,7 +376,11 @@ static bool build(const struct mfrp_pipeline *p, struct mvk_variant *v, nir_shad
                                                 VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
                                                 VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
     const VkPipelineInputAssemblyStateCreateInfo ia = {
-        VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, .topology = class[v->key.topology]};
+        VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        .topology = patch ? VK_PRIMITIVE_TOPOLOGY_PATCH_LIST : class[v->key.topology]};
+    const VkPipelineTessellationStateCreateInfo ts = {
+        VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO,
+        .patchControlPoints = p->stage[0].info.patch_points ? p->stage[0].info.patch_points : 1};
     const VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
                                                   .viewportCount = 1, .scissorCount = 1};
     const VkPipelineRasterizationStateCreateInfo rs = {
@@ -403,6 +445,7 @@ static bool build(const struct mfrp_pipeline *p, struct mvk_variant *v, nir_shad
                                              .pStages = st,
                                              .pVertexInputState = &vi,
                                              .pInputAssemblyState = &ia,
+                                             .pTessellationState = patch ? &ts : NULL,
                                              .pViewportState = &vp,
                                              .pRasterizationState = &rs,
                                              .pMultisampleState = &ms,
@@ -463,12 +506,12 @@ static void compile(struct mvk_variant *v) {
     }
     compiler.now[slot] = v;
     pthread_mutex_unlock(&compiler.lock);
-    nir_shader *nir[2] = {NULL, NULL};
+    nir_shader *nir[4] = {NULL, NULL, NULL, NULL};
     char why[300] = "";
     const uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     const bool ok = build(p, v, nir, why, sizeof why);
-    ralloc_free(nir[0]);
-    ralloc_free(nir[1]);
+    for (unsigned i = 0; i < 4; i++)
+        ralloc_free(nir[i]);
     const uint64_t ms = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1000000;
     const bool waited = pthread_equal(pthread_self(), compiler.drawing);
     note_compile(v, ms, ok, waited);

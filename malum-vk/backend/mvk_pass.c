@@ -713,7 +713,18 @@ int mfrp_draw(struct mfrp_pass *p, const struct mfrp_draw_state *st, const struc
     struct mfrp_pipeline *pl = st->pipeline;
     if (!p->open) return mvk_fail(err, err_size, "the pass has failed before");
     if (dr->primitive > 4) return mvk_fail(err, err_size, "primitive type %u", dr->primitive);
+    const bool patch = pl->patch[0] != NULL;
+    if (patch != (dr->patches != 0))
+        return mvk_fail(err, err_size, "%s: %s", pl->name,
+                        patch ? "a pipeline with a post-tessellation function draws patches only"
+                              : "drawPatches without a post-tessellation function");
+    if (patch && pl->stage[0].info.patch_points && dr->patch_points != pl->stage[0].info.patch_points)
+        return mvk_fail(err, err_size, "%s: the draw has %u control points a patch, the function %u", pl->name,
+                        dr->patch_points, pl->stage[0].info.patch_points);
     const bool indirect = dr->indirect.handle; /* the GPU has the counts */
+    if (patch && (indirect || dr->indexed || dr->instance_count > 1 || dr->base_instance))
+        return mvk_fail(err, err_size, "%s: indexed, indirect and instance draws of patches are not supported",
+                        pl->name);
     if ((!indirect && (!dr->vertex_count || !dr->instance_count)) || st->viewport[2] == 0 || st->viewport[3] == 0) return 1;
     if (!(st->viewport[2] > 0)) return mvk_fail(err, err_size, "a viewport of width %g", st->viewport[2]);
     if (!matches(p, &pl->d, err, err_size)) return 0;
@@ -769,6 +780,10 @@ int mfrp_draw(struct mfrp_pass *p, const struct mfrp_draw_state *st, const struc
     if (indirect && (!memory_of(p, &dr->indirect, &arguments, &arguments_at, &there) || arguments_at % 4 ||
                      there < (dr->indexed ? sizeof(VkDrawIndexedIndirectCommand) : sizeof(VkDrawIndirectCommand))))
         return mvk_fail(err, err_size, "%s: indirect arguments at %llu", pl->name, (unsigned long long)arguments_at);
+    VkBuffer factors = VK_NULL_HANDLE;
+    uint64_t factors_at = 0, factors_size = 0;
+    if (patch && !memory_of(p, &st->factors, &factors, &factors_at, &factors_size))
+        return mvk_fail(err, err_size, "%s: no tessellation factor buffer is set", pl->name);
     const bool reads = v->set[1].layout.color_reads;
     if (p->drawn && reads != p->read) order_targets(cb);
     p->read = reads;
@@ -776,12 +791,15 @@ int mfrp_draw(struct mfrp_pass *p, const struct mfrp_draw_state *st, const struc
     vk.CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, v->layout, 0, 2, sets, 0, NULL);
     if (vs->writes_layer) vk.CmdPushConstants(cb, v->layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 4, &p->layers);
     set_state(p, cb, st);
-    vk.CmdSetPrimitiveTopology(cb, topology[dr->primitive]);
+    vk.CmdSetPrimitiveTopology(cb, patch ? VK_PRIMITIVE_TOPOLOGY_PATCH_LIST : topology[dr->primitive]);
     /* Metal cuts strips at the largest index, always */
     vk.CmdSetPrimitiveRestartEnable(cb, dr->indexed && (dr->primitive == 2 || dr->primitive == 4));
     if (p->timed) mvk_draw_times_before(&p->use, copy, cb, p->draws);
     /* Metal's structures are Vulkan's */
-    if (indirect && dr->indexed)
+    if (patch) {
+        if (!mvk_tess_draw(&p->use, cb, v, pl, factors, factors_at, factors_size, st->factor_scale, dr, err, err_size))
+            return 0;
+    } else if (indirect && dr->indexed)
         vk.CmdDrawIndexedIndirect(cb, arguments, arguments_at, 1, 0);
     else if (indirect)
         vk.CmdDrawIndirect(cb, arguments, arguments_at, 1, 0);
