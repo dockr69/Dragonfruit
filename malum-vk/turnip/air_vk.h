@@ -24,7 +24,9 @@ enum {
     AIR_VK_LEVELS = 16 /* descriptors of an image binding whose function chooses the mip level */
 };
 struct air_vk_layout {
-    uint8_t used[AIR_VK_BINDINGS]; /* descriptors in the binding: 0, 1 or AIR_VK_LEVELS */
+    /* descriptors in the binding: 0, 1, AIR_VK_LEVELS (images) or the length of an array of textures, whose
+     * entry k is Metal's slot n + k */
+    uint8_t used[AIR_VK_BINDINGS];
     VkDescriptorType type[AIR_VK_BINDINGS];
     bool simd; /* a kernel with SIMD-group functions: it needs subgroups of the size it was made for */
     uint32_t color_reads;    /* render targets read: the pass needs local read or a self-dependency */
@@ -33,9 +35,10 @@ struct air_vk_layout {
 /* 'set': the descriptor set of this stage. 'samples': the pass's sample count, compiled in.
  * 'storage': the constant buffer slots to read as storage buffers. The caller sets a slot whose buffer is bound
  * at an offset that is not a multiple of minUniformBufferOffsetAlignment (64). Slots that the function indexes at
- * run time, or reads past maxUniformBufferRange (64 KiB), become storage buffers without being asked for. */
+ * run time, or reads past maxUniformBufferRange (64 KiB), become storage buffers without being asked for.
+ * 'info': what air2nir.c said of the function, for its arrays of textures; NULL if it has none. */
 bool air_vk_lower(struct nir_shader *s, uint32_t set, uint32_t samples, uint32_t storage,
-                  struct air_vk_layout *out);
+                  const struct mf_air_info *info, struct air_vk_layout *out);
 /* One size and shape of a kernel's dispatch: a pipeline each */
 struct air_vk_dispatch {
     uint32_t local[3];               /* threads per threadgroup */

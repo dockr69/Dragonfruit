@@ -48,7 +48,7 @@ static bool run(struct cmp_case *c, nir_shader *s, const struct mf_air_info *inf
     memcpy(d.threadgroup_length, c->threadgroup_length, sizeof d.threadgroup_length);
     struct air_vk_layout l;
     const char *why = NULL;
-    if (!air_vk_lower_compute(s, info, &d, &why) || !air_vk_lower(s, 0, 1, storage & 0x7fffffff, &l)) {
+    if (!air_vk_lower_compute(s, info, &d, &why) || !air_vk_lower(s, 0, 1, storage & 0x7fffffff, info, &l)) {
         snprintf(c->why, sizeof c->why, "%s", why ? why : l.unsupported);
         return false;
     }

@@ -263,3 +263,55 @@ kernel void pack_pairs(device uint4 *packed [[buffer(0)]], device int4 *steps [[
     steps[2 * i + 1] = int4(int2(abs(float2(unpack_unorm2x16_to_half(v)) - unpack_unorm2x16_to_float(v)) < 1.0 / 2047),
                             int2(abs(float2(unpack_snorm2x16_to_half(v)) - unpack_snorm2x16_to_float(v)) < 1.0 / 2047));
 }
+
+/* entries of an argument buffer chosen at run time */
+struct Picture {
+    float4 tint [[id(0)]];
+    texture2d<float> from [[id(1)]];
+};
+struct Chosen {
+    array<texture2d<float>, 8> one [[id(0)]];
+    array<Picture, 4> pictures [[id(8)]];
+};
+static float4 chosen(constant Chosen &c, uint i, float2 uv) {
+    constexpr sampler s(filter::linear, address::repeat);
+    float4 r = c.one[i % 8].sample(s, uv, level(0));
+    r += c.one[(i + 3) % 8].read(uint2(uv * 15.0f));
+    r += c.pictures[i % 4].from.sample(s, uv, level(0)) * c.pictures[i % 4].tint;
+    r.a += float(c.one[i % 8].get_width() + c.one[i % 8].get_num_mip_levels()) / 64;
+    return r;
+}
+/* bytes: the GPUs round floats each in their own way */
+kernel void chosen_kernel(constant Chosen &c [[buffer(0)]], device uchar4 *out [[buffer(1)]],
+                          constant uint &shift [[buffer(2)]], uint2 p [[thread_position_in_grid]]) {
+    float4 r = chosen(c, p.x / 4 + p.y + shift, (float2(p) + 0.5f) / 32);
+    float4 all = 0;
+    for (uint k = 0; k < 8; k++) /* Apple's compiler leaves this a loop */
+        all += c.one[k].read(uint2(p.x % 16, p.y % 16)) * float(k + 1);
+    out[p.y * 32 + p.x] = uchar4(saturate(r * 0.25f + all / 64) * 255 + 0.5f);
+}
+/* the implicit level of detail, with a choice that is one for each 2 x 2 pixels */
+fragment float4 chosen_fragment(float4 p [[position]], constant Chosen &c [[buffer(0)]]) {
+    constexpr sampler s(filter::linear, mip_filter::linear, address::repeat);
+    const uint i = uint(p.x) / 12 + uint(p.y) / 24;
+    return c.one[i % 8].sample(s, p.xy / 40) * 0.6f + chosen(c, i, p.xy / 96) * 0.1f;
+}
+/* an index past the end: Metal does not say what that reads; the plug-in reads the last entry */
+kernel void chosen_past(constant Chosen &c [[buffer(0)]], device float4 *out [[buffer(1)]],
+                        uint i [[thread_position_in_grid]]) {
+    out[i] = c.one[i + 8].read(uint2(0)) - c.one[7].read(uint2(0));
+}
+/* what is refused */
+struct Sixteen {
+    array<texture2d<float>, 16> all [[id(0)]];
+};
+kernel void chosen_too_many(constant Sixteen &c [[buffer(0)]], texture2d<float> also [[texture(0)]],
+                            device float4 *out [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+    out[i] = c.all[i % 16].read(uint2(0)) + also.read(uint2(0));
+}
+struct Written {
+    array<texture2d<float, access::write>, 2> to [[id(0)]];
+};
+kernel void chosen_write(constant Written &c [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    c.to[i % 2].write(float4(1), uint2(0));
+}

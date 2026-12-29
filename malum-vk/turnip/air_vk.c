@@ -3,6 +3,7 @@
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_builder.h"
 #include "compiler/nir/nir_format_convert.h"
+#include "air2nir.h"
 
 #define UNIFORM_RANGE 65536 /* Turnip's maxUniformBufferRange */
 
@@ -10,6 +11,7 @@ struct ctx {
     uint32_t set, samples, storage;
     uint32_t levels; /* image slots written at a mip level that is not constantly 0 */
     struct air_vk_layout *out;
+    const struct mf_air_info *info;
 };
 static bool take(struct ctx *c, unsigned base, unsigned slot, unsigned count, VkDescriptorType t) {
     if (slot >= count) {
@@ -174,12 +176,31 @@ static bool lower(nir_builder *b, nir_instr *in, void *data) {
     if (in->type != nir_instr_type_tex) return false;
     nir_tex_instr *t = nir_instr_as_tex(in);
     if (nir_tex_instr_src_index(t, nir_tex_src_texture_deref) >= 0) return false;
-    if (!take(c, AIR_VK_TEXTURE, t->texture_index, 32, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)) return false;
     const enum glsl_base_type base =
         nir_get_glsl_base_type_for_nir_type(nir_alu_type_get_base_type(t->dest_type) | 32);
-    nir_tex_instr_add_src(t, nir_tex_src_texture_deref,
-                          resource(c, b, AIR_VK_TEXTURE + t->texture_index,
-                                   glsl_texture_type(t->sampler_dim, t->is_array, base), nir_var_uniform, 0));
+    const int choice = nir_tex_instr_src_index(t, nir_tex_src_texture_offset);
+    /* a constant index may name the first entry of an array: the same binding, so the same type */
+    unsigned length = c->info && t->texture_index < 16 ? c->info->texture_array[t->texture_index] : 0;
+    if (choice >= 0 && !length) {
+        c->out->unsupported = "a texture chosen from an array of unknown length";
+        return false;
+    }
+    if (!take(c, AIR_VK_TEXTURE, t->texture_index, 32, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)) return false;
+    const struct glsl_type *ty = glsl_texture_type(t->sampler_dim, t->is_array, base);
+    nir_def *d;
+    if (length) {
+        c->out->used[AIR_VK_TEXTURE + t->texture_index] = (uint8_t)length;
+        d = resource(c, b, AIR_VK_TEXTURE + t->texture_index, glsl_array_type(ty, length, 0), nir_var_uniform, 0);
+        nir_def *entry = nir_imm_int(b, 0);
+        if (choice >= 0) {
+            entry = t->src[choice].src.ssa;
+            nir_tex_instr_remove_src(t, choice);
+            t->texture_non_uniform = true; /* one draw's pixels may choose differently */
+        }
+        d = &nir_build_deref_array(b, nir_instr_as_deref(nir_def_instr(d)), entry)->def;
+    } else
+        d = resource(c, b, AIR_VK_TEXTURE + t->texture_index, ty, nir_var_uniform, 0);
+    nir_tex_instr_add_src(t, nir_tex_src_texture_deref, d);
     if (nir_tex_instr_need_sampler(t)) {
         const unsigned kind = t->is_shadow ? AIR_VK_SHADOW : AIR_VK_SAMPLER;
         if (!take(c, kind, t->sampler_index, 32, VK_DESCRIPTOR_TYPE_SAMPLER)) return false;
@@ -319,8 +340,8 @@ static nir_mem_access_size_align access_size(nir_intrinsic_op op, uint8_t bytes,
                                        nir_mem_access_shift_method_scalar};
 }
 bool air_vk_lower(nir_shader *s, uint32_t set, uint32_t samples, uint32_t storage,
-                  struct air_vk_layout *out) {
-    struct ctx c = {set, samples ? samples : 1, storage, 0, out};
+                  const struct mf_air_info *info, struct air_vk_layout *out) {
+    struct ctx c = {set, samples ? samples : 1, storage, 0, out, info};
     memset(out, 0, sizeof *out);
     if (!s->info.shared_memory_explicit_layout)
         NIR_PASS(_, s, nir_lower_vars_to_explicit_types, nir_var_mem_shared,

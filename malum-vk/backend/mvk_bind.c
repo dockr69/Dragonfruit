@@ -169,20 +169,27 @@ bool mvk_bind(struct mvk_use *u, struct mvk_images *images, VkCommandBuffer copy
         } else if (i < AIR_VK_SAMPLER || (i >= AIR_VK_IMAGE && i < AIR_VK_COLOR)) {
             const struct mfcs_texture *t = slot < MFCS_MAX_TEXTURES ? &b->textures[slot] : NULL;
             const bool written = i >= AIR_VK_IMAGE, both = l->used[AIR_VK_IMAGE + slot];
-            if (t && t->handle) {
-                struct mvk_image *im = mvk_image_get(
-                    images, u, copy, t, VK_IMAGE_USAGE_SAMPLED_BIT | (both ? VK_IMAGE_USAGE_STORAGE_BIT : 0),
-                    true, err, err_size);
+            /* several descriptors: an array of textures, or the levels of one image */
+            const bool array = !written && l->used[i] > 1;
+            struct mvk_image *im = NULL;
+            for (unsigned k = 0; t && k < l->used[i]; k++) {
+                if (array) t = &b->textures[slot + k], im = NULL; /* air2nir.c keeps arrays inside the slots */
+                if (!t->handle) continue;
+                if (array && t->pixel_format == MVK_XR)
+                    return mvk_fail(err, err_size, "texture %u: BGR10_XR in an array chosen from is not supported",
+                                    slot + k);
+                if (!im)
+                    im = mvk_image_get(images, u, copy, t,
+                                       VK_IMAGE_USAGE_SAMPLED_BIT | (both ? VK_IMAGE_USAGE_STORAGE_BIT : 0), true,
+                                       err, err_size);
                 if (!im) return false;
                 im->written |= written;
                 const unsigned dim = stage->info.texture_dim[slot], levels = t->levels ? t->levels : 1;
-                for (unsigned k = 0; k < l->used[i]; k++) {
-                    ii[k].imageView = mvk_image_view(u, im, dim, !written ? -1 : k < levels ? (int)k : 0,
-                                                     t->swizzle); /* the image may be of another view of the memory */
-                    if (!ii[k].imageView)
-                        return mvk_fail(err, err_size,
-                                        "texture %u is not of the type the function wants (%u)", slot, dim);
-                }
+                ii[k].imageView = mvk_image_view(u, im, dim, !written ? -1 : k < levels ? (int)k : 0,
+                                                 t->swizzle); /* the image may be of another view of the memory */
+                if (!ii[k].imageView)
+                    return mvk_fail(err, err_size, "texture %u is not of the type the function wants (%u)",
+                                    array ? slot + k : slot, dim);
             }
         } else if (i < AIR_VK_IMAGE || i >= AIR_VK_SHADOW) {
             struct mfcs_sampler s = {0};

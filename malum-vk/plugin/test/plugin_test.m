@@ -1223,6 +1223,8 @@ static const struct {
              {"listed_draws", listed_draws, 0},
              {"listed_dispatches", listed_dispatches, 0},
              {"kernel_arguments", kernel_arguments, 0},
+             {"chosen_kernels", chosen_kernels, 1},
+             {"chosen_draws", chosen_draws, 1},
              {"blits_between_passes", blits_between_passes, 1},
              {"signals_between_passes", signals_between_passes, 1},
              {"constants_copied_by_the_gpu", constants_copied_by_the_gpu, 1},

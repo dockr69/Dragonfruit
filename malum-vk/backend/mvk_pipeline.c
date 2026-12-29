@@ -278,7 +278,8 @@ static bool build(const struct mfrp_pipeline *p, struct mvk_variant *v, nir_shad
             struct air_vk_xr xr = p->xr;
             xr.read = xr.write = v->key.xr[i];
             air_vk_encode_xr(nir[i], &xr);
-            if (!air_vk_lower(nir[i], i, d->sample_count, v->key.storage[i], &v->set[i].layout))
+            if (!air_vk_lower(nir[i], i, d->sample_count, v->key.storage[i], &p->stage[i].info,
+                              &v->set[i].layout))
                 return mvk_fail(err, err_size, "%s", v->set[i].layout.unsupported);
             n = air_vk_bindings(&v->set[i].layout, stages[i], b);
             nc[count] = (VkPipelineShaderStageNirCreateInfoMESA){

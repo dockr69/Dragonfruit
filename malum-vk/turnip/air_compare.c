@@ -119,7 +119,7 @@ static bool vulkan(struct cmp_case *c, nir_shader *own, const struct mf_air_info
                 (VkVertexInputAttributeDescription){at, 0, f[glsl_get_vector_elements(v->type)], at * 16};
         }
     struct air_vk_layout l;
-    if (!air_vk_lower(own, 0, 1, storage, &l)) {
+    if (!air_vk_lower(own, 0, 1, storage, info, &l)) {
         snprintf(c->why, sizeof c->why, "%s", l.unsupported);
         return false;
     }

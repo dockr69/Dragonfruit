@@ -102,7 +102,7 @@ static bool build(const struct mfcs_pipeline *p, struct kernel_variant *v, nir_s
                         gpu.shared_size);
     air_vk_encode_srgb(s, v->key.srgb);
     air_vk_encode_xr(s, &(struct air_vk_xr){v->key.xr, v->key.xr, 0, 0, 0});
-    if (!air_vk_lower(s, 0, 1, v->key.storage, &v->set.layout))
+    if (!air_vk_lower(s, 0, 1, v->key.storage, &p->stage.info, &v->set.layout))
         return mvk_fail(err, err_size, "%s", v->set.layout.unsupported);
     VkDescriptorSetLayoutBinding b[AIR_VK_BINDINGS];
     const VkDescriptorSetLayoutCreateInfo dc = {

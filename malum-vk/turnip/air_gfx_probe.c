@@ -187,7 +187,7 @@ static struct result compile(nir_shader *s, const struct mf_air_info *info) {
             return res;
         }
     }
-    if (!air_vk_lower(s, 0, samples, storage, &l)) {
+    if (!air_vk_lower(s, 0, samples, storage, info, &l)) {
         res.why = l.unsupported;
         return res;
     }
@@ -407,7 +407,7 @@ static bool descriptor_types(void) {
     }
     nir_store_var(&b, o, sum, 0xf);
     struct air_vk_layout l;
-    bool ok = air_vk_lower(b.shader, 0, 1, asked, &l);
+    bool ok = air_vk_lower(b.shader, 0, 1, asked, NULL, &l);
     for (unsigned i = 0; i < ARRAY_SIZE(k); i++)
         if (!l.used[AIR_VK_UBO + i] || l.type[AIR_VK_UBO + i] != k[i].want) {
             printf("constant buffer %u: wrong descriptor type\n", i);

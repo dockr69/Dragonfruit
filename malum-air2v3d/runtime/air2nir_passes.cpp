@@ -44,6 +44,8 @@
 #include "llvm/Analysis/TargetTransformInfo.h"
 #include "llvm/Analysis/TypeBasedAliasAnalysis.h"
 #include "llvm/IR/Dominators.h"
+#include "llvm/IR/GetElementPtrTypeIterator.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/PassInstrumentation.h"
 #include "llvm/IR/PassManager.h"
@@ -83,10 +85,48 @@ static void keep_inf_nan_semantics(Module &m) {
     }
 }
 
+static bool has_pointer(Type *t) {
+    if (auto *a = dyn_cast<ArrayType>(t)) return has_pointer(a->getElementType());
+    if (auto *s = dyn_cast<StructType>(t)) return llvm::any_of(s->elements(), has_pointer);
+    return t->isPointerTy();
+}
+
+/* An argument buffer's array of textures (or of structs with them), indexed by a value: InstCombine turns that
+ * into bytes, and may move a part of the index into the constant offset, after which neither the array's start
+ * nor its length is known. The index goes through a call it cannot look into, named after the length;
+ * air2nir.c takes it as the value itself. */
+static void mark_chosen_entries(Module &m) {
+    for (Function &f : m)
+        for (Instruction &i : instructions(f)) {
+            auto *gep = dyn_cast<GetElementPtrInst>(&i);
+            if (!gep) continue;
+            auto *base = dyn_cast<Argument>(gep->getPointerOperand()->stripInBoundsOffsets());
+            if (!base || !base->getType()->isPointerTy() || base->hasByValAttr()) continue;
+            unsigned at = 1;
+            for (auto it = gep_type_begin(gep), end = gep_type_end(gep); it != end; ++it, ++at) {
+                Value *index = gep->getOperand(at);
+                if (at == 1 || isa<Constant>(index) || it.isStruct() || !has_pointer(it.getIndexedType())) continue;
+                auto *array = dyn_cast<ArrayType>(GetElementPtrInst::getIndexedType(
+                    gep->getSourceElementType(), SmallVector<Value *, 8>(gep->idx_begin(), gep->idx_begin() + at - 1)));
+                if (!array || !array->getNumElements()) continue;
+                Type *type = index->getType();
+                FunctionCallee same = m.getOrInsertFunction("malum.choose." + std::to_string(array->getNumElements()) +
+                                                                ".i" + std::to_string(type->getIntegerBitWidth()),
+                                                            type, type);
+                auto *callee = cast<Function>(same.getCallee());
+                callee->setDoesNotAccessMemory();
+                callee->setDoesNotThrow();
+                callee->setWillReturn();
+                gep->setOperand(at, CallInst::Create(same, {index}, "", gep->getIterator()));
+            }
+        }
+}
+
 extern "C" int mf_air_run_cleanup_passes(LLVMModuleRef mod) {
     Module *m = unwrap(mod);
     if (!m) return 0;
     keep_inf_nan_semantics(*m);
+    mark_chosen_entries(*m);
 
     LoopAnalysisManager lam;
     FunctionAnalysisManager fam;
