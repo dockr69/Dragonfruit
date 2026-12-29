@@ -14,6 +14,25 @@ static void rv_blit_tex_wrote(MalumV3DTexture *t, int host, BOOL done);
 static BOOL rv_blit_copy_rows(MalumV3DCommandBuffer *cb, MalumV3DBuffer *dst, NSUInteger dOff,
                               NSUInteger dPitch, MalumV3DBuffer *src, NSUInteger sOff, NSUInteger sPitch,
                               NSUInteger rowBytes, NSUInteger rows, char *why, size_t whyLen);
+/* A program's copies are queued with its passes. What the CPU has a part in waits for them first. */
+static BOOL rv_blits_queue(void) {
+#ifdef MALUM_GPU_VULKAN
+    return !gIsWindowServer && mvk_plugin_blits();
+#else
+    return NO;
+#endif
+}
+static void rv_render_barrier(MalumV3DCommandBuffer *cb);
+static void rv_blit_begin(MalumV3DCommandBuffer *cb, BOOL queues) {
+    cb->_rvBlitWaits = !queues;
+    if (!queues && rv_blits_queue()) rv_render_barrier(cb);
+}
+/* Whether the GPU alone copies this plane of the texture (rv_tex_mem) */
+static BOOL rv_tex_queues(MalumV3DTexture *t, int plane) {
+    MalumV3DTexture *root = rv_tex_root(t);
+    return rv_blits_queue() && plane != RV_PLANE_STENCIL && !root->_iosurface && t->_rvKind != RV_TEX_2D_MS &&
+           (t->_parentBuf || (t->_boHandle && t->_gpuVa));
+}
 @implementation MalumV3DBlitCommandEncoder
 MALUM_COMMAND_ERRORS("blit command encoder")
 - (void)rvUnsupported:(const char *)m {
@@ -107,8 +126,9 @@ MALUM_COMMAND_ERRORS("blit command encoder")
         snprintf(why, sizeof(why), "destination range %lu+%lu is outside the %lu-byte buffer",
                  (unsigned long)dstOff, (unsigned long)size, (unsigned long)dst->_length);
     } else {
+        rv_blit_begin(_cb, rv_blits_queue());
         mfws_flush();
-        if (src->_boHandle && dst->_boHandle && src->_gpuVa && dst->_gpuVa) {
+        if (!rv_blits_queue() && src->_boHandle && dst->_boHandle && src->_gpuVa && dst->_gpuVa) {
             const mf_gpu_va from = src->_gpuVa + (uint32_t)srcOff, to = dst->_gpuVa + (uint32_t)dstOff;
             const uint32_t pixels = (uint32_t)(size >> 2);
             const uint32_t w = (pixels >= 1024 && (pixels % 1024) == 0) ? 1024u
@@ -186,6 +206,7 @@ MALUM_COMMAND_ERRORS("blit command encoder")
                rv_tex_region_why(dst, ds, dl, do_, sz, "destination", why, sizeof(why))) {
         /* why says */
     } else if (src->_rvKind == RV_TEX_2D_MS) {
+        rv_blit_begin(_cb, NO);
         mfws_flush();
 #ifdef MALUM_GPU_VULKAN
         /* the samples are in the back end's images (mvk_samples.c), not in the textures' memory */
@@ -218,10 +239,14 @@ MALUM_COMMAND_ERRORS("blit command encoder")
         const NSUInteger w = malum_blocks(sz.width, side), h = malum_blocks(sz.height, side);
         const NSUInteger bpp = malum_bpp(dst->_pixelFormat);
         BOOL done = NO;
+        const int sp = rv_tex_plane(src, 0), dp = rv_tex_plane(dst, 0);
+        /* RV_PLANE_DEPTH: with a stencil plane, which the CPU moves */
+        const BOOL queues = sp == RV_PLANE_PIXELS && dp == RV_PLANE_PIXELS && rv_tex_queues(src, sp) && rv_tex_queues(dst, dp);
+        rv_blit_begin(_cb, queues);
         mfws_flush();
         MalumTfuImage tsrc, tdst;
         MalumTfuCopy plan;
-        if (sl == 0 && dl == 0 && rv_img0(src, ss, so, sz) && rv_img0(dst, ds, do_, sz) && so.x == 0 &&
+        if (!queues && sl == 0 && dl == 0 && rv_img0(src, ss, so, sz) && rv_img0(dst, ds, do_, sz) && so.x == 0 &&
             so.y == 0 && do_.x == 0 && do_.y == 0 && bpp == 4 && rv_tex_tfu_image(src, &tsrc) &&
             rv_tex_tfu_image(dst, &tdst) && malum_tfu_copy_plan(tsrc, tdst, w, h, &plan)) {
             uint64_t sh1 = src->_boHandle, sh2 = dst->_boHandle;
@@ -334,6 +359,7 @@ MALUM_COMMAND_ERRORS("blit command encoder")
                      (unsigned long)srcOff, (unsigned long)rows, (unsigned long)rowBytes,
                      (unsigned long)pitch, (unsigned long)sz.depth, (unsigned long)src->_length);
         } else {
+            rv_blit_begin(_cb, rv_tex_queues(dst, plane));
             for (NSUInteger k = 0; k < sz.depth && !why[0]; ++k) {
                 const NSUInteger di = rv_img_of(dst, ds, do_, k);
                 NSUInteger dOff = 0, dPitch = 0;
@@ -419,6 +445,7 @@ MALUM_COMMAND_ERRORS("blit command encoder")
                 (unsigned long)dstOff, (unsigned long)rows, (unsigned long)rowBytes, (unsigned long)pitch,
                 (unsigned long)sz.depth, (unsigned long)dst->_length);
         } else {
+            rv_blit_begin(_cb, rv_tex_queues(src, plane));
             for (NSUInteger k = 0; k < sz.depth && !why[0]; ++k) {
                 const NSUInteger si = rv_img_of(src, ss, so, k);
                 NSUInteger sOff = 0, sPitch = 0;

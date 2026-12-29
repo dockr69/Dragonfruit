@@ -693,6 +693,7 @@ struct rv_drawable {
     id _userDict;
     struct rv_handlers _committed;
     struct mfrp_ticket _renderTicket;
+    BOOL _rvBlitWaits; /* the copy that is encoded reads or writes on the CPU: it is not queued */
     /* IOSurface targets of queued passes (asyncpass, applications): their seeds move once the
      * passes are done (rv_render_barrier), so other readers do not take a frame still drawn */
 #define RV_CB_MAX_SEEDS 16

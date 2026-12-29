@@ -676,7 +676,8 @@ static BOOL rv_cb_wait_timed_out(struct rv_cb_op *op, MalumV3DCommandQueue *q) {
 static BOOL rv_cb_step(MalumV3DCommandBuffer *cb, MalumV3DCommandQueue *q) {
     while (cb->_rvPc < cb->_rvNops) {
         struct rv_cb_op *op = &cb->_rvOps[cb->_rvPc];
-        if (op->kind != RV_OP_ENCODER || ((MalumV3DRecEncoder *)op->obj)->_kind == 0) rv_render_barrier(cb);
+        if (op->kind != RV_OP_ENCODER || (((MalumV3DRecEncoder *)op->obj)->_kind == 0 && !rv_blits_queue()))
+            rv_render_barrier(cb);
         if (op->kind == RV_OP_WAIT) {
             MalumV3DEvent *ev = (MalumV3DEvent *)op->obj;
             if (rv_event_value(ev) < op->value) {

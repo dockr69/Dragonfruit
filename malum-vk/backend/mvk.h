@@ -451,6 +451,7 @@ bool mvk_flight_has(const struct mfrp_ticket *t);  /* a pass of it has the ticke
 bool mvk_flight_uses(const struct mvk_bo *bo, bool only_writes);
 /* A kernel joins the batch like a pass, between mvk_batch_begin and mvk_batch_end, with mvk_batch_hold around all of
  * it. Then, for each texture it wrote: */
+void mvk_batch_copies(VkCommandBuffer cb, const struct mvk_bo *bo, uint64_t lo, uint64_t hi, bool written); /* mvk_copy.c */
 void mvk_batch_wrote(const struct mvk_bo *bo, uint64_t lo, uint64_t hi);
 /* memory [lo, hi) of 'bo' is about to be written other than by drawing: kept images of it go; what is newer than
  * memory is there first */

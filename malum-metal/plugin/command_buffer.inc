@@ -229,7 +229,7 @@ MALUM_COMMAND_ERRORS("command buffer")
 }
 - (id)blitCommandEncoder {
     if (gIsWindowServer) mfrp_desktop_barrier();
-    rv_render_barrier(self);
+    if (!rv_blits_queue()) rv_render_barrier(self);
     MALUM_TRACE("blitEnc");
     if (rv_cb_defers(self)) return rv_rec_make(self, 0, nil);
     MalumV3DBlitCommandEncoder *e = [[MalumV3DBlitCommandEncoder alloc] init];

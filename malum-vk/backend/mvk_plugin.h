@@ -35,6 +35,14 @@ struct mvk_plugin_copy {
     uint32_t src_row, dst_row, width, height;
 };
 bool mvk_plugin_copy(const struct mvk_plugin_copy *copy);
+/* Rows of bytes from one buffer to another, addresses as mvk_plugin_create gives them. True: they are queued with this
+ * ticket's passes, in their order. False: nothing is; what is queued has to run before the caller copies. */
+struct mvk_plugin_blit {
+    uint32_t src, dst; /* handles */
+    uint64_t src_at, dst_at, src_pitch, dst_pitch, bytes, rows;
+};
+bool mvk_plugin_blits(void); /* whether it is done at all */
+bool mvk_plugin_blit(const struct mvk_plugin_blit *copy, struct mfrp_ticket *ticket);
 
 /* The screen (off with the switch 'nogpuscreen'): the finished picture is put there by the GPU, which needs the display's memory
  * from the kernel (boot-arg malum_gpu_screen). */

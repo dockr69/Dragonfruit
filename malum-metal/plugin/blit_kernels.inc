@@ -255,6 +255,16 @@ static BOOL rv_blit_copy_rows(MalumV3DCommandBuffer *cb, MalumV3DBuffer *dst, NS
                               NSUInteger dPitch, MalumV3DBuffer *src, NSUInteger sOff, NSUInteger sPitch,
                               NSUInteger rowBytes, NSUInteger rows, char *why, size_t whyLen) {
     if (!rows || !rowBytes) return YES;
+#ifdef MALUM_GPU_VULKAN
+    if (!cb->_rvBlitWaits && rv_blits_queue()) {
+        if (src->_boHandle && dst->_boHandle && src->_gpuVa && dst->_gpuVa) {
+            const struct mvk_plugin_blit c = {src->_boHandle, dst->_boHandle, src->_gpuVa + sOff, dst->_gpuVa + dOff,
+                                              sPitch, dPitch, rowBytes, rows};
+            if (mvk_plugin_blit(&c, &cb->_renderTicket)) return YES;
+        }
+        rv_render_barrier(cb);
+    }
+#endif
     MalumV3DComputePipelineState *pso = rv_builtin_pipeline(RV_BUILTIN_COPY, dst->_device, why, whyLen);
     if (!pso) return NO;
     MalumV3DComputeCommandEncoder *ce = [[MalumV3DComputeCommandEncoder alloc] init];
@@ -324,6 +334,7 @@ static BOOL rv_blit_tex_rows(MalumV3DCommandBuffer *cb, MalumV3DTexture *src, NS
 @implementation MalumV3DBlitCommandEncoder (MalumBuiltinKernels)
 - (void)generateMipmapsForTexture:(id)texture {
     if (!_cb || !texture) return;
+    rv_blit_begin(_cb, NO);
     char why[300];
     why[0] = 0;
     if (!malum_is_cls(texture, "MalumV3DTexture")) {
@@ -401,6 +412,7 @@ static BOOL rv_blit_tex_rows(MalumV3DCommandBuffer *cb, MalumV3DTexture *src, NS
  * other blit commands; what cannot run fails the command buffer with the reason. */
 - (void)fillBuffer:(MalumV3DBuffer *)buffer range:(NSRange)range value:(uint8_t)value {
     if (!_cb || !buffer || !range.length) return;
+    rv_blit_begin(_cb, NO);
     char why[300];
     why[0] = 0;
     if (!malum_is_cls(buffer, "MalumV3DBuffer")) {

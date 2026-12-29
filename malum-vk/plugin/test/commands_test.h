@@ -352,3 +352,53 @@ static void described_arguments(void) {
     run(cb);
     keep(out.contents, 4096);
 }
+/* copies between passes of one command buffer: each sees what was drawn before it, and nothing later */
+static void blits_between_passes(void) {
+    id<MTLRenderPipelineState> p = listed_pipeline(MTLColorWriteMaskAll);
+    id<MTLTexture> a = texture(MTLPixelFormatRGBA8Unorm, 96, 96, false, MTLStorageModePrivate),
+                   b = texture(MTLPixelFormatRGBA8Unorm, 96, 96, false, MTLStorageModeShared),
+                   c = texture(MTLPixelFormatRGBA8Unorm, 96, 96, false, MTLStorageModeShared);
+    id<MTLBuffer> rows = buffer(96 * 400 + 64, 1), tint = buffer(1024, 0), more = buffer(1024, 9);
+    if (problem) return;
+    for (int i = 0; i < 4; i++)
+        memcpy((char *)more.contents + 256 * i, (float[]){0.2f * i, 1 - 0.3f * i, i & 1, 1}, 16);
+    const MTLSize all = {96, 96, 1}, part = {40, 30, 1};
+    const MTLOrigin zero = {0, 0, 0};
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    for (int i = 0; i < 4; i++) {
+        id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+        [e copyFromBuffer:more sourceOffset:256 * i toBuffer:tint destinationOffset:0 size:16]; /* the pass's colour */
+        [e endEncoding];
+        MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
+        r.colorAttachments[0].texture = a;
+        r.colorAttachments[0].loadAction = i ? MTLLoadActionLoad : MTLLoadActionClear;
+        r.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> d = [cb renderCommandEncoderWithDescriptor:r];
+        const float s = 0.9f - 0.2f * i;
+        [d setRenderPipelineState:p];
+        [d setVertexBytes:(float[]){i & 1 ? s : -s, i & 2 ? s : -s, 0.5, 0} length:16 atIndex:0];
+        [d setFragmentBuffer:tint offset:0 atIndex:0];
+        [d drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [d endEncoding];
+        e = [cb blitCommandEncoder];
+        if (i == 0) [e copyFromTexture:a toTexture:b];
+        if (i == 1)
+            [e copyFromTexture:a sourceSlice:0 sourceLevel:0 sourceOrigin:zero sourceSize:all toBuffer:rows
+                     destinationOffset:64 destinationBytesPerRow:400 destinationBytesPerImage:0];
+        if (i == 2) /* over what has been drawn, and drawn over next */
+            [e copyFromBuffer:rows sourceOffset:64 + 4 * 400 sourceBytesPerRow:400 sourceBytesPerImage:0 sourceSize:part
+                          toTexture:a destinationSlice:0 destinationLevel:0 destinationOrigin:(MTLOrigin){20, 50, 0}];
+        if (i == 3) {
+            [e copyFromTexture:a sourceSlice:0 sourceLevel:0 sourceOrigin:zero sourceSize:all toTexture:c
+                     destinationSlice:0 destinationLevel:0 destinationOrigin:zero];
+            [e copyFromTexture:c sourceSlice:0 sourceLevel:0 sourceOrigin:(MTLOrigin){30, 40, 0} sourceSize:part
+                         toTexture:b destinationSlice:0 destinationLevel:0 destinationOrigin:(MTLOrigin){5, 6, 0}];
+            [e copyFromBuffer:rows sourceOffset:64 toBuffer:rows destinationOffset:20000 size:4000];
+        }
+        [e endEncoding];
+    }
+    run(cb);
+    if (problem) return;
+    keep_texture(b, 0), keep_texture(c, 0);
+    keep(rows.contents, rows.length), keep(tint.contents, 1024);
+}
