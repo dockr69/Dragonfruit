@@ -725,6 +725,7 @@ int mfrp_draw(struct mfrp_pass *p, const struct mfrp_draw_state *st, const struc
     if (patch && (indirect || dr->indexed || dr->instance_count > 1 || dr->base_instance))
         return mvk_fail(err, err_size, "%s: indexed, indirect and instance draws of patches are not supported",
                         pl->name);
+    if (patch && dr->vertex_count && !mvk_tess_fits(pl, &st->factors, dr, err, err_size)) return 0;
     if ((!indirect && (!dr->vertex_count || !dr->instance_count)) || st->viewport[2] == 0 || st->viewport[3] == 0) return 1;
     if (!(st->viewport[2] > 0)) return mvk_fail(err, err_size, "a viewport of width %g", st->viewport[2]);
     if (!matches(p, &pl->d, err, err_size)) return 0;
@@ -783,7 +784,7 @@ int mfrp_draw(struct mfrp_pass *p, const struct mfrp_draw_state *st, const struc
     VkBuffer factors = VK_NULL_HANDLE;
     uint64_t factors_at = 0, factors_size = 0;
     if (patch && !memory_of(p, &st->factors, &factors, &factors_at, &factors_size))
-        return mvk_fail(err, err_size, "%s: no tessellation factor buffer is set", pl->name);
+        return mvk_fail(err, err_size, "%s: the tessellation factor buffer is not there", pl->name);
     const bool reads = v->set[1].layout.color_reads;
     if (p->drawn && reads != p->read) order_targets(cb);
     p->read = reads;
@@ -797,7 +798,7 @@ int mfrp_draw(struct mfrp_pass *p, const struct mfrp_draw_state *st, const struc
     if (p->timed) mvk_draw_times_before(&p->use, copy, cb, p->draws);
     /* Metal's structures are Vulkan's */
     if (patch) {
-        if (!mvk_tess_draw(&p->use, cb, v, pl, factors, factors_at, factors_size, st->factor_scale, dr, err, err_size))
+        if (!mvk_tess_draw(&p->use, cb, v, pl, factors, factors_at, st->factor_scale, dr, err, err_size))
             return 0;
     } else if (indirect && dr->indexed)
         vk.CmdDrawIndexedIndirect(cb, arguments, arguments_at, 1, 0);

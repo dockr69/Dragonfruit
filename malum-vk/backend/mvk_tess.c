@@ -56,7 +56,7 @@ static void tess_info(nir_shader *s, const struct mfrp_pipeline *p) {
     const struct mfrp_tessellation *t = &p->d.tess;
     s->info.tess._primitive_mode =
         p->stage[0].info.patch == MF_AIR_PATCH_QUAD ? TESS_PRIMITIVE_QUADS : TESS_PRIMITIVE_TRIANGLES;
-    s->info.tess.spacing = t->partition == PARTITION_INTEGER ? TESS_SPACING_EQUAL
+    s->info.tess.spacing = t->partition <= PARTITION_INTEGER ? TESS_SPACING_EQUAL
                            : t->partition == PARTITION_ODD   ? TESS_SPACING_FRACTIONAL_ODD
                                                              : TESS_SPACING_FRACTIONAL_EVEN;
     /* the tessellator's domain has its origin where Vulkan's has, and the back end's viewport is turned over */
@@ -65,6 +65,13 @@ static void tess_info(nir_shader *s, const struct mfrp_pipeline *p) {
 /* the largest factor: Metal's fractional odd partitioning ends one below the limit */
 static float limit(const struct mfrp_tessellation *t) {
     return (float)(t->partition == PARTITION_ODD && t->max > 1 ? t->max - 1 : t->max);
+}
+/* the next power of two, for 64 at most */
+static nir_def *power(nir_builder *b, nir_def *x) {
+    nir_def *p = nir_imm_float(b, 1);
+    for (unsigned i = 0; i < 6; i++)
+        p = nir_bcsel(b, nir_flt(b, p, x), nir_fmul_imm(b, p, 2), p);
+    return p;
 }
 static nir_shader *control_shader(const struct mfrp_pipeline *p, unsigned points) {
     const nir_shader *evaluation = p->stage[0].nir;
@@ -113,8 +120,9 @@ static nir_shader *control_shader(const struct mfrp_pipeline *p, unsigned points
                                                     : nir_unpack_32_2x16_split_x(b, word));
             factor = nir_fmul(b, factor, nir_channel(b, push, 1));
             /* not fmin alone: it would give a NaN the limit */
-            level = nir_bcsel(b, nir_fgt_imm(b, factor, 0),
-                              nir_fmin(b, factor, nir_imm_float(b, limit(&p->d.tess))), nir_imm_float(b, 0));
+            nir_def *limited = nir_fmin(b, factor, nir_imm_float(b, limit(&p->d.tess)));
+            if (p->d.tess.partition == PARTITION_POW2) limited = power(b, limited);
+            level = nir_bcsel(b, nir_fgt_imm(b, factor, 0), limited, nir_imm_float(b, 0));
         }
         nir_variable *to = i < 4 ? outer : inner;
         nir_store_deref(b, nir_build_deref_array_imm(b, nir_build_deref_var(b, to), i < 4 ? i : i - 4), level,
@@ -127,10 +135,8 @@ bool mvk_tess_prepare(struct mfrp_pipeline *p, char *err, size_t err_size) {
     const struct mfrp_tessellation *t = &p->d.tess;
     const struct mf_air_info *info = &p->stage[0].info;
     if (!gpu.tessellation) return mvk_fail(err, err_size, "the GPU driver has no tessellation");
-    if (t->partition == PARTITION_POW2 || t->partition > PARTITION_EVEN)
-        return mvk_fail(err, err_size,
-                        "tessellation partition mode %u is not supported (integer and fractional are)",
-                        t->partition);
+    if (t->partition > PARTITION_EVEN)
+        return mvk_fail(err, err_size, "tessellation partition mode %u", t->partition);
     if (t->step > STEP_PER_PATCH)
         return mvk_fail(err, err_size,
                         "tessellation factor step function %u is not supported (constant and per patch are)",
@@ -139,7 +145,10 @@ bool mvk_tess_prepare(struct mfrp_pipeline *p, char *err, size_t err_size) {
     if (t->format)
         return mvk_fail(err, err_size, "tessellation factor format %u is not supported", t->format);
     if (!t->max || t->max > 64) return mvk_fail(err, err_size, "a maxTessellationFactor of %u", t->max);
-    if (t->partition != PARTITION_INTEGER && t->max & 1)
+    if (t->partition == PARTITION_POW2 && t->max & (t->max - 1))
+        return mvk_fail(err, err_size,
+                        "maxTessellationFactor %u: it must be a power of two with pow2 partitioning", t->max);
+    if (t->partition > PARTITION_INTEGER && t->max & 1)
         return mvk_fail(err, err_size,
                         "maxTessellationFactor %u: it must be even with fractional partitioning", t->max);
     for (unsigned i = 0; i < MFRP_MAX_ATTRS; i++) {
@@ -159,19 +168,35 @@ bool mvk_tess_prepare(struct mfrp_pipeline *p, char *err, size_t err_size) {
     nir_shader_intrinsics_pass(p->stage[0].nir, from_start, nir_metadata_control_flow, NULL);
     return true;
 }
-bool mvk_tess_draw(struct mvk_use *u, VkCommandBuffer cb, const struct mvk_variant *v,
-                   const struct mfrp_pipeline *p, VkBuffer factors, uint64_t at, uint64_t size, float scale,
+static uint32_t record_size(const struct mfrp_pipeline *p) {
+    return p->stage[0].info.patch == MF_AIR_PATCH_QUAD ? 12 : 8;
+}
+static uint32_t points_of(const struct mfrp_pipeline *p) {
+    return p->stage[0].info.patch_points ? p->stage[0].info.patch_points : 1;
+}
+/* the bytes of factors the draw reads; the sum of two 32-bit numbers times 12 fits */
+static uint64_t factor_bytes(const struct mfrp_pipeline *p, const struct mfrp_draw *dr) {
+    const uint64_t records =
+        p->d.tess.step == STEP_CONSTANT ? 1 : (uint64_t)dr->vertex_start + dr->vertex_count;
+    return records * record_size(p);
+}
+bool mvk_tess_fits(const struct mfrp_pipeline *p, const struct mfcs_buffer *factors,
                    const struct mfrp_draw *dr, char *err, size_t err_size) {
-    const struct mf_air_info *info = &p->stage[0].info;
-    const uint32_t points = info->patch_points ? info->patch_points : 1,
-                   stride = info->patch == MF_AIR_PATCH_QUAD ? 12 : 8;
-    const uint64_t end = (uint64_t)dr->vertex_start + dr->vertex_count,
-                   need = (p->d.tess.step == STEP_CONSTANT ? 1 : end) * stride;
-    if (end * points > UINT32_MAX) return mvk_fail(err, err_size, "%s: too many patches", p->name);
-    if (at % 4 || need > size)
+    if (((uint64_t)dr->vertex_start + dr->vertex_count) * points_of(p) > UINT32_MAX)
+        return mvk_fail(err, err_size, "%s: too many patches", p->name);
+    if (!factors->handle) return mvk_fail(err, err_size, "%s: no tessellation factor buffer is set", p->name);
+    /* 'size' is what the MTLBuffer has from the offset on; its memory may go on */
+    if (factors->offset % 4 || factor_bytes(p, dr) > factors->size)
         return mvk_fail(err, err_size,
-                        "%s: the tessellation factor buffer at %llu has %llu bytes, the draw reads %llu",
-                        p->name, (unsigned long long)at, (unsigned long long)size, (unsigned long long)need);
+                        "%s: the tessellation factor buffer at %u has %u bytes, the draw reads %llu", p->name,
+                        factors->offset, factors->size, (unsigned long long)factor_bytes(p, dr));
+    return true;
+}
+bool mvk_tess_draw(struct mvk_use *u, VkCommandBuffer cb, const struct mvk_variant *v,
+                   const struct mfrp_pipeline *p, VkBuffer factors, uint64_t at, float scale,
+                   const struct mfrp_draw *dr, char *err, size_t err_size) {
+    const uint32_t points = points_of(p);
+    const uint64_t need = factor_bytes(p, dr);
     VkDescriptorSet set = mvk_set_get(u, v->patch_set);
     if (!set) return mvk_fail(err, err_size, "%s: no memory for the tessellation factors", p->name);
     const uint64_t aligned = at & ~(uint64_t)255; /* more than any GPU asks for */

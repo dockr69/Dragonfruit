@@ -579,10 +579,12 @@ struct mvk_variant;
 #define MVK_PATCH_STAGES (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT)
 /* A patch pipeline: what it asks for that cannot be done is said in err. Makes patch[] (on success). */
 bool mvk_tess_prepare(struct mfrp_pipeline *p, char *err, size_t err_size);
-/* The factors and the draw, after the pipeline and its sets are bound. factors: the bytes from the factor buffer's
- * binding on. */
+/* Before anything of the draw is recorded: the factor buffer holds what the draw reads */
+bool mvk_tess_fits(const struct mfrp_pipeline *p, const struct mfcs_buffer *factors, const struct mfrp_draw *dr,
+                   char *err, size_t err_size);
+/* The factors and the draw, after the pipeline and its sets are bound. factors, at: where the binding is. */
 bool mvk_tess_draw(struct mvk_use *u, VkCommandBuffer cb, const struct mvk_variant *v, const struct mfrp_pipeline *p,
-                   VkBuffer factors, uint64_t at, uint64_t size, float scale, const struct mfrp_draw *dr, char *err,
+                   VkBuffer factors, uint64_t at, float scale, const struct mfrp_draw *dr, char *err,
                    size_t err_size);
 
 /* --- mvk_pipeline.c ------------------------------------------------------ */
