@@ -62,8 +62,8 @@ struct aval {
     nir_variable *priv;  /* AV_PTR_PRIV: the uint[] variable backing the alloca */
     uint64_t cand;       /* AV_PTR_SSBO: the buffers (bits) a run-time choice (select / phi of pointers
                            * into different buffers) can point into; 0 = always 'res' */
-    nir_def *which;      /* with cand: the chosen buffer's number (32-bit). AV_TEXTURE: which entry
-                          * of the array at slot 'res' the shader chose; NULL = 'res' itself */
+    nir_def *which;      /* with cand: the chosen buffer's number (32-bit). AV_TEXTURE, AV_SAMPLER: which
+                          * entry of the array at slot 'res' the shader chose; NULL = 'res' itself */
     LLVMValueRef argbuf; /* an argument buffer: its type's members (air.struct_type_info); only
                           * pointers can be read from it (argbuf_load) */
 };
@@ -2197,52 +2197,59 @@ static uint64_t chosen_index(LLVMValueRef v, LLVMValueRef *index, uint64_t *scal
     return strtoull(name + 13, NULL, 10);
 }
 
-/* The shader chooses the texture: every entry of the array gets a slot, next to each other, and the choice is
- * an index into them. Past the end, where Metal does not say what is read, is the last entry. */
+/* The shader chooses the texture or sampler: every entry of the array gets a slot, next to each other, and the
+ * choice is an index into them. Past the end, where Metal does not say what is read, is the last entry. */
 static void argbuf_choice(struct ctx *c, LLVMValueRef inst, const struct aval *p, uint64_t off, uint64_t stride,
                           uint64_t count, LLVMValueRef index) {
     struct mf_air_info *info = c->info;
+    const char *what = "";
+    const bool sampler = argbuf_id(p->argbuf, off, 0, &what, 0) >= 0 && !strcmp(what, "air.sampler");
+    const char *kind = sampler ? "sampler" : "texture";
     for (uint64_t k = 0; k < count && count <= 16; k++) {
-        const char *what = "";
-        if (argbuf_id(p->argbuf, off + k * stride, 0, &what, 0) < 0 || strcmp(what, "air.texture")) {
-            fail(c, "only a texture can be chosen at run time from an argument buffer (byte %llu)",
+        if (argbuf_id(p->argbuf, off + k * stride, 0, &what, 0) < 0 ||
+            strcmp(what, sampler ? "air.sampler" : "air.texture")) {
+            fail(c, "only a texture or a sampler can be chosen at run time from an argument buffer (byte %llu)",
                  (unsigned long long)off);
             return;
         }
     }
+    struct mf_air_indirect *entry = sampler ? info->indirect_sampler : info->indirect_texture;
+    uint8_t *entries = sampler ? &info->indirect_sampler_count : &info->indirect_texture_count;
+    uint8_t *array = sampler ? info->sampler_array : info->texture_array;
+    uint32_t *mask = sampler ? &info->sampler_mask : &info->texture_mask;
     int slot = -1;
-    for (unsigned i = 0; i < info->indirect_texture_count && slot < 0; i++) { /* the same array again? */
-        const struct mf_air_indirect *e = &info->indirect_texture[i];
-        if (e->buffer == p->res && e->id == off && info->texture_array[e->slot] == count &&
-            (count == 1 || e[1].id == off + stride))
+    for (unsigned i = 0; i < *entries && slot < 0; i++) { /* the same array again? */
+        const struct mf_air_indirect *e = &entry[i];
+        if (e->buffer == p->res && e->id == off && array[e->slot] == count && (count == 1 || e[1].id == off + stride))
             slot = e->slot;
     }
     if (slot < 0) {
         const uint32_t all = count && count <= 16 ? (1u << count) - 1 : 0;
         for (int s = 16 - (int)count; all && s >= 0 && slot < 0; s--)
-            if (!(info->texture_mask & all << s)) slot = s;
-        if (slot < 0 || info->indirect_texture_count + count > MF_AIR_MAX_INDIRECT ||
-            off + (count - 1) * stride > UINT16_MAX) {
-            fail(c, "an array of %llu textures chosen at run time: there are not that many free texture slots of 16",
-                 (unsigned long long)count);
+            if (!(*mask & all << s)) slot = s;
+        if (slot < 0 || *entries + count > MF_AIR_MAX_INDIRECT || off + (count - 1) * stride > UINT16_MAX) {
+            fail(c, "an array of %llu %ss chosen at run time: there are not that many free %s slots of 16",
+                 (unsigned long long)count, kind, kind);
             return;
         }
         for (unsigned k = 0; k < count; k++)
-            info->indirect_texture[info->indirect_texture_count++] = (struct mf_air_indirect){
+            entry[(*entries)++] = (struct mf_air_indirect){
                 .slot = (uint8_t)(slot + k), .buffer = (uint8_t)p->res, .id = (uint16_t)(off + k * stride)};
-        info->texture_array[slot] = (uint8_t)count;
-        info->texture_mask |= all << slot;
+        array[slot] = (uint8_t)count;
+        *mask |= all << slot;
     }
     nir_def *i = getd(c, index);
     if (c->failed) return;
-    struct aval *r = new_val(c, inst, AV_TEXTURE);
+    struct aval *r = new_val(c, inst, sampler ? AV_SAMPLER : AV_TEXTURE);
     r->res = (unsigned)slot;
     r->which = nir_umin(&c->b, nir_u2u32(&c->b, i), nir_imm_int(&c->b, (int)count - 1));
 }
 
-/* Puts a texture instruction in place. Its texture_index is tex->res, its texture_dim already noted. */
-static void tex_insert(struct ctx *c, nir_tex_instr *t, const struct aval *tex) {
+/* Puts a texture instruction in place. Its indices are tex->res and smp->res ('smp' NULL: it samples nothing), its
+ * texture_dim already noted. */
+static void tex_insert(struct ctx *c, nir_tex_instr *t, const struct aval *tex, const struct aval *smp) {
     nir_builder_instr_insert(&c->b, &t->instr);
+    if (smp && smp->which) nir_tex_instr_add_src(t, nir_tex_src_sampler_offset, smp->which);
     if (!tex->which) return;
     nir_tex_instr_add_src(t, nir_tex_src_texture_offset, tex->which);
     for (unsigned k = 1; k < c->info->texture_array[tex->res]; k++)
@@ -2569,7 +2576,7 @@ static nir_def *sample_tex(struct ctx *c, LLVMValueRef call, const char *name, i
     }
     if (c->failed) return NULL;
     nir_def_init(&t->instr, &t->def, is_compare ? 1 : 4, 32);
-    tex_insert(c, t, tex);
+    tex_insert(c, t, tex, smp);
     nir_def *res = &t->def;
     if (di.is_depth && !is_compare && rn == 1) res = nir_channel(b, res, 0);
     if (rbits == 16)
@@ -2631,7 +2638,7 @@ static nir_def *sample_tex_grad(struct ctx *c, LLVMValueRef call, const char *na
     if (has_off) t->src[4] = nir_tex_src_for_ssa(nir_tex_src_offset, getd(c, offset));
     if (c->failed) return NULL;
     nir_def_init(&t->instr, &t->def, 4, 32);
-    tex_insert(c, t, tex);
+    tex_insert(c, t, tex, smp);
     nir_def *res = &t->def;
     if (di.is_depth && rn == 1) res = nir_channel(b, res, 0);
     if (rbits == 16)
@@ -2705,7 +2712,7 @@ static nir_def *gather_tex(struct ctx *c, LLVMValueRef call, const char *name, i
     if (!zero_off) t->src[si++] = nir_tex_src_for_ssa(nir_tex_src_offset, getd(c, offset));
     if (c->failed) return NULL;
     nir_def_init(&t->instr, &t->def, 4, 32);
-    tex_insert(c, t, tex);
+    tex_insert(c, t, tex, smp);
     nir_def *res = &t->def;
     if (rbits == 16)
         res =
@@ -2761,7 +2768,7 @@ static nir_def *read_tex(struct ctx *c, LLVMValueRef call, const char *name, int
         t->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, coord);
         t->src[1] = nir_tex_src_for_ssa(nir_tex_src_ms_index, nir_u2u32(b, sample));
         nir_def_init(&t->instr, &t->def, 4, 32);
-        tex_insert(c, t, tex);
+        tex_insert(c, t, tex, NULL);
         nir_def *res = &t->def;
         if (di.is_depth && rn == 1) res = nir_channel(b, res, 0);
         if (rbits == 16)
@@ -2808,7 +2815,7 @@ static nir_def *read_tex(struct ctx *c, LLVMValueRef call, const char *name, int
     t->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, coord);
     t->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, lod ? nir_u2u32(b, lod) : nir_imm_int(b, 0));
     nir_def_init(&t->instr, &t->def, 4, 32);
-    tex_insert(c, t, tex);
+    tex_insert(c, t, tex, NULL);
     nir_def *res = &t->def;
     if (di.is_depth && rn == 1) res = nir_channel(b, res, 0);
     if (rbits == 16)
@@ -2849,7 +2856,7 @@ static nir_def *read_tex_buffer(struct ctx *c, LLVMValueRef call, const char *na
         nir_tex_src_for_ssa(nir_tex_src_coord, nir_vec2(b, nir_iand_imm(b, x, 4095), nir_ushr_imm(b, x, 12)));
     t->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_int(b, 0));
     nir_def_init(&t->instr, &t->def, 4, 32);
-    tex_insert(c, t, tex);
+    tex_insert(c, t, tex, NULL);
     nir_def *res = &t->def;
     if (rbits == 16)
         res =
@@ -2932,7 +2939,7 @@ static nir_def *query_tex_size(struct ctx *c, LLVMValueRef call, int dim, unsign
     t->sampler_index = tex->res;
     t->src[0] = nir_tex_src_for_ssa(nir_tex_src_lod, lod ? nir_i2i32(b, lod) : nir_imm_int(b, 0));
     nir_def_init(&t->instr, &t->def, nres, 32);
-    tex_insert(c, t, tex);
+    tex_insert(c, t, tex, NULL);
     return nres > 1 ? nir_channel(b, &t->def, comp) : &t->def;
 }
 
@@ -4362,7 +4369,7 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
             t->texture_index = tex->res;
             t->sampler_index = tex->res;
             nir_def_init(&t->instr, &t->def, 1, 32);
-            tex_insert(c, t, tex);
+            tex_insert(c, t, tex, NULL);
             set_def(c, inst, &t->def);
             return;
         }

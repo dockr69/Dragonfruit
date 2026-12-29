@@ -169,6 +169,37 @@ static bool intrinsic(struct ctx *c, nir_builder *b, nir_intrinsic_instr *i) {
         return false;
     }
 }
+/* Gives a texture instruction the descriptor of its texture or sampler (kind: the first binding of that sort). In
+ * an array, the entry is the one the shader chose, or the first for a plain index: the same binding, the same type. */
+static bool element(struct ctx *c, nir_builder *b, nir_tex_instr *t, unsigned kind, const struct glsl_type *ty,
+                    nir_tex_src_type offset, nir_tex_src_type deref) {
+    const bool texture = kind == AIR_VK_TEXTURE;
+    const unsigned slot = texture ? t->texture_index : t->sampler_index;
+    const unsigned length = c->info && slot < 16 ? texture ? c->info->texture_array[slot]
+                                                           : c->info->sampler_array[slot] : 0;
+    const int choice = nir_tex_instr_src_index(t, offset);
+    if (choice >= 0 && !length) {
+        c->out->unsupported = "a choice from an array of textures or samplers of unknown length";
+        return false;
+    }
+    if (!take(c, kind, slot, 32, texture ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLER))
+        return false;
+    nir_def *d = resource(c, b, kind + slot, length ? glsl_array_type(ty, length, 0) : ty, nir_var_uniform, 0);
+    if (length) {
+        c->out->used[kind + slot] = (uint8_t)length;
+        nir_def *entry = nir_imm_int(b, 0);
+        if (choice >= 0) {
+            entry = t->src[choice].src.ssa;
+            nir_tex_instr_remove_src(t, choice);
+            /* one draw's pixels may choose differently */
+            if (texture) t->texture_non_uniform = true;
+            else t->sampler_non_uniform = true;
+        }
+        d = &nir_build_deref_array(b, nir_instr_as_deref(nir_def_instr(d)), entry)->def;
+    }
+    nir_tex_instr_add_src(t, deref, d);
+    return true;
+}
 static bool lower(nir_builder *b, nir_instr *in, void *data) {
     struct ctx *c = data;
     b->cursor = nir_before_instr(in);
@@ -178,36 +209,13 @@ static bool lower(nir_builder *b, nir_instr *in, void *data) {
     if (nir_tex_instr_src_index(t, nir_tex_src_texture_deref) >= 0) return false;
     const enum glsl_base_type base =
         nir_get_glsl_base_type_for_nir_type(nir_alu_type_get_base_type(t->dest_type) | 32);
-    const int choice = nir_tex_instr_src_index(t, nir_tex_src_texture_offset);
-    /* a constant index may name the first entry of an array: the same binding, so the same type */
-    unsigned length = c->info && t->texture_index < 16 ? c->info->texture_array[t->texture_index] : 0;
-    if (choice >= 0 && !length) {
-        c->out->unsupported = "a texture chosen from an array of unknown length";
+    if (!element(c, b, t, AIR_VK_TEXTURE, glsl_texture_type(t->sampler_dim, t->is_array, base),
+                 nir_tex_src_texture_offset, nir_tex_src_texture_deref))
         return false;
-    }
-    if (!take(c, AIR_VK_TEXTURE, t->texture_index, 32, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)) return false;
-    const struct glsl_type *ty = glsl_texture_type(t->sampler_dim, t->is_array, base);
-    nir_def *d;
-    if (length) {
-        c->out->used[AIR_VK_TEXTURE + t->texture_index] = (uint8_t)length;
-        d = resource(c, b, AIR_VK_TEXTURE + t->texture_index, glsl_array_type(ty, length, 0), nir_var_uniform, 0);
-        nir_def *entry = nir_imm_int(b, 0);
-        if (choice >= 0) {
-            entry = t->src[choice].src.ssa;
-            nir_tex_instr_remove_src(t, choice);
-            t->texture_non_uniform = true; /* one draw's pixels may choose differently */
-        }
-        d = &nir_build_deref_array(b, nir_instr_as_deref(nir_def_instr(d)), entry)->def;
-    } else
-        d = resource(c, b, AIR_VK_TEXTURE + t->texture_index, ty, nir_var_uniform, 0);
-    nir_tex_instr_add_src(t, nir_tex_src_texture_deref, d);
-    if (nir_tex_instr_need_sampler(t)) {
-        const unsigned kind = t->is_shadow ? AIR_VK_SHADOW : AIR_VK_SAMPLER;
-        if (!take(c, kind, t->sampler_index, 32, VK_DESCRIPTOR_TYPE_SAMPLER)) return false;
-        nir_tex_instr_add_src(
-            t, nir_tex_src_sampler_deref,
-            resource(c, b, kind + t->sampler_index, glsl_bare_sampler_type(), nir_var_uniform, 0));
-    }
+    if (nir_tex_instr_need_sampler(t) &&
+        !element(c, b, t, t->is_shadow ? AIR_VK_SHADOW : AIR_VK_SAMPLER, glsl_bare_sampler_type(),
+                 nir_tex_src_sampler_offset, nir_tex_src_sampler_deref))
+        return false;
     t->texture_index = t->sampler_index = 0;
     return true;
 }

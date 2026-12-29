@@ -192,13 +192,15 @@ bool mvk_bind(struct mvk_use *u, struct mvk_images *images, VkCommandBuffer copy
                                     array ? slot + k : slot, dim);
             }
         } else if (i < AIR_VK_IMAGE || i >= AIR_VK_SHADOW) {
-            struct mfcs_sampler s = {0};
-            if (slot >= MF_AIR_INLINE_SAMPLER_BASE)
-                s = mvk_inline_sampler(stage->info.inline_sampler_bits[slot - MF_AIR_INLINE_SAMPLER_BASE]);
-            else
-                s = b->samplers[slot];
-            ii[0].sampler = mvk_sampler(&s, i >= AIR_VK_SHADOW);
-            if (!ii[0].sampler) return mvk_fail(err, err_size, "sampler %u is not supported", slot);
+            for (unsigned k = 0; k < l->used[i]; k++) { /* more than one: an array chosen from */
+                struct mfcs_sampler s = {0};
+                if (slot >= MF_AIR_INLINE_SAMPLER_BASE)
+                    s = mvk_inline_sampler(stage->info.inline_sampler_bits[slot - MF_AIR_INLINE_SAMPLER_BASE]);
+                else
+                    s = b->samplers[slot + k];
+                ii[k].sampler = mvk_sampler(&s, i >= AIR_VK_SHADOW);
+                if (!ii[k].sampler) return mvk_fail(err, err_size, "sampler %u is not supported", slot + k);
+            }
         } else {
             ii[0].imageView = b->color ? b->color[i - AIR_VK_COLOR] : VK_NULL_HANDLE;
             if (!ii[0].imageView)

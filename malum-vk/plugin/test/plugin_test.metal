@@ -315,3 +315,29 @@ struct Written {
 kernel void chosen_write(constant Written &c [[buffer(0)]], uint i [[thread_position_in_grid]]) {
     c.to[i % 2].write(float4(1), uint2(0));
 }
+
+/* samplers chosen at run time, alone and with a chosen texture, comparing too */
+struct Ways {
+    array<sampler, 4> how [[id(0)]];
+    array<texture2d<float>, 2> from [[id(4)]];
+    depth2d<float> deep [[id(6)]];
+};
+static float4 ways(constant Ways &w, uint i, float2 uv) {
+    float4 r = w.from[0].sample(w.how[i % 4], uv, level(0));
+    r += w.from[(i / 4) % 2].sample(w.how[(i + 1) % 4], uv * 1.3f, level(0));
+    r.a = w.deep.sample_compare(w.how[i % 4], uv, 0.5f);
+    return r * 0.5f;
+}
+kernel void ways_kernel(constant Ways &w [[buffer(0)]], device uchar4 *out [[buffer(1)]],
+                        uint2 p [[thread_position_in_grid]]) {
+    out[p.y * 32 + p.x] = uchar4(saturate(ways(w, p.x / 8 + p.y / 8, (float2(p) - 4) / 24)) * 255 + 0.5f);
+}
+fragment float4 ways_fragment(float4 p [[position]], constant Ways &w [[buffer(0)]]) {
+    return ways(w, uint(p.x) / 12 + uint(p.y) / 12, p.xy / 40 - 0.3f);
+}
+struct Spread {
+    array<device uint *, 2> to [[id(0)]];
+};
+kernel void chosen_buffer(constant Spread &c [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    c.to[i % 2][i] = i;
+}

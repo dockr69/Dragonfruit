@@ -155,9 +155,9 @@ struct mf_air_info {
     struct mf_air_indirect indirect_texture[MF_AIR_MAX_INDIRECT];
     uint8_t indirect_sampler_count; /* MF_GPU_VA64 only */
     struct mf_air_indirect indirect_sampler[MF_AIR_MAX_INDIRECT];
-    /* MF_GPU_VA64 only. An array the shader chooses from at run time: at its first texture slot, how many
-     * slots it has, each an entry of indirect_texture; 0: none starts there. */
-    uint8_t texture_array[16];
+    /* MF_GPU_VA64 only. An array the shader chooses from at run time: at its first texture or sampler slot,
+     * how many slots it has, each an entry of indirect_texture or indirect_sampler; 0: none starts there. */
+    uint8_t texture_array[16], sampler_array[16];
     uint32_t list_mask; /* kernel: the buffers that are indirect command buffers it fills (air_command_layout.h) */
 };
 

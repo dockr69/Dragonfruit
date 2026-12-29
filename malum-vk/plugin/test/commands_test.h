@@ -763,6 +763,7 @@ static void chosen_kernels(void) {
     keep(out.contents, out.length);
     refused(@"chosen_too_many", @"there are not that many free texture slots of 16");
     refused(@"chosen_write", @"writing a texture chosen at run time is not supported");
+    refused(@"chosen_buffer", @"only a texture or a sampler can be chosen at run time");
     if (problem || [[(id)dev vendorName] hasPrefix:@"Apple"]) return;
     p = listed_kernel(@"chosen_past", false);
     if (problem) return;
@@ -807,5 +808,79 @@ static void chosen_draws(void) {
     [c drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [c endEncoding];
     run(cb);
+    if (!problem) keep_texture(target, 0);
+}
+/* four ways to sample, two textures and a depth texture, in an argument buffer for 'name' */
+static void choose_samplers(id<MTLArgumentEncoder> a, __strong id<MTLTexture> *t, __strong id<MTLSamplerState> *how,
+                            id<MTLCommandBuffer> cb) {
+    for (int k = 0; k < 4; k++) {
+        MTLSamplerDescriptor *d = [MTLSamplerDescriptor new];
+        d.minFilter = d.magFilter = k & 1 ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+        d.sAddressMode = d.tAddressMode = k & 2 ? MTLSamplerAddressModeRepeat : MTLSamplerAddressModeClampToEdge;
+        d.compareFunction = k < 2 ? MTLCompareFunctionLess : MTLCompareFunctionGreater;
+        d.supportArgumentBuffers = YES;
+        how[k] = [dev newSamplerStateWithDescriptor:d]; /* the argument buffer does not keep it */
+        [a setSamplerState:how[k] atIndex:k];
+    }
+    MTLTextureDescriptor *dd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                                                  width:8 height:8 mipmapped:NO];
+    dd.storageMode = MTLStorageModePrivate;
+    t[0] = checkers(false);
+    t[1] = texture(MTLPixelFormatRGBA8Unorm, 8, 8, false, MTLStorageModeShared);
+    t[2] = [dev newTextureWithDescriptor:dd];
+    id<MTLBuffer> depths = buffer(8 * 8 * 4, 0);
+    if (!need(t[2], @"depth texture", nil) || problem) return;
+    uint32_t px[64];
+    for (int i = 0; i < 64; i++)
+        px[i] = 0xff000000u | (uint32_t)i * 4 | (uint32_t)(i % 3) * 100 << 8,
+        ((float *)depths.contents)[i] = i % 5 / 4.0f;
+    [t[1] replaceRegion:MTLRegionMake2D(0, 0, 8, 8) mipmapLevel:0 withBytes:px bytesPerRow:32];
+    [a setTexture:t[0] atIndex:4];
+    [a setTexture:t[1] atIndex:5];
+    [a setTexture:t[2] atIndex:6];
+    id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+    [b copyFromBuffer:depths sourceOffset:0 sourceBytesPerRow:32 sourceBytesPerImage:256 sourceSize:MTLSizeMake(8, 8, 1)
+            toTexture:t[2] destinationSlice:0 destinationLevel:0 destinationOrigin:(MTLOrigin){0, 0, 0}];
+    [b endEncoding];
+}
+static void chosen_samplers(void) {
+    id<MTLComputePipelineState> p = listed_kernel(@"ways_kernel", false);
+    NSError *e = nil;
+    MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+    d.vertexFunction = [lib newFunctionWithName:@"slanted_vertex"];
+    d.fragmentFunction = [lib newFunctionWithName:@"ways_fragment"];
+    d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+    id<MTLRenderPipelineState> draw = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+    if (!need(draw, @"pipeline", e) || problem) return;
+    id<MTLTexture> target = texture(MTLPixelFormatRGBA8Unorm, 96, 96, false, MTLStorageModeShared), t[3], u[3];
+    id<MTLSamplerState> how[4], also[4];
+    id<MTLBuffer> out = buffer(32 * 32 * 4, 0), ab, fab;
+    id<MTLArgumentEncoder> a = arguments(@"ways_kernel", 0, &ab), f = arguments(@"ways_fragment", 0, &fab);
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    if (problem) return;
+    choose_samplers(a, t, how, cb);
+    if (!problem) choose_samplers(f, u, also, cb);
+    if (problem) return;
+    id<MTLComputeCommandEncoder> c = [cb computeCommandEncoder];
+    [c setComputePipelineState:p];
+    [c setBuffer:ab offset:256 atIndex:0];
+    [c useResources:(id<MTLResource>[]){t[0], t[1], t[2]} count:3 usage:MTLResourceUsageRead];
+    [c setBuffer:out offset:0 atIndex:1];
+    [c dispatchThreads:MTLSizeMake(32, 32, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [c endEncoding];
+    MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
+    r.colorAttachments[0].texture = target;
+    r.colorAttachments[0].loadAction = MTLLoadActionClear;
+    r.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> v = [cb renderCommandEncoderWithDescriptor:r];
+    [v setRenderPipelineState:draw];
+    [v useResources:(id<MTLResource>[]){u[0], u[1], u[2]} count:3 usage:MTLResourceUsageRead
+             stages:MTLRenderStageFragment];
+    [v setVertexBytes:(float[]){-0.9f, -0.9f, 0.5, 0} length:16 atIndex:0];
+    [v setFragmentBuffer:fab offset:256 atIndex:0];
+    [v drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [v endEncoding];
+    run(cb);
+    keep(out.contents, out.length);
     if (!problem) keep_texture(target, 0);
 }
