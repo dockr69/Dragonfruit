@@ -153,6 +153,8 @@ class TestAbi(HarnessTestCase):
         source = (Path(__file__).resolve().parent.parent / "malum-xlate/q8b/efi_loader.c").read_text()
         self.assertIn('mq8b_file_exists(root, u"\\\\malum\\\\wifi-large")', source)
         self.assertRegex(source, r"mq8b_wifi_dma_mark\([^;]*;\s*clean_inval_to_poc\(at, 16\)")
+        # only reserved in our own list: until ExitBootServices the firmware may use it
+        self.assertGreater(source.index("mq8b_wifi_dma_mark("), source.rindex("exit_boot_services("))
 
     def test_dma_memory_comes_from_the_filtered_regions(self) -> None:
         """efi_reserve.c: not from /reserved-memory, XNU's memory or an earlier reservation; 0 without room."""
