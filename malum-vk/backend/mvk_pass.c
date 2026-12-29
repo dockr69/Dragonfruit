@@ -429,7 +429,10 @@ struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, siz
         p->batched = p->textures.batched = batches(p) && mvk_batch_begin(&p->use); /* one at a time */
         if (!p->batched) mvk_batch_flush(MVK_END_OTHER); /* what is pending runs first */
         p->timed = p->batched && mvk_draw_times_on();
-        if (begin_segment(p, err, err_size)) return p;
+        if (begin_segment(p, err, err_size)) {
+            mvk_again_count(d);
+            return p;
+        }
     }
     mfrp_pass_abort(p);
     return NULL;

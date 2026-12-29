@@ -120,6 +120,7 @@ void mvk_plugin_count(unsigned stage, uint64_t ns, uint64_t bytes) {
         const uint64_t now = mvk_now();
         if (shown) mvk_stall("since the picture before", now - shown, true);
         shown = now;
+        if (mvk_batch_wanted()) mvk_triple_look();
         mvk_stats_report(); /* also when no job runs: the screen alone changes */
         break;
     }

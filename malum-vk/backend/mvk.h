@@ -106,11 +106,15 @@ struct mvk_stats {
     uint64_t stays_out, stays_shown; /* what stays (mvk_batch.c): written back, and shown from the image */
     /* mvk_flight.c: pictures another thread ran, and how often and long someone waited for one */
     uint64_t handed, joined, joined_ns;
+    uint64_t again, again_together; /* passes that could be one with the pass before (mvk_again.c) */
 };
 extern struct mvk_stats mvk_stats;
 #define MVK_COUNT(field, n) __atomic_add_fetch(&mvk_stats.field, (n), __ATOMIC_RELAXED)
 uint64_t mvk_now(void); /* ns */
 void mvk_stats_report(void);
+void mvk_again_count(const struct mfrp_pass_desc *d); /* each pass, at its beginning */
+bool mvk_triple_set(bool on); /* mvk_triple.c. false: this macOS has no such option */
+void mvk_triple_look(void);   /* follows the word 'triple'; at each present */
 bool mvk_stats_on(void); /* the word 'stats' is set */
 /* True for the next PASSLOG_LINES lines after the word 'passlog' appears: what a picture is made of */
 bool mvk_passlog(void);

@@ -3,11 +3,43 @@
 #include "mvk_plugin.h"
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_builder.h"
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* Passes that could be one with the pass before them (mvk_again.c) */
+static void goes_on(void) {
+    mvk_batch_force(1);
+    struct mfrp_ticket t = {0};
+    const uint32_t h = filled(32 * 128, 0), other = filled(32 * 128, 0);
+    struct mfrp_pass_desc d = {.width = 32, .height = 32, .color[0] = attachment(h, 80, 128, 2)}, e = d;
+    e.color[0] = attachment(other, 80, 128, 1);
+    const struct mvk_stats was = mvk_stats;
+    expect(queued(&d, &t) && queued(&d, &t) && mvk_stats.again == was.again, "a pass that clears starts anew");
+    d.color[0].load = 1;
+    expect(queued(&d, &t) && mvk_stats.again == was.again + 1 && mvk_stats.again_together == was.again_together + 1,
+           "one that loads the same target goes on");
+    expect(queued(&e, &t) && queued(&d, &t) && mvk_stats.again == was.again + 1, "not after another target");
+    mfrp_wait_cpu(h, 0);
+    expect(queued(&d, &t) && mvk_stats.again == was.again + 2 && mvk_stats.again_together == was.again_together + 1,
+           "after a job it goes on, but not together");
+    expect(mfrp_finish(&t), "nothing failed");
+    mvk_bo_release(h), mvk_bo_release(other);
+}
+/* CoreAnimation's option is found by its name, and is off again afterwards */
+static void triple(void) {
+    void *ca = dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_NOW);
+    int (*get)(unsigned) = ca ? (int (*)(unsigned))dlsym(ca, "CAGetDebugOption") : NULL;
+    const char *(*name)(unsigned) = ca ? (const char *(*)(unsigned))dlsym(ca, "CAGetDebugOptionEnvVariableName") : NULL;
+    unsigned i = 0;
+    while (name && name(i) && strcmp(name(i), "CA_FORCE_TRIPLE_BUFFERED_LATENCY"))
+        i++;
+    if (!get || !name || !name(i)) return; /* this macOS does not have it */
+    expect(mvk_triple_set(true) && (get(i) & 1), "three pictures at a time: on");
+    expect(mvk_triple_set(false) && !(get(i) & 1), "and off");
+}
 /* Passes that may run later share a submission; a target they share is copied once each way. */
 bool queued(const struct mfrp_pass_desc *d, struct mfrp_ticket *ticket) {
     char why[300] = "";
@@ -619,6 +651,8 @@ void checks_batch(void) {
     tells_who_failed();
     waits_for_writers();
     batched();
+    goes_on();
+    triple();
     with_depth();
     batched_reads();
     barrier_meanwhile();

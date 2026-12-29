@@ -11,6 +11,7 @@
  *   nostay   the pictures on the screen are drawn in their surfaces' memory, not in images that stay (mvk_batch.c)
  *   nooverlap   each picture is waited for before the next one is encoded (mvk_flight.c)
  *   noappflight   a program's -commit waits for the GPU (malum-metal/plugin/app_flight.inc)
+ *   triple   WindowServer draws up to two pictures ahead of the screen (mvk_triple.c)
  *   passlog  the next 600 passes and batch submissions, one line each; set it anew for more
  *   drawtime  with passlog: the GPU's time for each draw of the batched passes (mvk_draw_times.c)
  *   flushwhole  the CPU's caches of all of a surface are flushed around each job, not only the bytes it uses */
@@ -141,7 +142,8 @@ void mvk_stats_report(void) {
             line, sizeof line,
             "%s: batches: %.1f passes and %.1f submissions (each waited for) a picture; %llu passes batched, "
             "ended by a barrier %llu, a buffer wait %llu, a pass not queued %llu, other %llu; copies saved: "
-            "%.0f MB in, %.0f MB out, %.0f MB of textures; %llu handed over, waited for %llu times, %.0f ms",
+            "%.0f MB in, %.0f MB out, %.0f MB of textures; %llu handed over, waited for %llu times, %.0f ms; "
+            "%llu passes go on where the one before ended, %llu of them with no job in between",
             getprogname(), presents ? (double)(s.passes - l->passes) / presents : 0,
             presents ? (double)jobs / presents : 0, (unsigned long long)(s.batched - l->batched),
             (unsigned long long)ended[MVK_END_BARRIER], (unsigned long long)ended[MVK_END_WAIT],
@@ -149,7 +151,9 @@ void mvk_stats_report(void) {
             (double)(int64_t)(s.kept_in - l->kept_in) / 1e6,
             (double)(int64_t)(s.kept_out - l->kept_out) / 1e6,
             (double)(s.kept_textures - l->kept_textures) / 1e6, (unsigned long long)(s.handed - l->handed),
-            (unsigned long long)(s.joined - l->joined), (double)(s.joined_ns - l->joined_ns) / 1e6);
+            (unsigned long long)(s.joined - l->joined), (double)(s.joined_ns - l->joined_ns) / 1e6,
+            (unsigned long long)(s.again - l->again),
+            (unsigned long long)(s.again_together - l->again_together));
         os_log(OS_LOG_DEFAULT, "[malum:vk] %{public}s", line);
         state.logged = now;
         state.last = s;
