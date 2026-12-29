@@ -120,6 +120,154 @@ static void turned_bits(void) {
     run(cb);
     keep(y.contents, 1024);
 }
+/* --- BC textures. A block's pixels are its two end points, never between them: there GPUs round differently. --- */
+static uint64_t dice; /* each test begins with the same, for both GPUs */
+static uint64_t bits(void) {
+    dice ^= dice << 13, dice ^= dice >> 7;
+    return dice ^= dice << 17;
+}
+static uint64_t ends(unsigned width, uint64_t r) { /* 'width' bits per pixel: all of them set, or none */
+    uint64_t v = 0;
+    for (unsigned i = 0; i < 64; i += width)
+        if (r >> i & 1) v |= ((1ull << width) - 1) << i;
+    return v;
+}
+static void block(MTLPixelFormat f, uint64_t b[2]) {
+    const uint64_t colour = (bits() & 0xffffffffu) | (bits() & 0x55555555u) << 32,
+                   one = (bits() & 0x7f7f) | (bits() & 0x249249249249u) << 16,
+                   two = (bits() & 0x7f7f) | (bits() & 0x249249249249u) << 16;
+    switch (f / 2) {
+    case 65: b[0] = colour; break;                /* BC1 */
+    case 66: b[0] = bits(), b[1] = colour; break; /* BC2 */
+    case 67: b[0] = one, b[1] = colour; break;    /* BC3 */
+    case 70: b[0] = one; break;                   /* BC4 */
+    case 71: b[0] = one, b[1] = two; break;       /* BC5 */
+    case 75: b[0] = 3 | bits() << 5, b[1] = (ends(4, bits()) & ~0xfull) | (bits() & 1); break; /* BC6H, mode 11 */
+    default: b[0] = 0x40 | bits() << 7, b[1] = (ends(4, bits()) & ~0xfull) | (bits() & 1); /* BC7, mode 6 */
+    }
+}
+static NSData *blocks_for(MTLPixelFormat f, size_t n, size_t each) {
+    NSMutableData *d = [NSMutableData dataWithLength:n * each];
+    for (size_t i = 0; i < n; i++) {
+        uint64_t b[2] = {0};
+        block(f, b);
+        memcpy((uint8_t *)d.mutableBytes + i * each, b, each);
+    }
+    return d;
+}
+static void unpack(id<MTLTexture> t, NSUInteger images, float scale) {
+    const bool deep = t.textureType == MTLTextureType3D;
+    NSError *e = nil;
+    id<MTLTexture> seen = deep ? t : [t newTextureViewWithPixelFormat:t.pixelFormat
+                                                          textureType:MTLTextureType2DArray
+                                                               levels:NSMakeRange(0, t.mipmapLevelCount)
+                                                               slices:NSMakeRange(0, images)];
+    id<MTLFunction> fn = [lib newFunctionWithName:deep ? @"unpack_3d" : @"unpack"];
+    id<MTLComputePipelineState> p = [dev newComputePipelineStateWithFunction:fn error:&e];
+    id<MTLBuffer> out = [dev newBufferWithLength:65536 options:0];
+    if (!need(p, @"pipeline", e) || !need(seen, @"view", nil) || !need(out, @"buffer", nil)) return;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLComputeCommandEncoder> c = [cb computeCommandEncoder];
+    [c setComputePipelineState:p];
+    [c setTexture:seen atIndex:0];
+    [c setBuffer:out offset:0 atIndex:0];
+    [c setBytes:&scale length:4 atIndex:1];
+    uint32_t first = 0;
+    for (uint32_t l = 0; l < t.mipmapLevelCount; l++) {
+        const uint32_t w = (uint32_t)MAX(t.width >> l, 1), h = (uint32_t)MAX(t.height >> l, 1),
+                       n = deep ? (uint32_t)MAX(images >> l, 1) : (uint32_t)images, at[4] = {first, w, h, l};
+        [c setBytes:at length:16 atIndex:2];
+        [c dispatchThreads:MTLSizeMake(w, h, n) threadsPerThreadgroup:MTLSizeMake(4, 4, 1)];
+        first += w * h * n;
+    }
+    [c endEncoding];
+    run(cb);
+    keep(out.contents, first * 16);
+}
+static id<MTLTexture> bc_texture(MTLPixelFormat f, MTLTextureType type, NSUInteger images, size_t each) {
+    MTLTextureDescriptor *d = [MTLTextureDescriptor new];
+    d.textureType = type;
+    d.pixelFormat = f;
+    d.width = 22, d.height = type == MTLTextureTypeCube ? 22 : 18;
+    if (type == MTLTextureType3D) d.depth = images;
+    if (type == MTLTextureType2DArray) d.arrayLength = images;
+    d.mipmapLevelCount = 5;
+    d.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
+    d.storageMode = MTLStorageModeShared;
+    id<MTLTexture> t = [dev newTextureWithDescriptor:d];
+    if (!need(t, [NSString stringWithFormat:@"texture of format %lu", (unsigned long)f], nil)) return nil;
+    for (NSUInteger l = 0; l < 5; l++) {
+        const NSUInteger w = MAX(d.width >> l, 1), h = MAX(d.height >> l, 1), x = (w + 3) / 4, y = (h + 3) / 4;
+        if (type == MTLTextureType3D) {
+            const NSUInteger n = MAX(images >> l, 1);
+            [t replaceRegion:MTLRegionMake3D(0, 0, 0, w, h, n) mipmapLevel:l slice:0
+                   withBytes:blocks_for(f, x * y * n, each).bytes bytesPerRow:x * each bytesPerImage:x * y * each];
+            continue;
+        }
+        for (NSUInteger s = 0; s < images; s++)
+            [t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:l slice:s
+                   withBytes:blocks_for(f, x * y, each).bytes bytesPerRow:x * each bytesPerImage:x * y * each];
+    }
+    return t;
+}
+static const struct {
+    MTLPixelFormat f;
+    size_t each;
+    float scale;
+} bc[] = {{MTLPixelFormatBC1_RGBA, 8, 255},         {MTLPixelFormatBC1_RGBA_sRGB, 8, 255},
+          {MTLPixelFormatBC2_RGBA, 16, 255},        {MTLPixelFormatBC2_RGBA_sRGB, 16, 255},
+          {MTLPixelFormatBC3_RGBA, 16, 255},        {MTLPixelFormatBC3_RGBA_sRGB, 16, 255},
+          {MTLPixelFormatBC4_RUnorm, 8, 255},       {MTLPixelFormatBC4_RSnorm, 8, 127},
+          {MTLPixelFormatBC5_RGUnorm, 16, 255},     {MTLPixelFormatBC5_RGSnorm, 16, 127},
+          {MTLPixelFormatBC6H_RGBFloat, 16, 256},   {MTLPixelFormatBC6H_RGBUfloat, 16, 256},
+          {MTLPixelFormatBC7_RGBAUnorm, 16, 255},   {MTLPixelFormatBC7_RGBAUnorm_sRGB, 16, 255}};
+static void bc_each(bool srgb) {
+    dice = 0x9e3779b97f4a7c15u;
+    if (!dev.supportsBCTextureCompression) problem = @"no BC textures";
+    for (unsigned i = 0; i < sizeof bc / sizeof *bc && !problem; i++) {
+        if (srgb != (bc[i].f % 2 && (bc[i].f < 140 || bc[i].f > 151))) continue;
+        id<MTLTexture> t = bc_texture(bc[i].f, MTLTextureType2DArray, 3, bc[i].each);
+        if (t) unpack(t, 3, bc[i].scale);
+    }
+}
+static void bc_formats(void) { bc_each(false); }
+static void bc_srgb(void) { bc_each(true); }
+static void bc_shapes(void) {
+    dice = 0x9e3779b97f4a7c15u;
+    id<MTLTexture> cube = bc_texture(MTLPixelFormatBC7_RGBAUnorm, MTLTextureTypeCube, 6, 16),
+                   deep = bc_texture(MTLPixelFormatBC3_RGBA, MTLTextureType3D, 5, 16),
+                   flat = bc_texture(MTLPixelFormatBC4_RUnorm, MTLTextureType2D, 1, 8);
+    if (problem) return;
+    unpack(cube, 6, 255), unpack(deep, 5, 255), unpack(flat, 1, 255);
+    unpack([cube newTextureViewWithPixelFormat:MTLPixelFormatBC7_RGBAUnorm
+                                   textureType:MTLTextureType2D
+                                        levels:NSMakeRange(1, 1)
+                                        slices:NSMakeRange(4, 1)], 1, 255);
+}
+/* into a slice and level from a buffer, from texture to texture, and back into a buffer */
+static void bc_copies(void) {
+    dice = 0x9e3779b97f4a7c15u;
+    id<MTLTexture> a = bc_texture(MTLPixelFormatBC1_RGBA, MTLTextureType2DArray, 3, 8),
+                   b = bc_texture(MTLPixelFormatBC1_RGBA, MTLTextureType2DArray, 3, 8);
+    id<MTLBuffer> from = buffer(1024, 0), to = buffer(1024, 9);
+    if (problem) return;
+    memcpy(from.contents, blocks_for(MTLPixelFormatBC1_RGBA, 128, 8).bytes, 1024);
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLBlitCommandEncoder> c = [cb blitCommandEncoder];
+    [c copyFromBuffer:from sourceOffset:64 sourceBytesPerRow:48 sourceBytesPerImage:144 sourceSize:MTLSizeMake(11, 9, 1)
+            toTexture:a destinationSlice:2 destinationLevel:1 destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [c copyFromTexture:a sourceSlice:2 sourceLevel:1 sourceOrigin:MTLOriginMake(4, 4, 0) sourceSize:MTLSizeMake(7, 5, 1)
+             toTexture:b destinationSlice:1 destinationLevel:1 destinationOrigin:MTLOriginMake(4, 4, 0)];
+    [c copyFromTexture:b sourceSlice:1 sourceLevel:0 sourceOrigin:MTLOriginMake(8, 4, 0) sourceSize:MTLSizeMake(14, 14, 1)
+              toBuffer:to destinationOffset:128 destinationBytesPerRow:64 destinationBytesPerImage:256];
+    [c endEncoding];
+    run(cb);
+    unpack(a, 3, 255), unpack(b, 3, 255);
+    keep(to.contents, 1024);
+    uint8_t read[2 * 2 * 8] = {0};
+    [b getBytes:read bytesPerRow:16 bytesPerImage:32 fromRegion:MTLRegionMake2D(4, 4, 7, 5) mipmapLevel:1 slice:1];
+    keep(read, sizeof read);
+}
 static void heap(void) {
     MTLHeapDescriptor *d = [MTLHeapDescriptor new];
     d.size = 65536;
@@ -942,6 +1090,10 @@ static const struct {
     int apart; /* how far a byte may be off: the rounding of colours */
 } tests[] = {{"compute", compute, 0},
              {"turned_bits", turned_bits, 0},
+             {"bc_formats", bc_formats, 0},
+             {"bc_srgb", bc_srgb, 1}, /* 1/255: the curve is rounded by each GPU in its own way */
+             {"bc_shapes", bc_shapes, 0},
+             {"bc_copies", bc_copies, 0},
              {"heap", heap, 0},
              {"blits", blits, 0},
              {"mipmaps", mipmaps, 1},

@@ -5,8 +5,14 @@
 #include <stdint.h>
 #include <string.h>
 
-// MTLPixelFormatASTC_8x8_sRGB and MTLPixelFormatASTC_8x8_LDR.
+// MTLPixelFormatBC1_RGBA to MTLPixelFormatBC7_RGBAUnorm_sRGB, which the Vulkan back end has.
+static inline bool malum_is_bc(size_t format) {
+    return (format >= 130 && format <= 135) || (format >= 140 && format <= 143) || (format >= 150 && format <= 153);
+}
+
+// ASTC: MTLPixelFormatASTC_8x8_sRGB and MTLPixelFormatASTC_8x8_LDR.
 static inline size_t malum_block_side(size_t format) {
+    if (malum_is_bc(format)) return 4;
     return format == 194 || format == 212 ? 8 : 1;
 }
 
@@ -27,6 +33,7 @@ static inline size_t malum_bpp(size_t format) {
     if ((format >= 103 && format <= 105) || format == 110 || (format >= 112 && format <= 115) ||
         format == 260 || format == 261 || format == 552 || format == 553)
         return 8;
+    if (format == 130 || format == 131 || format == 140 || format == 141) return 8; // BC1, BC4: per block
     if (malum_block_side(format) > 1) return 16; // bytes per compressed block
     if (format >= 123 && format <= 125) return 16;
     return 4;

@@ -178,7 +178,8 @@
     else if (rv_swz_norm(sw) == 0xffffffffu)
         why = "swizzle channel value above 5 (not a MTLTextureSwizzle)";
     else if (malum_block_side(pf) != malum_block_side(root->_pixelFormat) ||
-             (malum_block_side(pf) > 1 && vk != RV_TEX_2D))
+             (malum_is_bc(pf) ? pf / 2 != root->_pixelFormat / 2 /* sRGB or not; signed or not */
+                              : malum_block_side(pf) > 1 && vk != RV_TEX_2D))
         why = "incompatible compressed texture view";
     else if (pf != 261u ? malum_bpp(pf) != malum_bpp(root->_pixelFormat) /* X32_Stencil8: its stencil */
                         : root->_pixelFormat != 260u)
@@ -213,8 +214,9 @@
     if (!haveLevel) return nil;
     /* the view's first slice in the root; its images follow on every level as in the root */
     const NSUInteger absSlice = _rvKind == RV_TEX_3D ? 0 : _rvBaseSlice + sl.location;
-    basePtr += absSlice * basePitch * baseH;
-    const NSUInteger baseOff = (absBase == 0 ? 0 : root->_rvLvlOff[absBase]) + absSlice * basePitch * baseH;
+    const NSUInteger image = basePitch * malum_blocks(baseH, malum_block_side(pf));
+    basePtr += absSlice * image;
+    const NSUInteger baseOff = (absBase == 0 ? 0 : root->_rvLvlOff[absBase]) + absSlice * image;
     MalumV3DTexture *v = [[MalumV3DTexture alloc] init];
     v->_viewOf = [root retain];
     v->_device = root->_device;
@@ -224,7 +226,7 @@
     v->_width = baseW;
     v->_height = baseH;
     v->_pitch = basePitch;
-    v->_bytesLen = basePitch * malum_blocks(baseH, malum_block_side(pf));
+    v->_bytesLen = image;
     v->_contents = basePtr;
     v->_iosurface = root->_iosurface;
     v->_ioLockOpts = root->_ioLockOpts;

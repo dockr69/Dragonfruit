@@ -222,7 +222,12 @@ static id rv_addon_desktop_device(mach_port_t port) {
 - (BOOL)areRasterOrderGroupsSupported { return NO; }
 - (BOOL)areProgrammableSamplePositionsSupported { return NO; }
 - (BOOL)areBarycentricCoordsSupported { return NO; }
+#ifdef MALUM_GPU_VULKAN
+- (BOOL)isBCTextureCompressionSupported { return YES; }
+#else
 - (BOOL)isBCTextureCompressionSupported { return NO; }
+#endif
+- (BOOL)supportsBCTextureCompression { return [self isBCTextureCompressionSupported]; }
 - (NSUInteger)location { return 0; }
 - (NSUInteger)locationNumber { return 0; }
 - (uint64_t)maxTransferRate { return 0; }
@@ -313,7 +318,7 @@ static id rv_addon_desktop_device(mach_port_t port) {
     return MFCS_MAX_THREADGROUP_MEMORY;
 }
 - (BOOL)supportsFamily:(NSInteger)family {
-    /* Mac1/Mac2 imply BC texture compression (none here: isBCTextureCompressionSupported NO),
+    /* Mac1/Mac2 imply BC texture compression (V3D has none), tessellation and more,
      * Common2 and Common3 more than this device has (indirect command buffers):
      * applications get Common1 only. Indirect draws and
      * dispatches themselves work (read at execution time) */
@@ -335,7 +340,7 @@ static id rv_addon_desktop_device(mach_port_t port) {
     /* WebKit has no WebGL without Mac2, and asks for nothing between that and none. Of what the family
      * promises, WebKit's two callers use: 4x multisampling, instancing with base vertex and instance,
      * texture swizzles, non-uniform dispatches, passes without attachments, argument buffers of
-     * uniform blocks, occlusion queries (all here); block compressed textures (asked separately: NO); and what is not
+     * uniform blocks, occlusion queries (all here); block compressed textures (asked separately); and what is not
      * here and ends the command buffer with an error: more than four colour attachments.
      * Everybody else, CoreGraphics and QuartzCore in the same process included, keeps
      * the answer of this device. "webglfam" in malum_off: no WebGL, as before. */
@@ -455,6 +460,9 @@ static void rv_iosurface_refused(uint32_t sid, const char *why) {
     malum_public_log(b);
 }
 static BOOL rv_pf_known(NSUInteger pf, BOOL iosurface) {
+#ifndef MALUM_GPU_VULKAN
+    if (malum_is_bc(pf)) return NO; /* not in V3D's TMU */
+#endif
     /* 2-plane formats: only over an IOSurface, whose planes they read */
     if (malum_block_side(pf) > 1) return !iosurface;
     if (pf >= 505u && pf <= 507u) return iosurface && gIsWindowServer;
@@ -558,7 +566,9 @@ static const char *rv_tex_desc_refusal(id desc, BOOL iosurface, char *buf, size_
         snprintf(buf, n, "sample count %lu for a type %lu texture", (unsigned long)sc, (unsigned long)tt);
     else if (tt == 4u && lv > 1u)
         snprintf(buf, n, "a 4x texture with %lu mipmap levels", (unsigned long)lv);
-    else if (malum_block_side(pf) > 1 && kind != RV_TEX_2D)
+    else if (malum_is_bc(pf) && (kind == RV_TEX_1D || kind == RV_TEX_1D_ARRAY || kind == RV_TEX_2D_MS))
+        snprintf(buf, n, "a BC texture of type %lu", (unsigned long)tt);
+    else if (malum_block_side(pf) > 1 && !malum_is_bc(pf) && kind != RV_TEX_2D)
         snprintf(buf, n, "ASTC sampling requires a 2D texture");
     else if (kind < 0)
         snprintf(buf, n, "texture type %lu is not supported", (unsigned long)tt);

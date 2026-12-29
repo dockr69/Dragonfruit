@@ -14,6 +14,15 @@ kernel void turn(device uint *y [[buffer(0)]], const device uint *x [[buffer(1)]
     y[4 * i + 2] = (a << 13) | (b >> 19);
     y[4 * i + 3] = ushort((h << 5) | (h >> 11));
 }
+/* every pixel of every image of every level, one after the other */
+kernel void unpack(device int4 *y [[buffer(0)]], constant float &scale [[buffer(1)]], constant uint4 &at [[buffer(2)]],
+                   texture2d_array<float> t [[texture(0)]], uint3 p [[thread_position_in_grid]]) {
+    y[at.x + (p.z * at.z + p.y) * at.y + p.x] = int4(round(t.read(p.xy, p.z, at.w) * scale));
+}
+kernel void unpack_3d(device int4 *y [[buffer(0)]], constant float &scale [[buffer(1)]], constant uint4 &at [[buffer(2)]],
+                      texture3d<float> t [[texture(0)]], uint3 p [[thread_position_in_grid]]) {
+    y[at.x + (p.z * at.z + p.y) * at.y + p.x] = int4(round(t.read(p, at.w) * scale));
+}
 kernel void paint(texture2d<float, access::write> out [[texture(0)]], texture2d<float> in [[texture(1)]],
                   uint2 p [[thread_position_in_grid]]) {
     out.write(in.read(p).bgra * 0.5 + float4(float2(p) / 64, 0, 0.5), p);
