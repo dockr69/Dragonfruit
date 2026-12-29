@@ -96,6 +96,11 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   /* asked by apps that don't look at the GPU family first */
   MTLIndirectCommandBufferDescriptor *icb = [MTLIndirectCommandBufferDescriptor new];
   icb.commandTypes = MTLIndirectCommandTypeDraw;
+#ifdef MALUM_GPU_VULKAN
+  CHECK([device newIndirectCommandBufferWithDescriptor:icb maxCommandCount:4 options:0].size == 4,
+        "indirect command buffer");
+  icb.commandTypes = MTLIndirectCommandTypeDrawPatches;
+#endif
   CHECK([device newIndirectCommandBufferWithDescriptor:icb maxCommandCount:4 options:0] == nil,
         "indirect command buffer refused");
   MTLSize tile = [device sparseTileSizeWithTextureType:MTLTextureType2D pixelFormat:MTLPixelFormatRGBA8Unorm sampleCount:1];

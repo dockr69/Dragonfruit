@@ -218,6 +218,12 @@ static int rv_cs_selftest(const char *fn) {
     return fn && (!strcmp(fn, "cs_saxpy_f32") || !strcmp(fn, "malum_cs_saxpy") || !strcmp(fn, "saxpy") ||
                   !strcmp(fn, "cs_fill_u32") || !strcmp(fn, "malum_cs_fill") || !strcmp(fn, "fill_u32"));
 }
+/* Indirect command buffers: any pipeline will do (indirect_commands.inc) */
+#ifdef MALUM_GPU_VULKAN
+#define RV_LISTS YES
+#else
+#define RV_LISTS NO
+#endif
 @implementation MalumV3DComputePipelineState
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
@@ -260,7 +266,7 @@ static int rv_cs_selftest(const char *fn) {
     return _rvLabel ? _rvLabel : _fnName;
 }
 - (BOOL)supportIndirectCommandBuffers {
-    return NO;
+    return RV_LISTS;
 }
 - (BOOL)conformsToProtocol:(Protocol *)aProtocol {
     const char *pn = aProtocol ? protocol_getName(aProtocol) : "";
@@ -331,6 +337,9 @@ static uint8_t *argument_field(MalumV3DArgumentEncoder *encoder, NSUInteger inde
 @end
 
 @implementation MalumV3DRenderPipelineState
+- (BOOL)supportIndirectCommandBuffers {
+    return RV_LISTS;
+}
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
 }

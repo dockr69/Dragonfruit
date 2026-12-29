@@ -2049,16 +2049,20 @@ static void malum_warn_stub_library(void) {
     if (err) *err = rv_error_in_domain("MTLBinaryArchiveDomain", 4, "V3D does not implement binary archives");
     return nil;
 }
-/* The superclass has neither of these, so an app that asks without checking the GPU family first ended with an
- * unrecognized selector. nil and an empty tile are what Metal has for "not here". */
 - (id)newIndirectCommandBufferWithDescriptor:(id)desc
                              maxCommandCount:(NSUInteger)count
                                      options:(NSUInteger)options {
+    (void)options;
+#ifdef MALUM_GPU_VULKAN
+    return rv_list_new(self, desc, count);
+#else
     (void)desc;
     (void)count;
-    (void)options;
     return nil;
+#endif
 }
+/* The superclass has none of these, so an app that asks without checking the GPU family first ended with an
+ * unrecognized selector. An empty tile is what Metal has for "not here". */
 - (MTLSize)sparseTileSizeWithTextureType:(NSUInteger)type
                              pixelFormat:(NSUInteger)format
                              sampleCount:(NSUInteger)samples {
@@ -2296,8 +2300,8 @@ static const char *rv_desc_dylibs(id desc, SEL which, const char *what, char *wh
  * honoured elsewhere: label, maxTotalThreadsPerThreadgroup, linkedFunctions (rv_new_air_compute_pipeline).
  * Hints that change nothing here: threadGroupSizeIsMultipleOfThreadExecutionWidth,
  * requiredThreadsPerThreadgroup (Apple keeps maxTotalThreadsPerThreadgroup), buffers' mutability,
- * binaryArchives (rv_archive_miss reads them), shaderValidation, supportIndirectCommandBuffers (the pipeline answers NO: no
- * indirect command buffers), supportAddingBinaryFunctions / maxCallStackDepth (no function pointers). */
+ * binaryArchives (rv_archive_miss reads them), shaderValidation, supportIndirectCommandBuffers (RV_LISTS),
+ * supportAddingBinaryFunctions / maxCallStackDepth (no function pointers). */
 static const char *rv_cs_desc_refusal(id desc) {
     static char why[160];
     if (rv_desc_dylibs(desc, @selector(preloadedLibraries), "compute pipeline: preloadedLibraries", why,

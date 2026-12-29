@@ -411,6 +411,7 @@ static void depth_stencil_copies(void) {
     keep(back.contents, back.length);
 }
 #include "simd_test.h"
+#include "commands_test.h"
 static void texture_kernel(void) {
     NSError *e = nil;
     id<MTLComputePipelineState> p =
@@ -1147,6 +1148,8 @@ static const struct {
              {"eight_targets", eight_targets, 0},
              {"bc_shapes", bc_shapes, 0},
              {"bc_copies", bc_copies, 0},
+             {"listed_draws", listed_draws, 0},
+             {"listed_dispatches", listed_dispatches, 0},
              {"simd_lanes", simd_lanes, 0},
              {"simd_sums", simd_sums, 0},
              {"heap", heap, 0},
