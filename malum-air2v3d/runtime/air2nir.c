@@ -205,7 +205,9 @@ static const char *md_str(LLVMValueRef v) {
     return LLVMGetMDString(v, &len);
 }
 
+/* 'ops' has room for 'max'; what the node does not have is NULL */
 static unsigned md_ops(LLVMValueRef node, LLVMValueRef *ops, unsigned max) {
+    memset(ops, 0, max * sizeof(*ops));
     if (!node || !LLVMIsAMDNode(node)) return 0; /* the shader is the application's */
     const unsigned total = LLVMGetMDNodeNumOperands(node);
     const unsigned n = total > max ? max : total;
@@ -1268,6 +1270,10 @@ static void make_outputs(struct ctx *c, LLVMTypeRef ret, LLVMValueRef outs_md, s
     for (unsigned e = 0; e < ne && !c->failed; e++) {
         LLVMValueRef ops[16];
         unsigned nops = md_ops(entries[e], ops, 16);
+        if (!nops || (is_struct && e >= LLVMCountStructElementTypes(ret))) {
+            fail(c, "malformed description of output %u", e);
+            return;
+        }
         const int present = fc_predicate(c, ops, &nops, 0);
         if (present < 0) return;
         if (!present) {
