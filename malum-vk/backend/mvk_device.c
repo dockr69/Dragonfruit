@@ -263,6 +263,9 @@ static void unref(struct mvk_shared *s) {
     else
         destroy(s);
 }
+/* Changes when a handle stops naming its buffer, or a buffer's description changes: until then a use that found a
+ * buffer by its handle once need not take the lock for it at every draw. */
+static uint64_t renamed;
 /* A handle and an address for the buffer, which the table owns from here on; 0: none, and it is freed */
 static uint32_t enter(struct mvk_shared *s) {
     s->refs = 1;
@@ -352,7 +355,10 @@ bool mvk_bo_get(uint32_t handle, struct mvk_bo *bo) {
 }
 void mvk_bo_texture(uint32_t handle) {
     pthread_mutex_lock(&gpu.lock);
-    if (handle && handle <= table_size && table[handle - 1]) table[handle - 1]->bo.texture = true;
+    if (handle && handle <= table_size && table[handle - 1]) {
+        table[handle - 1]->bo.texture = true;
+        __atomic_fetch_add(&renamed, 1, __ATOMIC_RELEASE);
+    }
     pthread_mutex_unlock(&gpu.lock);
 }
 void mvk_bo_release(uint32_t handle) {
@@ -362,6 +368,7 @@ void mvk_bo_release(uint32_t handle) {
     if (handle && handle <= table_size) {
         s = table[handle - 1];
         table[handle - 1] = NULL;
+        __atomic_fetch_add(&renamed, 1, __ATOMIC_RELEASE);
     }
     pthread_mutex_unlock(&gpu.lock);
     if (s) unref(s);
@@ -552,6 +559,13 @@ static void widen(uint64_t *lo, uint64_t *hi, uint64_t from, uint64_t to) {
 }
 /* by handle, or without one by address. whole: all of it counts as used */
 static bool hold(struct mvk_use *u, uint32_t handle, uint64_t address, struct mvk_bo *bo, bool whole) {
+    const uint64_t now = __atomic_load_n(&renamed, __ATOMIC_ACQUIRE);
+    for (struct mvk_hold *h = u->holds; handle && h; h = h->next) {
+        if (h->handle != handle || h->known != now) continue;
+        *bo = h->s->bo;
+        if (whole) widen(&h->lo, &h->hi, 0, bo->size), widen(&h->wlo, &h->whi, 0, bo->size);
+        return true;
+    }
     pthread_mutex_lock(&gpu.lock);
     struct mvk_shared *s = handle && handle <= table_size ? table[handle - 1] : NULL;
     for (uint32_t i = 0; !handle && !s && i < table_size; i++)
@@ -565,6 +579,7 @@ static bool hold(struct mvk_use *u, uint32_t handle, uint64_t address, struct mv
         *held = (struct mvk_hold){u->holds, s, UINT64_MAX, 0, UINT64_MAX, 0};
         u->holds = held;
     }
+    if (s && held && handle) held->handle = handle, held->known = now;
     if (s && held && whole) {
         widen(&held->lo, &held->hi, 0, s->bo.size);
         widen(&held->wlo, &held->whi, 0, s->bo.size);

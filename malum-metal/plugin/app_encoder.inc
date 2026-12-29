@@ -21,6 +21,8 @@
     uint32_t _draws;
     BOOL _failed, _ended;
     id _rvArgsFrom;   /* the GPU writes this buffer, and reads indirect arguments there (kept in _keep) */
+    id _rvArgsCpu;    /* nothing was writing this one when _rvArgsStamp was the number of writes (kept in _keep) */
+    uint64_t _rvArgsStamp;
     BOOL _passWrites; /* a draw of this pass used a pipeline that stores to memory */
     NSString *_label;
     struct rv_mirror_set _mir; /* mirrored buffers the pass uses */
@@ -1450,19 +1452,39 @@ static const void *rv_indirect_args(MalumV3DAppRenderEncoder *e, id b, NSUIntege
         return NULL;
     }
     MalumV3DBuffer *buf = (MalumV3DBuffer *)b;
-    if ((o & 3u) || o + len > buf->_length || !rv_buf_cpu(buf)) {
+    const BOOL inside = !(o & 3u) && len <= buf->_length && o <= buf->_length - len;
+#ifdef MALUM_GPU_VULKAN
+    if (inside && [e rvArgsSettled:b]) return (const uint8_t *)buf->_contents + o;
+    const uint64_t stamp = mvk_plugin_writes_stamp();
+#endif
+    if (!inside || !rv_buf_cpu(buf)) {
         char m[160];
         snprintf(m, sizeof(m), "indirect draw: arguments at offset %lu of a %lu-byte buffer",
                  (unsigned long)o, (unsigned long)buf->_length);
         [e rvFail:m];
         return NULL;
     }
+#ifdef MALUM_GPU_VULKAN
+    [e rvArgsSettle:b stamp:stamp];
+#endif
     return (const uint8_t *)buf->_contents + o;
 }
+#ifdef MALUM_GPU_VULKAN
+/* Minecraft takes the arguments of a thousand draws from one buffer: whether the GPU writes there is asked once, and
+ * again when more writes are queued. A pass that stores to memory itself asks every time. */
+- (BOOL)rvArgsSettled:(id)b {
+    return _rvArgsCpu == b && !_passWrites && _rvArgsStamp == mvk_plugin_writes_stamp();
+}
+- (void)rvArgsSettle:(id)b stamp:(uint64_t)stamp {
+    if (_rvArgsCpu != b) [self rvKeep:b];
+    _rvArgsCpu = b;
+    _rvArgsStamp = stamp;
+}
+#endif
 /* Arguments the GPU has yet to write are read by it, too; the CPU would wait for all that is queued. */
 - (BOOL)rvIndirect:(struct mfrp_draw *)dr type:(NSUInteger)pt from:(id)b offset:(NSUInteger)o length:(NSUInteger)len {
 #ifdef MALUM_GPU_VULKAN
-    if (!rv_blits_queue() || !b || !malum_is_cls(b, "MalumV3DBuffer")) return NO;
+    if ((b && [self rvArgsSettled:b]) || !rv_blits_queue() || !b || !malum_is_cls(b, "MalumV3DBuffer")) return NO;
     MalumV3DBuffer *buf = (MalumV3DBuffer *)b;
     if ((o & 3u) || len > buf->_length || o > buf->_length - len || !buf->_boHandle || !buf->_gpuVa) return NO;
     if (_rvArgsFrom != b) {

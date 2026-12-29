@@ -560,8 +560,12 @@ VkSampler mvk_sampler(const struct mfcs_sampler *given, bool compare) {
         ci.minLod = ci.maxLod = 0;
         ci.anisotropyEnable = ci.compareEnable = VK_FALSE;
     }
+    struct cached *c = __atomic_load_n(&samplers, __ATOMIC_ACQUIRE); /* only ever longer, at its start */
+    while (c && (c->shadow != compare || !same_sampler(&c->s, &s)))
+        c = c->next;
+    if (c) return c->sampler;
     pthread_mutex_lock(&gpu.lock);
-    struct cached *c = samplers;
+    c = samplers;
     while (c && (c->shadow != compare || !same_sampler(&c->s, &s)))
         c = c->next;
     if (!c && (c = calloc(1, sizeof *c))) {
@@ -569,7 +573,7 @@ VkSampler mvk_sampler(const struct mfcs_sampler *given, bool compare) {
         c->shadow = compare;
         if (vk.CreateSampler(gpu.dev, &ci, NULL, &c->sampler) == VK_SUCCESS) {
             c->next = samplers;
-            samplers = c;
+            __atomic_store_n(&samplers, c, __ATOMIC_RELEASE);
         } else {
             free(c);
             c = NULL;

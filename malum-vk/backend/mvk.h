@@ -204,6 +204,8 @@ struct mvk_hold {
     struct mvk_hold *next;
     struct mvk_shared *s;
     uint64_t lo, hi, wlo, whi; /* the bytes used, and written; empty: lo >= hi */
+    uint32_t handle;           /* found by it, and still named so while 'known' is the newest number (mvk_device.c) */
+    uint64_t known;
 };
 bool mvk_use_begin(struct mvk_use *u, char *err, size_t err_size);
 void mvk_objects_end(struct mvk_object *first); /* destroys the list, and what nobody else shares */
@@ -300,6 +302,7 @@ bool mvk_lasting_keep(const struct mvk_image *img, struct mvk_object *o, const s
 bool mvk_lasting_stale(
     const struct mvk_image *img); /* its memory was written since: a pass has to read it again */
 void mvk_lasting_filled(const struct mvk_use *u, bool ran); /* the job of 'u' has ended, or never ran */
+void mvk_writes_note(void); /* for mvk_plugin_writes_stamp */
 void mvk_lasting_written(VkBuffer buffer, uint64_t lo, uint64_t hi);
 void mvk_lasting_touched(const struct mvk_bo *bo); /* perhaps written, by whomever */
 void mvk_lasting_drop(void);                       /* all of them: a job failed */

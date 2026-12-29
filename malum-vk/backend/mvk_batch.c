@@ -643,12 +643,12 @@ bool mvk_batch_begin(struct mvk_use *u) {
     const bool claimed = !batch.open; /* one pass at a time */
     if (claimed) {
         unsigned live = 0;
-        batch.on = (struct mvk_marks){{0}};
+        struct mvk_marks on = {{0}};
         for (unsigned i = 0; i < IMAGES; i++)
-            if (batch.image[i].live) live++, mvk_marks_add(&batch.on, (uint64_t)batch.image[i].img.buffer);
+            if (batch.image[i].live) live++, mvk_marks_add(&on, (uint64_t)batch.image[i].img.buffer);
+        mvk_marks_set(&batch.on, &on);
         if (live > IMAGES / 2) submit(MVK_END_OTHER, NULL, NULL);
-        batch.open = 1;
-        batch.current = u;
+        batch.open = 1, batch.current = u;
     }
     unlock();
     return claimed;
@@ -817,16 +817,16 @@ void mvk_batch_buffer_read(const struct mvk_bo *bo) {
     mvk_batch_memory(bo, 0, bo->size, bo->texture); /* a buffer may be written, too */
 }
 void mvk_batch_memory(const struct mvk_bo *bo, uint64_t lo, uint64_t hi, bool written) {
+    if (mvk_marks_none(&batch.on, (uint64_t)bo->buffer, bo->id)) return;
     bool newer = false;
     lock();
-    const bool none = mvk_marks_none(&batch.on, (uint64_t)bo->buffer, bo->id);
-    for (unsigned i = 0; !none && i < IMAGES; i++) {
+    for (unsigned i = 0; i < IMAGES; i++) {
         struct mvk_kept *k = &batch.image[i];
         if (!k->live || !k->target || !overlaps(k, bo->buffer, bo->id, lo, hi)) continue;
         if (!empty(k->dirty) || !empty(k->behind)) newer = k->want = true;
     }
     if (newer) submit(MVK_END_OTHER, NULL, NULL);
-    for (unsigned i = 0; !none && written && i < IMAGES; i++) {
+    for (unsigned i = 0; written && i < IMAGES; i++) {
         struct mvk_kept *k = &batch.image[i];
         if (k->live && k->stays && !k->open && overlaps(k, bo->buffer, bo->id, lo, hi)) memset(k->valid, 0, sizeof k->valid);
     }
@@ -934,7 +934,7 @@ void mvk_batch_wrote(const struct mvk_bo *bo, uint64_t lo, uint64_t hi) {
         p->wrote[p->nwrote].surface = bo->id;
         p->wrote[p->nwrote].lo = lo;
         p->wrote[p->nwrote].hi = hi;
-        p->nwrote++;
+        p->nwrote++, mvk_writes_note();
     }
     unlock();
 }

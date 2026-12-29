@@ -616,6 +616,52 @@ static void arguments_from_the_gpu(void) {
     if (problem) return;
     keep(rows.contents, rows.length), keep(indexed.contents, indexed.length), keep(plain.contents, plain.length);
 }
+/* Arguments that other command buffers write while the encoder that draws with them is open. What the first draw of
+ * the encoder sees is the GPU's affair, so only the later ones are kept. */
+static void arguments_meanwhile(void) {
+    NSError *err = nil;
+    MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+    pd.vertexFunction = [lib newFunctionWithName:@"placed_vertex"];
+    pd.fragmentFunction = [lib newFunctionWithName:@"placed_fragment"];
+    pd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+    id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
+    if (!need(p, @"pipeline", err)) return;
+    id<MTLBuffer> none = buffer(32, 0), some = buffer(32, 0), order = buffer(64, 0);
+    id<MTLTexture> first = texture(MTLPixelFormatRGBA8Unorm, 96, 96, false, MTLStorageModeShared),
+                   second = texture(MTLPixelFormatRGBA8Unorm, 96, 96, false, MTLStorageModeShared);
+    if (problem) return;
+    memset(none.contents, 0, 32),     memcpy(some.contents, (uint32_t[]){3, 1, 0, 0, 0}, 20);
+    for (int i = 0; i < 32; i++)
+        ((uint16_t *)order.contents)[i] = (uint16_t)(i % 12);
+    MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
+    r.colorAttachments[0].texture = first;
+    r.colorAttachments[0].loadAction = MTLLoadActionClear;
+    r.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLCommandBuffer> cb = [queue commandBuffer], other = [queue commandBuffer];
+    id<MTLRenderCommandEncoder> d = [cb renderCommandEncoderWithDescriptor:r];
+    [d setRenderPipelineState:p];
+    [d setScissorRect:(MTLScissorRect){0, 0, 8, 96}];
+    for (int i = 0; i < 6; i++) {
+        if (i == 2) { /* before it in the queue */
+            id<MTLBlitCommandEncoder> b = [other blitCommandEncoder];
+            [b copyFromBuffer:some sourceOffset:0 toBuffer:none destinationOffset:0 size:20];
+            [b endEncoding];
+            [other commit];
+            [d setScissorRect:(MTLScissorRect){8, 0, 88, 96}];
+        }
+        [d setVertexBytes:(float[]){-0.6f + 0.25f * i, -0.5f + 0.2f * i, 0, 0} length:16 atIndex:0];
+        [d drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexType:MTLIndexTypeUInt16 indexBuffer:order
+               indexBufferOffset:0 indirectBuffer:none indirectBufferOffset:0];
+    }
+    [d endEncoding];
+    run(cb);
+    uint32_t seen[96 * 96] = {0};
+    [first getBytes:seen bytesPerRow:384 fromRegion:MTLRegionMake2D(0, 0, 96, 96) mipmapLevel:0];
+    for (int i = 0; i < 96 * 96; i++)
+        if (i % 96 < 8) seen[i] = 0;
+    [second replaceRegion:MTLRegionMake2D(0, 0, 96, 96) mipmapLevel:0 withBytes:seen bytesPerRow:384];
+    if (!problem) keep_texture(second, 0);
+}
 /* The address of a buffer that a command buffer in flight writes, and a texture over it: what it wrote is there afterwards */
 static void address_in_flight(void) {
     id<MTLBuffer> from = buffer(96 * 512, 5), to = buffer(96 * 512, 0);

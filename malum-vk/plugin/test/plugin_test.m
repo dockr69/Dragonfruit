@@ -1229,6 +1229,7 @@ static const struct {
              {"waits_in_flight", waits_in_flight, 1},
              {"catches_up", catches_up, 1},
              {"arguments_from_the_gpu", arguments_from_the_gpu, 1},
+             {"arguments_meanwhile", arguments_meanwhile, 1},
              {"address_in_flight", address_in_flight, 1},
              {"packed_pairs", packed_pairs, 0},
              {"whole_kernels", whole_kernels, 1},

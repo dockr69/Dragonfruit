@@ -123,7 +123,15 @@ static void end(VkBuffer buffer, uint64_t address, uint64_t lo, uint64_t hi, boo
     }
     pthread_mutex_unlock(&all.lock);
 }
+static uint64_t writes;
+void mvk_writes_note(void) {
+    __atomic_fetch_add(&writes, 1, __ATOMIC_RELEASE);
+}
+uint64_t mvk_plugin_writes_stamp(void) {
+    return __atomic_load_n(&writes, __ATOMIC_ACQUIRE);
+}
 void mvk_lasting_written(VkBuffer buffer, uint64_t lo, uint64_t hi) {
+    mvk_writes_note();
     if (buffer) end(buffer, 0, lo, hi, false);
 }
 void mvk_lasting_touched(const struct mvk_bo *bo) {

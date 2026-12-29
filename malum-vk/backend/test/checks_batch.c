@@ -295,6 +295,38 @@ static void views_shared(void) {
     mvk_bo_release(from), mvk_bo_release(to);
     mfrp_pipeline_destroy(copy);
 }
+/* A pass is open while the texture it drew with is freed, and its handle names another buffer. */
+static void handle_named_again(void) {
+    char why[300] = "";
+    struct mfrp_pipeline *copy = plain_pipeline("v_full", "f_read");
+    uint32_t from = filled(32 * 128, 0x11111111);
+    const uint32_t to = filled(32 * 128, 0), first = from;
+    const struct mfrp_pass_desc d = {.width = 32, .height = 32, .color[0] = attachment(to, 80, 128, 1)};
+    struct mfrp_pass *p = mfrp_pass_begin(&d, why, sizeof why);
+    bool ok = copy && p, again = false;
+    for (uint32_t i = 0; i < 4; i++) {
+        struct mfrp_draw_state st = {.pipeline = copy, .viewport = {0, 0, 32, 32, 0, 1}, .depth_compare = 7,
+                                     .has_scissor = 1, .scissor = {i * 8, 0, 8, 32}};
+        if (i == 2) {
+            mvk_bo_release(from);
+            from = filled(32 * 128, 0x22222222);
+            again = from == first;
+        }
+        st.fs.textures[0] = (struct mfcs_texture){.handle = from, .pitch = 128, .width = 32, .height = 32, .pixel_format = 80};
+        const struct mfrp_draw dr = {.primitive = 3, .vertex_count = 3, .instance_count = 1};
+        ok = ok && mfrp_draw(p, &st, &dr, why, sizeof why);
+    }
+    expect(ok && again && mfrp_pass_end(p, NULL, why, sizeof why), "a handle that names another buffer within a pass");
+    mfrp_wait_cpu(to, 0);
+    struct mvk_bo t = {0};
+    ok = ok && mvk_bo_get(to, &t);
+    for (unsigned i = 0; ok && i < 32 * 32; i++)
+        ok = ((uint32_t *)t.map)[i] == (i % 32 < 16 ? 0x11111111 : 0x22222222);
+    expect(ok, "each draw with the buffer the handle named then");
+    if (why[0]) printf("  %s\n", why);
+    mvk_bo_release(from), mvk_bo_release(to);
+    mfrp_pipeline_destroy(copy);
+}
 /* The CPU's caches of a surface are flushed for the rows a pass uses, before and after it. */
 static void flushed_rows(void) {
     mvk_coherent_force(0); /* a GPU that does not see them */
@@ -689,6 +721,7 @@ void checks_batch(void) {
     with_depth();
     batched_reads();
     views_shared();
+    handle_named_again();
     barrier_meanwhile();
     destroyed_while_pending();
     dirty_with_the_pass();
