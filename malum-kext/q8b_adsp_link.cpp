@@ -140,6 +140,9 @@ Stage start(Link &l, const Hw &hw) noexcept {
     qcom_glink_init(&l.glink, txf, rxf, kick, &l);
     static constexpr QcomGlinkClient kClient{on_state, on_receive};
     l.gpr = qcom_glink_channel(&l.glink, "adsp_apps", kIntentBytes, kIntents, l.intents, &kClient, &l, 0);
+    const Extra &e = l.extra;
+    l.extra_channel = e.name ? qcom_glink_channel(&l.glink, e.name, e.bytes, e.count, e.storage, &e.client, e.ctx, 0)
+                             : nullptr;
     gpr_spf_init(&l.spf, GPR_PORT_APM, kApmQueries);
     l.channel_up = 0;
     return l.stage = l.gpr ? Stage::kWaitRxFifo : Stage::kAllocFailed;

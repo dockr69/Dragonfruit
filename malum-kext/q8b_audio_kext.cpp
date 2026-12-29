@@ -12,6 +12,7 @@
 #include "q8b_audio_out.hpp"
 #include "q8b_devtree.hpp"
 #include "q8b_dp_audio.hpp"
+#include "q8b_fan_svc_kext.hpp"
 #include "vma2_kpi.hpp"
 
 namespace malum::q8b_audio {
@@ -56,7 +57,8 @@ MmioRegion g_gcc, g_dispcc;
 uint32_t g_refresh_mhz = 0;  // measured; audio thread only
 
 constexpr uint64_t kGccDisp = check::kGcc + 0x27000, kIntf6 = 0x0ae3b000;
-constexpr uint32_t kCountEnable = 0x0a8, kFrameCount = 0x0ac, kIntfStatus = 0x26c;  // Linux dpu_hw_intf.c
+/* Linux dpu_hw_intf.c */
+constexpr uint32_t kCountEnable = 0x0a8, kFrameCount = 0x0ac, kIntfStatus = 0x26c;
 
 /* DP controller 2 has power and clocks. Logs each register right after its read: if the board stops here, the
  * last line names the register before the one that did it. */
@@ -214,7 +216,8 @@ void run(void *) noexcept {
     uint64_t last_stats = 0;
     for (;;) {
         const uint64_t now = to_ns(kpi_mach_absolute_time());
-        const State s = step(g_out, now);
+        const State s = step(g_out, now);  // runs the link, and with it the fan service's channel
+        q8b_fan_svc_kext::step(now);
         if (s != last) report(last = s);
         if (ready(g_out) != was_ready) {
             was_ready = !was_ready;
@@ -243,7 +246,9 @@ bool start_if_requested(bool firmware_picture) noexcept {
     if (!firmware_picture) klog("[Q8B-AUDIO] check: no firmware picture, the display is left alone\n");
     const bool display = firmware_picture && display_on() &&
                          g_dp.map(q8b_dp_audio::kDp2LinkPhys, q8b_dp_audio::kDp2LinkSize) && g_intf.map(kIntf6, 0x280);
-    if (display) log_dp();
+    if (display) {
+        log_dp();
+    }
     MmioRegion smmu;
     if (!smmu.map(q8b_usb_host::kAppsSmmu, q8b_usb_host::kAppsSmmuGr0Size)) {
         klog("[Q8B-AUDIO] off: mapping apps_smmu failed\n");

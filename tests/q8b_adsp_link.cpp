@@ -31,6 +31,50 @@ void reaches_apm_ready() {
     if (!g_fail) std::puts("reaches_apm_ready PASS");
 }
 
+/* A channel of the owner's beside the audio one: answered when the ADSP opens it, and it carries messages both ways
+ * while service() runs the link. */
+void carries_a_second_channel() {
+    smem_build();
+    Regs r;
+    struct Seen {
+        int up = 0;
+        uint32_t length = 0;
+        uint8_t first = 0;
+    };
+    static Seen ours, theirs;
+    static constexpr QcomGlinkClient kClient{
+        [](void *ctx, QcomGlinkChannel *, int up) { static_cast<Seen *>(ctx)->up = up; },
+        [](void *ctx, QcomGlinkChannel *, const uint8_t *d, uint32_t n) {
+            static_cast<Seen *>(ctx)->length = n;
+            static_cast<Seen *>(ctx)->first = d[0];
+        }};
+    static uint8_t here[2 * 1024], there[2 * 256];
+    const Hw hw = hw_and_buffers(r);
+    g_link.extra = {"RADXA_SVC_ADSP_APPS", kClient, &ours, here, 1024, 2};
+    start(g_link, hw);
+    static Adsp a;
+    a = Adsp{};
+    static const uint32_t ready[] = {1};
+    a.statuses = ready;
+    a.count = 1;
+    adsp_boot(a, r);
+    QcomGlinkChannel *c = qcom_glink_channel(&a.g, "RADXA_SVC_ADSP_APPS", 256, 2, there, &kClient, &theirs, 1);
+    CHECK(pump(g_link, &a, 200) == Stage::kReady);
+    for (int i = 0; i < 5; ++i) {
+        CHECK(service(g_link) == Stage::kReady);
+        adsp_step(a);
+    }
+    CHECK(ours.up && theirs.up);
+    const uint8_t question[32] = {7}, answer[96] = {9};
+    CHECK(qcom_glink_send(&g_link.glink, g_link.extra_channel, question, 32) == QcomGlinkOk);
+    adsp_step(a);
+    CHECK(theirs.length == 32 && theirs.first == 7);
+    CHECK(qcom_glink_send(&a.g, c, answer, 96) == QcomGlinkOk);
+    CHECK(service(g_link) == Stage::kReady);
+    CHECK(ours.length == 96 && ours.first == 9);
+    if (!g_fail) std::puts("carries_a_second_channel PASS");
+}
+
 void asks_again_until_ready() {
     smem_build();
     Regs r;
@@ -221,6 +265,7 @@ int main(int argc, char **argv) {
     if (argc != 2) return 2;
     const char *s = argv[1];
     if (!std::strcmp(s, "reaches_apm_ready")) reaches_apm_ready();
+    else if (!std::strcmp(s, "carries_a_second_channel")) carries_a_second_channel();
     else if (!std::strcmp(s, "asks_again_until_ready")) asks_again_until_ready();
     else if (!std::strcmp(s, "gives_up_when_never_ready")) gives_up_when_never_ready();
     else if (!std::strcmp(s, "timer_asks_again_then_gives_up")) timer_asks_again_then_gives_up();

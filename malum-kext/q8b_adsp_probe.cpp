@@ -7,6 +7,7 @@
  * (q8b_adsp_link.hpp): SMEM items 478/479 and the same mutex and doorbell. */
 #include "q8b_adsp_probe.hpp"
 #include "q8b_adsp_link.hpp"
+#include "q8b_fan_svc_kext.hpp"
 #include "q8b_smem.hpp"
 #include "vma2_kpi.hpp"
 
@@ -80,6 +81,7 @@ void run_link() noexcept {
         klog("[Q8B-ADSP] link: no memory for the receive buffers\n");
         return;
     }
+    q8b_fan_svc_kext::add_channel(g_link);
     link::Stage s = link::start(g_link, link_hw()), last = link::Stage::kIdle;
     constexpr uint32_t kTickMs = 50, kTicks = 200, kAnswerTicks = 20;
     uint32_t waiting = 0;

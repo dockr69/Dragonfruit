@@ -56,12 +56,22 @@ enum class Stage : uint8_t {
     kLinkCorrupt,   // the receive FIFO held something that cannot be GLINK: the link stopped
 };
 
+/* A second channel of the owner's, answered when the ADSP opens it. Its client is called from poll() and service(). */
+struct Extra {
+    const char *name = nullptr;
+    QcomGlinkClient client{};
+    void *ctx = nullptr;
+    uint8_t *storage = nullptr;  // count buffers of bytes
+    uint32_t bytes = 0, count = 0;
+};
 struct Link {
     Hw hw{};
     QcomSmem smem{};
     QcomSmemPartition part{};
     QcomGlink glink{};
     QcomGlinkChannel *gpr = nullptr;
+    Extra extra{};  // set before start(); without a name there is none
+    QcomGlinkChannel *extra_channel = nullptr;
     GprSpfProbe spf{};
     Stage stage = Stage::kIdle;
     int last_rc = 0;           // the last SMEM or GLINK error code

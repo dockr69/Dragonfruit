@@ -7,6 +7,7 @@
  */
 #include "q8b_cpufreq_kext.hpp"
 #include "q8b_fan_kext.hpp"
+#include "q8b_sensors.hpp"
 #include "q8b_thermal.hpp"
 #include "q8b_thermal_kext.hpp"
 #include "shutdown_q8b.hpp"
@@ -50,8 +51,10 @@ uint64_t psci_system_off() noexcept {
 
 void run(void *) noexcept {
     q8b_fan_kext::start(g_crit); /* here, not in start(): boot does not wait for the SPMI arbiter */
-    for (;;) {
+    for (uint32_t n = 0;; ++n) {
         const Action a = g_guard.poll();
+        if (n % 5u == 0u && g_guard.complete() && g_guard.hottest() > 0)
+            publish_sensor(kTemperatureKey, static_cast<uint32_t>(g_guard.hottest()));
         q8b_fan_kext::poll(g_guard.complete(), g_guard.hottest());
         __atomic_store_n(&g_gpu_hot, g_guard.gpu_hot(), __ATOMIC_RELAXED);
         if (a == Action::PowerOff) {

@@ -4,6 +4,7 @@
  */
 #include "q8b_fan_kext.hpp"
 #include "q8b_fan.hpp"
+#include "q8b_sensors.hpp"
 #include "q8b_smem.hpp"
 #include "vma2_kpi.hpp"
 
@@ -110,6 +111,7 @@ void poll(bool sensors_ok, int hottest_deci) noexcept {
     const uint32_t pct = g_policy.step(sensors_ok, hottest_deci);
     if (!g_channel.set_speed(pct) || pct == g_reported) return;
     g_reported = pct;
+    publish_sensor(kFanKey, pct);
     if (sensors_ok)
         klog("[Q8B-FAN] %u%% at %d C\n", pct, hottest_deci / 10);
     else

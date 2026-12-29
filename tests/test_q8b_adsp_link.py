@@ -38,6 +38,9 @@ class TestQ8bAdspLink(unittest.TestCase):
     def test_reaches_apm_ready(self) -> None:
         self.scenario("reaches_apm_ready")
 
+    def test_carries_a_second_channel(self) -> None:
+        self.scenario("carries_a_second_channel")
+
     def test_asks_again_until_ready(self) -> None:
         self.scenario("asks_again_until_ready")
 
