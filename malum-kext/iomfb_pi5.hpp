@@ -44,6 +44,8 @@ IOService *start(IOService *provider, const Scanout &scanout) noexcept;
 /* WindowServer's plug-in has the scanout buffer as GPU memory and shows its pictures, with the pointer, itself: swaps are
  * paced and reported, and nothing is copied. Without (it ended, or gave the buffer back) the copy is made again. */
 void set_client_draws(bool on) noexcept;
+/* The display controller's scan: malum_vsync=1 lets the ticks begin with its blanks. `line` is called on every picture. */
+void set_raster(uint32_t (*line)() noexcept, uint32_t hsync_ctl, uint32_t vsync_period, uint32_t v_end) noexcept;
 #endif
 
 } // namespace malum::display::iomfb

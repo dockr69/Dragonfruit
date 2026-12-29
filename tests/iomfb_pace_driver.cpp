@@ -52,6 +52,39 @@ int main() {
     }
     expect(pictures == 60, "a moving cursor leaves the pictures every tick");
 
+    /* 2200 pixels a line, 1125 lines, the picture in lines 41 to 1120: CEA 1080p */
+    Raster r;
+    expect(raster_of(2200u << 16 | 44u, 2200u * 1125u, 2200u * 1121u - 1u, r) && r.lines == 1125 && r.blank_at == 1121,
+           "the scan is read from the registers");
+    Raster bad;
+    expect(!raster_of(0, 100, 50, bad) && !raster_of(2200u << 16, 2200u * 1125u, 2200u * 1125u, bad) &&
+               !raster_of(2200u << 16, 2200u * 20u, 2200u * 10u, bad) && !raster_of(~0u, ~0u, ~0u, bad),
+           "a block that is off has none");
+    const Raster even{1000, 900};
+    expect(blank_for(1500, 1000, 400, even, 1000) == 1500 && blank_for(1200, 1000, 400, even, 1000) == 1500,
+           "a tick moves to the next blank");
+    expect(blank_for(2490, 1000, 400, even, 1000) == 2500 && blank_for(2600, 1000, 400, even, 1000) == 2500 &&
+               blank_for(2700, 1000, 400, even, 1000) == 3500, "a later one, too; just after a blank is that blank");
+    expect(blank_for(1010, 1000, 901, even, 1000) == 1010, "also when it is the last one");
+    expect(blank_for(1500, 1000, 1000, even, 1000) == 1500, "a line that cannot be leaves the clock's tick");
+    /* a display at 59.94 Hz under a clock of 60: a picture in every scan, all at the blank, none left out */
+    uint64_t at = 777, off = 0;
+    unsigned uneven = 0;
+    for (unsigned i = 0; i < 5000; i++) {
+        const uint64_t now = at + 3000 + i % 7 * 1000, scan = 16683;
+        const uint64_t due = blank_for(at + 16667, now, static_cast<uint32_t>(now % scan * 1125 / scan), r, 16667);
+        const uint64_t line = due % scan * 1125 / scan;
+        off = line > 1121 ? line - 1121 : 1121 - line;
+        uneven += i > 0 && (off > 3 || due - at < 16500 || due - at > 16900);
+        at = due;
+    }
+    expect(!uneven, "ticks stay with the display for 5000 pictures");
+
+    Intervals n;
+    for (const uint64_t shown : {1000u, 17667u, 34000u, 67400u, 117400u, 200000u, 900000u, 916667u})
+        n.shown(shown, 16667);
+    expect(n.after[0] == 3 && n.after[1] == 1 && n.after[2] == 1 && n.after[3] == 1, "intervals, without the pause");
+
     SwapTimer<FakeOs> t;
     t.os.timer = &t;
     expect(t.next() == &t.os.swap_that_comes && t.os.sleeps == 2, "the thread sleeps until a swap is there");

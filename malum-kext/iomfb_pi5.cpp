@@ -554,6 +554,21 @@ void wait_frame() noexcept {
 
 #ifdef MALUM_Q8B
 bool g_client_draws;
+Raster g_raster;
+uint32_t (*g_line)() noexcept; /* set last; null: ticks come from the clock alone */
+Intervals g_intervals;
+uint64_t g_published_us;
+
+/* A picture is on screen from at_us on. The counts since start: ioreg -r -c MalumHDMIFramebuffer */
+void picture_shown(uint64_t at_us) noexcept {
+    g_intervals.shown(at_us, g_period_us);
+    if (at_us - g_published_us < 10000000u) return;
+    g_published_us = at_us;
+    static const char *const keys[] = {"MalumPicturesAfter1", "MalumPicturesAfter2", "MalumPicturesAfter3",
+                                       "MalumPicturesAfterMore"};
+    for (uint32_t i = 0u; i < 4u; ++i)
+        kpi_IORegistryEntry_setPropU64(static_cast<IOService *>(g_self), keys[i], g_intervals.after[i], 32u);
+}
 #else
 constexpr bool g_client_draws = false;
 #endif
@@ -613,6 +628,9 @@ void program_swap(void *self, void *req) noexcept {
     }
     const uint64_t t2 = now_usec();
     if (g_out.lock) kpi_IOLockUnlock(g_out.lock);
+#ifdef MALUM_Q8B
+    if (updates & 1u) picture_shown(g_last_frame_us);
+#endif
 
     kpi_IOMFBLegacy_note_vbl_ISR(self, g_period_ns);
 
@@ -790,8 +808,11 @@ bool cursor_only(void *req) noexcept {
  * held, which kept WindowServer from beginning the next picture. */
 bool show_later(void *req) noexcept {
     if (!g_timer_runs || !__atomic_load_n(&g_client_draws, __ATOMIC_RELAXED)) return false;
-    const uint64_t at_us = next_tick(g_last_frame_us, g_period_us, now_usec());
+    const uint64_t now = now_usec();
+    uint64_t at_us = next_tick(g_last_frame_us, g_period_us, now);
     if (!at_us) return false;
+    if (const auto line = __atomic_load_n(&g_line, __ATOMIC_ACQUIRE))
+        at_us = blank_for(at_us, now, line(), g_raster, g_period_us);
     const uint8_t updates = at<uint8_t>(req, off::kLayerUpdates);
     if (IOSurface *s = (updates & 1u) ? at<IOSurface *>(req, off::kLayer0Surface) : nullptr) set_layer0(s);
     if (updates & 2u)
@@ -800,6 +821,7 @@ bool show_later(void *req) noexcept {
     ++g_swaps;
     ++g_window_swaps;
     g_last_frame_us = at_us;
+    if (updates & 1u) picture_shown(at_us);
     g_timer.arm(req, at_us);
     return true;
 }
@@ -1151,6 +1173,17 @@ bool register_class() noexcept {
 void set_client_draws(bool on) noexcept {
     __atomic_store_n(&g_client_draws, on, __ATOMIC_RELAXED);
     klog("[MALUM-IOMFB] pictures are shown by %s\n", on ? "the client" : "the driver");
+}
+void set_raster(uint32_t (*line)() noexcept, uint32_t hsync_ctl, uint32_t vsync_period, uint32_t v_end) noexcept {
+    int on = 0;
+    (void)kpi_PE_parse_boot_argn("malum_vsync", &on, sizeof(on));
+    if (!raster_of(hsync_ctl, vsync_period, v_end, g_raster)) {
+        klog("[MALUM-IOMFB] no usable scan: hsync 0x%x, vsync %u, end %u\n", hsync_ctl, vsync_period, v_end);
+        return;
+    }
+    klog("[MALUM-IOMFB] scan: %u lines, blank from %u, now at %u; ticks by %s\n", g_raster.lines, g_raster.blank_at,
+         line(), on == 1 ? "the display" : "the clock (malum_vsync=1 changes that)");
+    if (on == 1) __atomic_store_n(&g_line, line, __ATOMIC_RELEASE);
 }
 #endif
 

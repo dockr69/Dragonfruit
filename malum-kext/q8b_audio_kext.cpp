@@ -7,6 +7,7 @@
 #include "q8b_audio_kext.hpp"
 
 #include "hdmi_audio_internal.hpp"
+#include "iomfb_pi5.hpp"
 #include "q8b_adsp_probe.hpp"
 #include "q8b_audio_check.hpp"
 #include "q8b_audio_out.hpp"
@@ -58,7 +59,8 @@ uint32_t g_refresh_mhz = 0;  // measured; audio thread only
 
 constexpr uint64_t kGccDisp = check::kGcc + 0x27000, kIntf6 = 0x0ae3b000;
 /* Linux dpu_hw_intf.c */
-constexpr uint32_t kCountEnable = 0x0a8, kFrameCount = 0x0ac, kIntfStatus = 0x26c;
+constexpr uint32_t kHsyncCtl = 0x008, kVsyncPeriod = 0x00c, kDisplayVEnd = 0x024, kCountEnable = 0x0a8,
+                   kFrameCount = 0x0ac, kLineCount = 0x0b0, kIntfStatus = 0x26c;
 
 /* DP controller 2 has power and clocks. Logs each register right after its read: if the board stops here, the
  * last line names the register before the one that did it. */
@@ -248,6 +250,8 @@ bool start_if_requested(bool firmware_picture) noexcept {
                          g_dp.map(q8b_dp_audio::kDp2LinkPhys, q8b_dp_audio::kDp2LinkSize) && g_intf.map(kIntf6, 0x280);
     if (display) {
         log_dp();
+        display::iomfb::set_raster([]() noexcept { return g_intf.rd32(kLineCount); }, g_intf.rd32(kHsyncCtl),
+                                   g_intf.rd32(kVsyncPeriod), g_intf.rd32(kDisplayVEnd));
     }
     MmioRegion smmu;
     if (!smmu.map(q8b_usb_host::kAppsSmmu, q8b_usb_host::kAppsSmmuGr0Size)) {
