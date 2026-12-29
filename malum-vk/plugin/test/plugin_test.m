@@ -1265,6 +1265,9 @@ static const struct {
              {"tessellated_fractions", tessellated_fractions, 2},
              {"tessellated_limits", tessellated_limits, 2},
              {"tessellated_order", tessellated_order, 2},
+             {"tessellated_powers", tessellated_powers, 2},
+             {"tessellated_more", tessellated_more, 2},
+             {"tessellation_reflection", tessellation_reflection, 0},
              {"tessellation_refused", tessellation_refused, 0},
              {"without", without, 0}};
 

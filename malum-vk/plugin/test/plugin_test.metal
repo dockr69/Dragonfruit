@@ -413,3 +413,25 @@ struct PatchTint {
     o.col = p[0].col;
     return o;
 }
+/* sixteen control points: a bicubic patch */
+[[patch(quad, 16)]] vertex Tessellated bezier_quad(patch_control_point<PatchPoint> p [[stage_in]],
+                                                   float2 t [[position_in_patch]]) {
+    const float4 u = float4((1 - t.x) * (1 - t.x) * (1 - t.x), 3 * t.x * (1 - t.x) * (1 - t.x),
+                            3 * t.x * t.x * (1 - t.x), t.x * t.x * t.x),
+                 v = float4((1 - t.y) * (1 - t.y) * (1 - t.y), 3 * t.y * (1 - t.y) * (1 - t.y),
+                            3 * t.y * t.y * (1 - t.y), t.y * t.y * t.y);
+    float2 at = 0;
+    float4 col = 0;
+    for (uint i = 0; i < p.size(); i++) {
+        at += p[i].pos * u[i % 4] * v[i / 4];
+        col += p[i].col * u[i % 4] * v[i / 4];
+    }
+    Tessellated o;
+    o.pos = float4(at, 0.5, 1);
+    o.col = col;
+    return o;
+}
+kernel void patch_factors(device half *to [[buffer(0)]], constant float *from [[buffer(1)]],
+                          uint i [[thread_position_in_grid]]) {
+    to[i] = half(from[i]);
+}
