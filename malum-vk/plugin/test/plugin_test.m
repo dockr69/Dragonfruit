@@ -412,6 +412,7 @@ static void depth_stencil_copies(void) {
 }
 #include "simd_test.h"
 #include "commands_test.h"
+#include "choice_test.h"
 static void texture_kernel(void) {
     NSError *e = nil;
     id<MTLComputePipelineState> p =
