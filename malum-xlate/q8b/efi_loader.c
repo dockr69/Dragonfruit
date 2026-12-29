@@ -692,6 +692,22 @@ static void report_times(const struct cpu_ids *ids) {
     out(" ms\n");
 }
 
+static uint64_t reserve_wifi(size_t *n, const struct mq8b_runtime *rt, uint64_t managed_size, int large) {
+    const struct mq8b_region managed = {.start = rt->phys_base, .size = managed_size};
+    uint64_t bytes;
+    const uint64_t at = mq8b_reserve_wifi(g_regions, n, MAX_REGIONS, managed, large, &bytes);
+    if (!at) {
+        out("[Q8B] G10 Wi-Fi: no DMA memory below 4 GiB, the probe stops before DMA\n");
+        return 0;
+    }
+    out("[Q8B] G10 Wi-Fi DMA memory ");
+    out_hex(at);
+    out(bytes == MQ8B_WIFI_DMA_LARGE_BYTES ? ", 1 MiB\n" : ", 256 KiB\n");
+    mq8b_wifi_dma_mark((uint64_t *)(uintptr_t)at, bytes);
+    clean_inval_to_poc(at, 16);
+    return at;
+}
+
 static efi_status boot(efi_handle image, efi_file *root, const uint8_t *bundle, uint64_t bundle_size,
                        const struct cpu_ids *ids) {
     const char *err = mq8b_validate(bundle, bundle_size);
@@ -810,8 +826,7 @@ static efi_status boot(efi_handle image, efi_file *root, const uint8_t *bundle, 
     if (mq8b_fixup_find(bundle, MQ8B_FIX_WIFI_BAR0, &wifi_seg, &wifi_off))
         g10_wifi_inventory(&rt.wifi_bar0, &rt.wifi_bar0_size);
     if (rt.wifi_bar0 && mq8b_fixup_find(bundle, MQ8B_FIX_WIFI_DMA, &wifi_seg, &wifi_off))
-        rt.wifi_dma = reserve_low(&n, &rt, h.mem_size, MQ8B_WIFI_DMA_BYTES, "[Q8B] G10 Wi-Fi DMA memory ",
-                                  "[Q8B] G10 Wi-Fi: no DMA memory below 4 GiB, the probe stops before DMA\n");
+        rt.wifi_dma = reserve_wifi(&n, &rt, h.mem_size, mq8b_file_exists(root, u"\\malum\\wifi-large"));
     uint64_t apps_smmu = 0;
     usb_gadget_route(h.usb_sid, &apps_smmu, &rt.usb_dma);
     err = mq8b_apply_fixups(bundle, seg_dest, &rt);

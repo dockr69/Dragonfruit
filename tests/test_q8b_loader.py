@@ -10,6 +10,7 @@ from __future__ import annotations
 import calendar
 import os
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -141,7 +142,17 @@ class TestAbi(HarnessTestCase):
         self.assertEqual((int(got["fix.wifi_dma"]), int(got["wifi_dma_bytes"])), (qb.FIX_WIFI_DMA, qb.WIFI_DMA_BYTES))
         self.assertEqual(qb.FIX_WIFI_DMA, 25)
         out = self.run_harness("wifi", "0x420000000", "0x200000", "0xc8600000")
-        self.assertEqual([int(v, 16) for v in out.split()], [0xc8600000, 0x420000000, 0x200000])
+        kext = (Path(__file__).resolve().parent.parent / "malum-kext/mt7925_dma.hpp").read_text()
+        const = {name: int(value, 16) for name, value in re.findall(r"(kPool\w+) = (0x[0-9a-f]+)", kext)}
+        self.assertEqual([int(v, 16) for v in out.split()],
+                         [0xc8600000, 0x420000000, 0x200000, const["kPoolMagic"], const["kPoolBytes"],
+                          const["kPoolMagic"], const["kPoolLargeBytes"]])
+
+    def test_large_wifi_memory_only_with_its_file(self) -> None:
+        """Without \\malum\\wifi-large the loader reserves what it did before; it always notes the size it took."""
+        source = (Path(__file__).resolve().parent.parent / "malum-xlate/q8b/efi_loader.c").read_text()
+        self.assertIn('mq8b_file_exists(root, u"\\\\malum\\\\wifi-large")', source)
+        self.assertRegex(source, r"mq8b_wifi_dma_mark\([^;]*;\s*clean_inval_to_poc\(at, 16\)")
 
     def test_dma_memory_comes_from_the_filtered_regions(self) -> None:
         """efi_reserve.c: not from /reserved-memory, XNU's memory or an earlier reservation; 0 without room."""
@@ -155,7 +166,7 @@ class TestAbi(HarnessTestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         source = (loader / "efi_loader.c").read_text()
         order = [source.index(s) for s in ('out("[Q8B] G5 PASS managed range ")', "MQ8B_AUDIO_BUF_BYTES,",
-                                           "MQ8B_WIFI_DMA_BYTES,")]
+                                           "rt.wifi_dma = reserve_wifi(")]
         self.assertEqual(order, sorted(order))
 
     def test_eth_functions_reach_their_fixups(self) -> None:

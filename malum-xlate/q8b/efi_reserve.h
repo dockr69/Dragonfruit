@@ -11,4 +11,8 @@
 uint64_t mq8b_reserve_below_4g(struct mq8b_region *regions, size_t *count, size_t cap, struct mq8b_region managed,
                                uint64_t bytes);
 
+/* The MT7925's pool: the large one if `large` and it fits, else the small one. *bytes is what was taken, 0 with 0. */
+uint64_t mq8b_reserve_wifi(struct mq8b_region *regions, size_t *count, size_t cap, struct mq8b_region managed,
+                           int large, uint64_t *bytes);
+
 #endif

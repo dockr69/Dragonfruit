@@ -398,6 +398,12 @@ int main(int argc, char **argv) {
         printf("%llx\n", (unsigned long long)mq8b_fixup_value(MQ8B_FIX_WIFI_DMA, &rt));
         printf("%llx %llx\n", (unsigned long long)mq8b_fixup_value(MQ8B_FIX_WIFI_BAR0, &rt),
                (unsigned long long)mq8b_fixup_value(MQ8B_FIX_WIFI_BAR0_SIZE, &rt));
+        /* what the loader writes at the start of that memory, for the small and for the large pool */
+        uint64_t head[4] = {0};
+        mq8b_wifi_dma_mark(&head[0], MQ8B_WIFI_DMA_BYTES);
+        mq8b_wifi_dma_mark(&head[2], MQ8B_WIFI_DMA_LARGE_BYTES);
+        printf("%llx %llx %llx %llx\n", (unsigned long long)head[0], (unsigned long long)head[1],
+               (unsigned long long)head[2], (unsigned long long)head[3]);
         return 0;
     }
     if (argc == 12 && !strcmp(argv[1], "fb")) {

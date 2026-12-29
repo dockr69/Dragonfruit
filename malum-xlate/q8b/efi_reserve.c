@@ -13,3 +13,15 @@ uint64_t mq8b_reserve_below_4g(struct mq8b_region *regions, size_t *count, size_
     *count = mq8b_subtract_regions(regions, *count, cap, &taken, 1);
     return got;
 }
+
+uint64_t mq8b_reserve_wifi(struct mq8b_region *regions, size_t *count, size_t cap, struct mq8b_region managed,
+                           int large, uint64_t *bytes) {
+    *bytes = large ? MQ8B_WIFI_DMA_LARGE_BYTES : MQ8B_WIFI_DMA_BYTES;
+    uint64_t at = mq8b_reserve_below_4g(regions, count, cap, managed, *bytes);
+    if (!at && large) {
+        *bytes = MQ8B_WIFI_DMA_BYTES;
+        at = mq8b_reserve_below_4g(regions, count, cap, managed, *bytes);
+    }
+    if (!at) *bytes = 0;
+    return at;
+}

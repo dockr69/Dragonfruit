@@ -78,6 +78,43 @@ int main(void) {
     n = 1;
     refuse = 1;
     CHECK(mq8b_reserve_below_4g(r, &n, CAP, far, WIFI) == 0);
+    refuse = 0;
+
+    /* The Wi-Fi card: the small pool unless the large one is asked for, and the small one if that does not fit */
+    const uint64_t large = MQ8B_WIFI_DMA_LARGE_BYTES;
+    uint64_t bytes = 1;
+    ntaken = 0;
+    r[0] = (struct mq8b_region){.start = 0x80000000ULL, .size = 0x40000000ULL};
+    n = 1;
+    CHECK(mq8b_reserve_wifi(r, &n, CAP, far, 0, &bytes) == 0xbffc0000ULL && bytes == WIFI);
+    ntaken = 0;
+    r[0] = (struct mq8b_region){.start = 0x80000000ULL, .size = 0x40000000ULL};
+    n = 1;
+    CHECK(mq8b_reserve_wifi(r, &n, CAP, far, 1, &bytes) == 0xbff00000ULL && bytes == large);
+    ntaken = 0;
+    r[0] = (struct mq8b_region){.start = 0x80000000ULL, .size = large - 0x4000};
+    n = 1;
+    CHECK(mq8b_reserve_wifi(r, &n, CAP, far, 1, &bytes) == 0x80000000ULL + large - 0x4000 - WIFI && bytes == WIFI);
+    r[0] = (struct mq8b_region){.start = 0x80000000ULL, .size = WIFI - 0x4000};
+    n = 1;
+    CHECK(mq8b_reserve_wifi(r, &n, CAP, far, 1, &bytes) == 0 && bytes == 0);
+
+    /* A note of a large pool survives a warm start. With the same memory map the small pool never begins where the
+     * large one did, so an older loader, which writes no note, does not hand the old one to the kext. */
+    for (uint64_t top = 0x4000; top <= 2 * large; top += 0x4000) {
+        const struct mq8b_region map[2] = {{.start = 0x80000000ULL, .size = 0x10000000ULL},
+                                           {.start = 0xa0000000ULL, .size = top}};
+        uint64_t at_large, at_small, ignored;
+        ntaken = 0;
+        memcpy(r, map, sizeof(map));
+        n = 2;
+        at_large = mq8b_reserve_wifi(r, &n, CAP, far, 1, &bytes);
+        ntaken = 0;
+        memcpy(r, map, sizeof(map));
+        n = 2;
+        at_small = mq8b_reserve_wifi(r, &n, CAP, far, 0, &ignored);
+        CHECK(at_large && at_small >= at_large + large - WIFI);
+    }
     puts("OK");
     return 0;
 }
