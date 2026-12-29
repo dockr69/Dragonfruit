@@ -1285,6 +1285,15 @@ static id rv_new_air_render_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **
     d.fs_bitcode = fbc ? [fbc bytes] : NULL;
     d.fs_size = fbc ? [fbc length] : 0;
     rv_rp_desc_state(&d, desc);
+#ifdef MALUM_GPU_VULKAN
+    d.tess.partition = (uint8_t)rv_msg_u(desc, @selector(tessellationPartitionMode), 0);
+    d.tess.step = (uint8_t)rv_msg_u(desc, @selector(tessellationFactorStepFunction), 0);
+    d.tess.winding = (uint8_t)rv_msg_u(desc, @selector(tessellationOutputWindingOrder), 0);
+    d.tess.scaled = rv_msg_u(desc, @selector(isTessellationFactorScaleEnabled), 0) ? 1 : 0;
+    d.tess.index_type = (uint8_t)rv_msg_u(desc, @selector(tessellationControlPointIndexType), 0);
+    d.tess.format = (uint8_t)rv_msg_u(desc, @selector(tessellationFactorFormat), 0);
+    d.tess.max = (uint32_t)rv_msg_u(desc, @selector(maxTessellationFactor), 16);
+#endif
     const int linked_ok = rv_rp_linked(desc, @selector(vertexLinkedFunctions), "vertex", vs_linked,
                                        &d.vs_linked_count, why, sizeof(why)) &&
                           rv_rp_linked(desc, @selector(fragmentLinkedFunctions), "fragment", fs_linked,
@@ -1302,7 +1311,9 @@ static id rv_new_air_render_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **
     /* what the descriptor asks for that V3D cannot do, before anything is translated - a
      * post-tessellation vertex function ([[patch]]: Apple reports its patchType, 1 triangle /
      * 2 quad), vertex amplification (no multiview), dynamic libraries */
+#ifndef MALUM_GPU_VULKAN
     const NSUInteger patch = vf ? rv_msg_u(vf, @selector(patchType), 0) : 0;
+#endif
     const NSUInteger ampl = rv_msg_u(desc, @selector(maxVertexAmplificationCount), 1);
     char dwhy[160];
     const char *dyl = rv_desc_dylibs(desc, @selector(vertexPreloadedLibraries), "vertexPreloadedLibraries",
@@ -1313,6 +1324,7 @@ static id rv_new_air_render_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **
     if (!vf || !d.vs_bitcode || !d.vs_size || (ff && (!d.fs_bitcode || !d.fs_size))) {
         snprintf(msg, sizeof(msg), "render pipeline (%s, %s): function without AIR bitcode", d.vs_name,
                  d.fs_name);
+#ifndef MALUM_GPU_VULKAN
     } else if (patch) {
         snprintf(msg, sizeof(msg),
                  "render pipeline (%s, %s): a post-tessellation vertex function (%s patches): "
@@ -1321,6 +1333,7 @@ static id rv_new_air_render_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **
                  patch == 1   ? "triangle"
                  : patch == 2 ? "quad"
                               : "other");
+#endif
     } else if (ampl > 1) {
         snprintf(msg, sizeof(msg),
                  "render pipeline (%s, %s): maxVertexAmplificationCount %lu: vertex amplification is "

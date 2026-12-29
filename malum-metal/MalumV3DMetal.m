@@ -32,6 +32,7 @@
 #include "plugin/ycbcr_target.inc"
 #include "plugin/desktop_encoder.inc"
 #include "plugin/app_encoder.inc"
+#include "plugin/app_patches.inc"
 #ifdef MALUM_GPU_VULKAN
 #include "plugin/kernel_arguments.inc"
 #include "plugin/indirect_commands.inc"

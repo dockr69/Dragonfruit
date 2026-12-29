@@ -574,6 +574,9 @@ MALUM_COMMAND_ERRORS("render command encoder")
 - (void)rvResetDrawState {
     memset(&_st, 0, sizeof(_st));
     memset(_bufObj, 0, sizeof(_bufObj));
+#ifdef MALUM_GPU_VULKAN
+    _st.factor_scale = 1;
+#endif
     _st.depth_compare = 7;
     for (int f = 0; f < 2; ++f) {
         struct mfrp_stencil_face *sf = f ? &_st.stencil_back : &_st.stencil_front;
@@ -1314,7 +1317,12 @@ struct rv_indirect_sampler {
     _st.indirect_bound = !_failed;
     const uint64_t t0 = rv_uptime_ns();
     const int drawn = !_failed && mfrp_draw(_pass, &_st, dr, err, sizeof(err));
-    if (drawn && dr->indirect.handle) /* what it reads is not known */
+#ifdef MALUM_GPU_VULKAN
+    const BOOL unbounded = dr->indirect.handle || dr->patches;
+#else
+    const BOOL unbounded = dr->indirect.handle != 0;
+#endif
+    if (drawn && unbounded) /* what it reads is not known */
         for (unsigned i = 0; i <= 2 * MFCS_MAX_BUFFERS; ++i) {
             MalumV3DBuffer *b = i < 2 * MFCS_MAX_BUFFERS ? _bufObj[i / MFCS_MAX_BUFFERS][i % MFCS_MAX_BUFFERS] : ib;
             if (b && b->_mirHandle && !(b->_boHandle && b->_gpuVa)) rv_mirror_note(&_mir, b);
