@@ -255,10 +255,11 @@ void mf_air_reflection_free(struct mf_air_reflection *reflection) {
 }
 
 /* --- argument buffers ----------------------------------------------------- */
-enum { MAX_ARGUMENTS = 1 << 16 };
+enum { MAX_ARGUMENTS = 1 << 16, MAX_DEPTH = 16 };
 struct layout {
     struct mf_air_argument_layout *l;
     uint32_t room;
+    uint32_t steps; /* structs walked, each element of an array counted: at most MAX_ARGUMENTS */
 };
 static LLVMValueRef *operands(LLVMValueRef node, unsigned *n) {
     *n = node && LLVMIsAMDNode(node) ? LLVMGetMDNodeNumOperands(node) : 0;
@@ -283,7 +284,9 @@ static int add_argument(struct layout *to, struct mf_air_argument a) {
 /* The members of a struct at byte 'base', whose ids count from 'id'; *end: one past the last. Each member is
  * { offset, size, array length, type, name, "air.indirect_argument", X }: X is the argument's own entry, or for a
  * nested struct or array its first id, with the member's own list in front of it. */
-static int add_members(struct layout *to, LLVMValueRef members, uint32_t base, uint32_t id, uint32_t *end) {
+static int add_members(struct layout *to, LLVMValueRef members, uint32_t base, uint32_t id, uint32_t *end,
+                       unsigned depth) {
+    if (depth == MAX_DEPTH || ++to->steps > MAX_ARGUMENTS) return 0;
     unsigned n;
     LLVMValueRef *m = operands(members, &n), nested = NULL;
     int ok = m != NULL;
@@ -298,7 +301,7 @@ static int add_members(struct layout *to, LLVMValueRef members, uint32_t base, u
             const uint32_t first = id + (uint32_t)md_int(x, 0);
             uint32_t next = first;
             for (uint32_t i = 0; ok && i < (length ? length : 1); i++, next = last)
-                ok = i < MAX_ARGUMENTS && add_members(to, nested, offset + i * size, next, &last);
+                ok = add_members(to, nested, offset + i * size, next, &last, depth + 1);
         } else {
             unsigned count;
             LLVMValueRef *ops = operands(x, &count);
@@ -345,7 +348,7 @@ static struct mf_air_argument_layout *argument_layout(LLVMModuleRef mod, const c
                 if (md_is(f[j], "air.struct_type_info")) members = f[j + 1];
             }
             if (fields > 1 && md_is(f[1], "air.indirect_buffer") && at == index && members) {
-                if (add_members(&to, members, 0, 0, &end) && to.l) {
+                if (add_members(&to, members, 0, 0, &end, 0) && to.l) {
                     to.l->size = size;
                     to.l->align = align ? align : 8;
                 } else {

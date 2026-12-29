@@ -331,23 +331,31 @@ static struct mf_air_argument_layout *rv_described_arguments(NSArray *described)
 }
 #endif
 
-static uint8_t *argument_field(MalumV3DArgumentEncoder *encoder, NSUInteger index) {
+/* Where an entry lies: the eight bytes of a number, or a constant with all that follow it in its array, which the
+ * application may write through one pointer. NULL: not there, or not wholly inside the buffer. */
+static uint8_t *argument_place(MalumV3DArgumentEncoder *encoder, NSUInteger index, BOOL constant) {
     MalumV3DBuffer *buffer = encoder->_argBuf;
     const struct mf_air_argument_layout *l = encoder->_layout;
     for (uint32_t i = 0; buffer && l && i < l->count; ++i) {
         const struct mf_air_argument *a = &l->arguments[i];
-        if (index >= a->id && index - a->id < a->count)
-            return malum_argument_at(buffer->_contents, buffer->_length, encoder->_argOff,
-                                     a->offset + (index - a->id) * (size_t)a->stride);
+        if (index < a->id || index - a->id >= a->count) continue;
+        const size_t skip = index - a->id;
+        if (!constant && a->stride < sizeof(uint64_t)) return NULL;
+        return malum_argument_at(buffer->_contents, buffer->_length, encoder->_argOff,
+                                 a->offset + skip * a->stride,
+                                 constant ? (a->count - skip) * a->stride : sizeof(uint64_t));
     }
     if (l) return NULL;
     return buffer ? malum_argument_slot(buffer->_contents, buffer->_length, encoder->_argOff, index) : NULL;
 }
 
+static uint8_t *argument_field(MalumV3DArgumentEncoder *encoder, NSUInteger index) {
+    return argument_place(encoder, index, NO);
+}
 /* Where a shader reads entry 'ident' of an argument buffer (mf_air_indirect.id) */
 static const uint8_t *rv_argument_entry(const void *bytes, size_t length, size_t offset, unsigned ident) {
 #ifdef MALUM_GPU_VULKAN
-    return malum_argument_at((void *)(uintptr_t)bytes, length, offset, ident);
+    return malum_argument_at((void *)(uintptr_t)bytes, length, offset, ident, sizeof(uint64_t));
 #else
     return malum_argument_slot((void *)(uintptr_t)bytes, length, offset, ident);
 #endif
@@ -407,8 +415,10 @@ static const uint8_t *rv_argument_entry(const void *bytes, size_t length, size_t
         [self setSamplerState:(s ? s[i] : nil) atIndex:r.location + i];
 }
 - (void *)constantDataAtIndex:(NSUInteger)idx {
-    uint8_t *field = argument_field(self, idx);
-    return field ? field : _scratch;
+    uint8_t *field = argument_place(self, idx, YES);
+    if (field || !_layout) return field ? field : _scratch;
+    malum_public_log("argument encoder: a constant that is not there, or not inside the argument buffer");
+    return NULL;
 }
 - (NSString *)label { return _label; }
 - (void)setLabel:(NSString *)label { if (_label) [_label release]; _label = label ? [label retain] : nil; }

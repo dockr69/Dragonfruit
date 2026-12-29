@@ -206,6 +206,7 @@ static const char *md_str(LLVMValueRef v) {
 }
 
 static unsigned md_ops(LLVMValueRef node, LLVMValueRef *ops, unsigned max) {
+    if (!node || !LLVMIsAMDNode(node)) return 0; /* the shader is the application's */
     const unsigned total = LLVMGetMDNodeNumOperands(node);
     const unsigned n = total > max ? max : total;
     LLVMValueRef stack[64];
@@ -2084,8 +2085,10 @@ static void group_allocas(struct ctx *c, LLVMValueRef fn) {
  * "air.texture", ...), or -1. Each member
  * is { offset, size, array length, type, name, "air.indirect_argument", X }: X is the argument's own
  * entry, or for a nested struct or array its first id, with the member's own list in front of it. */
-static int64_t argbuf_id(LLVMValueRef members, uint64_t want, int64_t base_id, const char **what) {
-    const unsigned n = members ? LLVMGetMDNodeNumOperands(members) : 0;
+static int64_t argbuf_id(LLVMValueRef members, uint64_t want, int64_t base_id, const char **what,
+                         unsigned depth) {
+    if (depth == 16) return -1;
+    const unsigned n = members && LLVMIsAMDNode(members) ? LLVMGetMDNodeNumOperands(members) : 0;
     LLVMValueRef *m = calloc(n + 1, sizeof(*m)), nested = NULL;
     int64_t id = -1;
     if (m && n) LLVMGetMDNodeOperands(members, m);
@@ -2101,9 +2104,9 @@ static int64_t argbuf_id(LLVMValueRef members, uint64_t want, int64_t base_id, c
         if (at >= (uint64_t)size * (uint64_t)(len > 1 ? len : 1)) continue;
         if (LLVMIsAConstantInt(x)) {
             if (WHOLE_ARGUMENTS) /* arrays of structs, too: only the place counts */
-                id = argbuf_id(sub, at % (uint64_t)size, base_id + md_int(x, 0), what);
+                id = argbuf_id(sub, at % (uint64_t)size, base_id + md_int(x, 0), what, depth + 1);
             else if (!len)
-                id = argbuf_id(sub, at, base_id + md_int(x, 0), what);
+                id = argbuf_id(sub, at, base_id + md_int(x, 0), what, depth + 1);
             break;
         }
         LLVMValueRef ops[32];
@@ -2191,7 +2194,7 @@ static void argbuf_load(struct ctx *c, LLVMValueRef inst, const struct aval *p) 
     const LLVMTypeRef ty = LLVMTypeOf(inst);
     const unsigned space = LLVMGetTypeKind(ty) == LLVMPointerTypeKind ? LLVMGetPointerAddressSpace(ty) : 0;
     const char *what = "";
-    int64_t id = LLVMIsAArgument(at) && (space == 1 || space == 2) ? argbuf_id(p->argbuf, off, 0, &what) : -1;
+    int64_t id = LLVMIsAArgument(at) && (space == 1 || space == 2) ? argbuf_id(p->argbuf, off, 0, &what, 0) : -1;
     if (WHOLE_ARGUMENTS && id >= 0) id = off <= UINT16_MAX ? (int64_t)off : -1;
     if (id >= 0 && id <= UINT16_MAX && !strcmp(what, "air.texture")) {
         argbuf_texture(c, inst, p->res, (uint16_t)id);

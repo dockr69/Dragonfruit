@@ -17,10 +17,9 @@ static inline uint8_t *malum_argument_slot(void *bytes, size_t length, size_t of
     return (uint8_t *)bytes + offset + index * sizeof(uint64_t);
 }
 
-// The eight bytes 'at' bytes into the record
-static inline uint8_t *malum_argument_at(void *bytes, size_t length, size_t offset, size_t at) {
-    if (!bytes || length < offset || length - offset < sizeof(uint64_t) || at > length - offset - sizeof(uint64_t))
-        return NULL;
+// The 'size' bytes that lie 'at' bytes into the record
+static inline uint8_t *malum_argument_at(void *bytes, size_t length, size_t offset, size_t at, size_t size) {
+    if (!bytes || length < offset || size > length - offset || at > length - offset - size) return NULL;
     return (uint8_t *)bytes + offset + at;
 }
 
