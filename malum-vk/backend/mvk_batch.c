@@ -16,12 +16,16 @@
  * one has been shown (mvk_batch_shown) its image outlives submissions, and the screen is written from it. Its memory is
  * then older in the 'behind' box. It is brought up to date before anything here reads or writes it otherwise: the CPU
  * (the waits), another image of the surface, a job that is not batched, a desktop barrier. Another process that reads
- * such a surface by itself would see an old picture; what it is given to read are surfaces that are not shown. Off:
- * 'nostay'. */
+ * such a surface by itself would see an old picture; what it is given to read are surfaces that are not shown.
+ *
+ * In a program: its large targets that have memory of their own (mvk_bo_texture), depth included. Nobody has a pointer
+ * into that, and a program ends several submissions a picture: Minecraft's 4K targets were copied in and out for each,
+ * 500 MB a picture. These go with their texture (mvk_batch_released). Off, for both: 'nostay'. */
 #include "mvk.h"
 #include "mvk_plugin.h"
 #include <dlfcn.h>
 
+static const uint64_t stay_least = 1ull << 20, stay_most = 768ull << 20; /* a program's */
 enum { PENDING = 160, IMAGES = 384, DONE = 4 * PENDING, WRITTEN = 4, SHOWN = 8, IDLE = 240 };
 
 /* x0, y0, x1, y1; empty: x0 >= x1 */
@@ -135,8 +139,18 @@ unsigned mvk_stays_count(void) {
     unlock();
     return n;
 }
-static bool may_stay(uint32_t surface, uint64_t bytes) {
-    if (!surface || batch.stays_forced == 0) return false;
+static bool may_stay(const struct mvk_bo *bo, uint64_t bytes) {
+    const uint32_t surface = bo->id;
+    if (batch.stays_forced == 0) return false;
+    if (!surface) {
+        if (!bo->texture || mvk_batch_wanted()) return false;
+        if (batch.stays_forced < 0 && (bytes < stay_least || mvk_switched("nostay"))) return false;
+        for (unsigned i = 0; i < IMAGES; i++) {
+            const struct mvk_kept *k = &batch.image[i];
+            if (k->live && k->stays && !k->surface) bytes += k->hi - k->lo;
+        }
+        return bytes <= stay_most;
+    }
     if (batch.stays_forced < 0 && (bytes < 16u << 20 || mvk_switched("nostay"))) return false;
     for (unsigned i = 0; i < SHOWN; i++)
         if (batch.shown[i] == surface) return true;
@@ -410,6 +424,15 @@ bool mvk_batch_flush(unsigned cause) {
     unlock();
     return ok;
 }
+void mvk_batch_flush_known(void) {
+    if (mvk_batch_wanted()) {
+        mvk_batch_flush(MVK_END_OTHER);
+        return;
+    }
+    lock();
+    submit(MVK_END_OTHER, NULL, NULL);
+    unlock();
+}
 static bool overlapping(void) {
     return mvk_batch_on() && !mvk_switched("nooverlap") && !mvk_switched("passtime") &&
            !mvk_draw_times_on();
@@ -586,7 +609,7 @@ void mvk_batch_wait(uint32_t handle, void *asker) {
     for (uint32_t i = 0; !used && i < batch.count; i++)
         used = mvk_use_holds(&batch.pending[i].use, handle);
     const bool named = handle && mvk_bo_get(handle, &bo);
-    wants(named ? &bo : NULL);
+    used |= wants(named ? &bo : NULL); /* what stays is newer than memory also when nothing is pending */
     if (used)
         submit(MVK_END_WAIT, NULL, NULL);
     else if (mvk_bo_get(handle, &bo) && mvk_flight_uses(&bo, false))
@@ -657,7 +680,7 @@ static struct mvk_kept *target_locked(struct mvk_images *list, struct mvk_use *u
         found->used = batch.number;
         return found;
     }
-    list->tiled = may_stay(bo.id, hi - lo);
+    list->tiled = may_stay(&bo, hi - lo);
     struct mvk_image *img = mvk_image_get(list, u, copy, t, usage, false, err, err_size);
     const bool stays = list->tiled && img && !img->direct;
     list->tiled = false;
@@ -760,9 +783,10 @@ struct mvk_image *mvk_batch_sampled(VkCommandBuffer copy, const struct mfcs_text
             mvk_barrier(copy);
             k->used = batch.number;
             found = k;
-        } else if (k->target)
+        } else if (k->target) {
             write_back(copy, k);
-        else if (k->img.buffer == bo->buffer && mvk_same_texture(&k->img.t, t) && k->img.usage == usage)
+            k->want |= k->stays; /* once, not for every pass that reads it so */
+        } else if (k->img.buffer == bo->buffer && mvk_same_texture(&k->img.t, t) && k->img.usage == usage)
             found = k;
     }
     unlock();
@@ -776,15 +800,41 @@ void mvk_batch_keep_texture(const struct mvk_image *img, const struct mvk_bo *bo
 /* A buffer is bound that a kept target has newer pixels of. The CPU may copy it when the job starts (mvk_use_copy),
  * so this cannot wait for a command: submit. */
 void mvk_batch_buffer_read(const struct mvk_bo *bo) {
+    mvk_batch_memory(bo, 0, bo->size, bo->texture); /* a buffer may be written, too */
+}
+void mvk_batch_memory(const struct mvk_bo *bo, uint64_t lo, uint64_t hi, bool written) {
+    bool newer = false;
     lock();
     for (unsigned i = 0; i < IMAGES; i++) {
         struct mvk_kept *k = &batch.image[i];
-        if (k->live && k->target && (!empty(k->dirty) || !empty(k->behind)) &&
-            overlaps(k, bo->buffer, bo->id, 0, bo->size)) {
-            k->want = true;
-            submit(MVK_END_OTHER, NULL, NULL);
-            break;
-        }
+        if (!k->live || !k->target || !overlaps(k, bo->buffer, bo->id, lo, hi)) continue;
+        if (!empty(k->dirty) || !empty(k->behind)) newer = k->want = true;
+    }
+    if (newer) submit(MVK_END_OTHER, NULL, NULL);
+    for (unsigned i = 0; written && i < IMAGES; i++) {
+        struct mvk_kept *k = &batch.image[i];
+        if (k->live && k->stays && !k->open && overlaps(k, bo->buffer, bo->id, lo, hi)) memset(k->valid, 0, sizeof k->valid);
+    }
+    unlock();
+}
+void mvk_batch_released(uint32_t handle) {
+    struct mvk_bo bo;
+    if (!mvk_bo_get(handle, &bo) || !bo.texture) return;
+    lock();
+    for (unsigned i = 0; i < IMAGES; i++) {
+        struct mvk_kept *k = &batch.image[i];
+        if (!k->live || !k->stays || k->open || k->img.buffer != bo.buffer) continue;
+        /* what may still name its image: the picture in flight, passes that are pending, one that is being encoded */
+        if (mvk_flight_uses(&bo, false)) land();
+        if (batch.count)
+            mvk_use_merge(&batch.pending[batch.count - 1].use, &k->own);
+        else if (!batch.open)
+            mvk_use_end(&k->own);
+        else if (batch.ndone < DONE)
+            batch.done[batch.ndone++] = k->own;
+        else
+            continue; /* later, when it has been idle */
+        k->live = k->stays = false;
     }
     unlock();
 }

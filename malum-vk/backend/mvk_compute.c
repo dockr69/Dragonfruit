@@ -210,7 +210,7 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *b, const uint32
         snprintf(line, sizeof line, "compute %s, %s", p->name, batched ? "batched" : "a job of its own");
         mvk_log(line);
     }
-    if (!batched) mvk_batch_flush(MVK_END_OTHER); /* what is queued runs first */
+    if (!batched) mvk_batch_flush_known(); /* what is queued runs first */
     VkCommandBuffer cb[2] = {mvk_use_commands(&u), mvk_use_commands(&u)};
     VkDescriptorSet set;
     const struct mvk_bindings r = {b->buffers, b->textures, b->samplers, NULL};

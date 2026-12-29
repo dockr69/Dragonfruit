@@ -32,4 +32,12 @@ done
 for p in "${pids[@]}"; do wait "$p" || rc=1; done
 echo "batched:"
 cat "$O"/batch-?.log
+# and with a submission for each pass, over which the targets stay images
+for i in 0 1 2 3 4 5 6 7; do
+    "$O/backend_test" "$SHADERS" -s -p $i/8 "$@" > "$O/stays-$i.log" 2>&1 &
+    pids[$i]=$!
+done
+for p in "${pids[@]}"; do wait "$p" || rc=1; done
+echo "staying:"
+cat "$O"/stays-?.log
 exit $rc

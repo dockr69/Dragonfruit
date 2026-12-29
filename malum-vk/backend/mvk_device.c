@@ -345,13 +345,9 @@ void mvk_bo_texture(uint32_t handle) {
     if (handle && handle <= table_size && table[handle - 1]) table[handle - 1]->bo.texture = true;
     pthread_mutex_unlock(&gpu.lock);
 }
-void mvk_bo_drawn(uint32_t handle) {
-    pthread_mutex_lock(&gpu.lock);
-    if (handle && handle <= table_size && table[handle - 1]) table[handle - 1]->bo.drawn = true;
-    pthread_mutex_unlock(&gpu.lock);
-}
 void mvk_bo_release(uint32_t handle) {
     struct mvk_shared *s = NULL;
+    mvk_batch_released(handle);
     pthread_mutex_lock(&gpu.lock);
     if (handle && handle <= table_size) {
         s = table[handle - 1];

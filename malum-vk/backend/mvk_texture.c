@@ -224,16 +224,11 @@ bool mvk_image_make(const VkImageCreateInfo *ci, VkImageAspectFlags aspect, VkCo
     mvk_image_begin(cb, o->image, aspect);
     return true;
 }
-/* An application's memory that is used where it is, though it is no surface's:
- * - A buffer that a pass reads as a texture. A Vulkan program's texel buffers are such, and a pass reads little of them:
- *   Minecraft's are 67 MB each, and were copied three times a picture.
- * - A texture that is drawn into. A program ends several submissions a picture, and each copied its targets from memory
- *   and back: 500 MB for one of Minecraft's 4K pictures.
- * What is only sampled is copied once, and stays (mvk_lasting.c). */
+/* An application's buffer that a pass reads as a texture is read where it is. A Vulkan program's texel buffers are such,
+ * and a pass reads little of them: Minecraft's are 67 MB each, and were copied three times a picture. Not what is drawn
+ * into: the A690 draws and samples linear images at a fraction of the speed. Those stay images (mvk_batch.c). */
 static bool in_place(const struct mvk_bo *bo, VkImageUsageFlags usage, uint64_t bytes) {
-    if (bo->surface || bytes < 1u << 20 || mvk_batch_wanted()) return false;
-    if (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) return bo->texture;
-    return usage == VK_IMAGE_USAGE_SAMPLED_BIT && (!bo->texture || bo->drawn);
+    return !bo->surface && !bo->texture && bytes >= 1u << 20 && usage == VK_IMAGE_USAGE_SAMPLED_BIT && !mvk_batch_wanted();
 }
 /* A linear image on the surface's or the buffer's memory, when it can be one that has the texture's rows. false: copy. A linear image
  * keeps its bytes through the change from UNDEFINED in Lavapipe and Turnip, the two drivers this runs on. */
@@ -328,6 +323,7 @@ struct mvk_image *mvk_image_get(struct mvk_images *list, struct mvk_use *u, VkCo
     mvk_image_range(t, &bo, &lo, &hi);
     if (sampled) mvk_use_range(u, bo.buffer, lo, hi, storage);
     if (list->batched && storage) mvk_batch_overwritten(&bo, lo, hi);
+    if (!list->batched) mvk_batch_memory(&bo, lo, hi, storage || !sampled);
     if (list->batched && usage == VK_IMAGE_USAGE_SAMPLED_BIT) {
         struct mvk_image *kept = mvk_batch_sampled(copy, t, &bo, lo, hi, usage);
         if (kept) {
@@ -362,7 +358,6 @@ struct mvk_image *mvk_image_get(struct mvk_images *list, struct mvk_use *u, VkCo
         *i = (struct mvk_image){list->first, *t, f, usage, o->image, bo.buffer, base, false, true};
         list->first = i;
         mvk_image_begin(copy, o->image, f->aspect);
-        if (!sampled) mvk_bo_drawn(t->handle);
         return i;
     }
     const VkImageCreateInfo ci = {

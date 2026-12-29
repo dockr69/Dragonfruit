@@ -137,11 +137,9 @@ struct mvk_bo {
         surface; /* the IOSurface it is the memory of; its CPU caches are cleaned around every job (mvk_run) */
     uint32_t id; /* the surface's: two imports of one surface are two buffers with one memory */
     bool texture; /* mvk_bo_texture */
-    bool drawn;   /* mvk_bo_drawn */
 };
 uint32_t mvk_bo_create(uint64_t size);
 void mvk_bo_texture(uint32_t handle); /* it was made for a texture alone, and nobody else has a pointer into it */
-void mvk_bo_drawn(uint32_t handle); /* a pass draws into its memory, not into a copy of it */
 void mvk_bo_release(uint32_t handle); /* the memory stays until the passes that use it have run */
 bool mvk_bo_get(uint32_t handle, struct mvk_bo *bo); /* false: no such buffer */
 uint32_t mvk_bo_import(uint32_t surface); /* the IOSurface with this id; released like any buffer */
@@ -387,6 +385,8 @@ extern void (*mvk_batch_test_point)(
     void);                            /* tests: between a pass's last commands and its joining the batch */
 void mvk_batch_force(int on);         /* for the tests; -1: as the switch says */
 bool mvk_batch_flush(unsigned cause); /* runs what is pending */
+/* The same before a job of its own that says what memory it uses: mvk_batch_memory */
+void mvk_batch_flush_known(void);
 /* What is pending becomes the picture in flight: mvk_flight_run, on any thread, runs it. false: nothing is pending, or
  * it cannot be handed over; nothing has changed then. */
 bool mvk_batch_hand_over(void);
@@ -400,7 +400,7 @@ struct mvk_kept *mvk_batch_shown(uint32_t handle, struct mvk_use *u, struct mvk_
 struct mvk_screen_part;
 bool mvk_batch_read(const struct mvk_screen_part *part);
 void mvk_batch_failed(void);     /* the job of a picture in flight has failed; takes no lock */
-void mvk_stays_force(int on);    /* for the tests: surfaces of any size; -1: as the switches say */
+void mvk_stays_force(int on);    /* for the tests: images of any size; -1: as the switches say */
 unsigned mvk_stays_count(void);
 
 /* --- mvk_draw_times.c ----------------------------------------------------- */
@@ -462,6 +462,9 @@ struct mvk_image *mvk_batch_sampled(VkCommandBuffer copy, const struct mfcs_text
                                     VkImageUsageFlags usage);
 void mvk_batch_keep_texture(const struct mvk_image *img, const struct mvk_bo *bo, uint64_t lo, uint64_t hi);
 void mvk_batch_buffer_read(const struct mvk_bo *bo);
+/* A job reads memory [lo, hi) of 'bo', and writes it: what images have newer is there first, and they load it again. */
+void mvk_batch_memory(const struct mvk_bo *bo, uint64_t lo, uint64_t hi, bool written);
+void mvk_batch_released(uint32_t handle); /* before mvk_bo_release: the image of the texture goes with it */
 
 /* --- mvk_cache.c --------------------------------------------------------- */
 VkPipelineCache mvk_cache(void);     /* every pipeline is made with it */

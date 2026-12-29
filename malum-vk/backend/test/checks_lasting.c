@@ -1,5 +1,6 @@
 /* Large textures' images stay from one submission to the next, until something writes their memory (mvk_lasting.c). */
 #include "checks.h"
+#include "mvk_plugin.h"
 
 enum { WIDE = 1024, HIGH = 2048, BYTES = WIDE * HIGH * 4 };
 static struct mfrp_pipeline *quad, *copy;
@@ -94,32 +95,58 @@ static void in_an_application(uint32_t red) {
     mvk_batch_force(1);
 }
 /* A large texture that an application draws into: the pass draws into its memory, and the next one samples it there. */
-static void drawn_in_place(uint32_t red, uint32_t blue) {
-    for (int batch = 0; batch < 2; batch++) {
-        mvk_batch_force(batch), mvk_direct_force(1);
-        const uint32_t h = texture(0x11, true);
-        const struct mvk_stats before = mvk_stats;
-        struct mfrp_ticket t = {0};
-        struct mvk_bo bo = {0};
-        char why[300] = "";
-        const struct mfrp_pass_desc d = {.width = WIDE, .height = HIGH, .color[0] = {.pixel_format = 80, .handle = h,
-                                         .width = WIDE, .height = HIGH, .pitch = WIDE * 4, .load = 1, .store = 1}};
-        const struct mfrp_draw dr = {.primitive = 4, .vertex_count = 4, .instance_count = 1};
-        for (unsigned k = 0; k < 2; k++) {
-            struct mfrp_pass *p = mfrp_pass_begin(&d, why, sizeof why);
-            struct mfrp_draw_state st = {.pipeline = quad, .viewport = {0, 0, WIDE, k ? HIGH / 2 : HIGH, 0, 1}, .depth_compare = 7};
-            st.vs.buffers[1].handle = k ? blue : red;
-            const bool drew = p && mfrp_draw(p, &st, &dr, why, sizeof why);
-            if (p) mfrp_enqueue(p, &t);
-            expect(p && mfrp_pass_end(p, NULL, why, sizeof why) && drew && mfrp_finish(&t), "a pass draws into it");
-        }
-        expect(mvk_stats.target_in == before.target_in && mvk_stats.target_out == before.target_out, "without copies");
-        const uint32_t *px = mvk_bo_get(h, &bo) ? bo.map : NULL;
-        expect(px && px[0] == 0xff0000ff && px[WIDE * HIGH - 1] == 0xffff0000, "and memory has both passes");
-        expect(shows(h, 0xff0000ff, false), "it is sampled without a copy");
-        mvk_bo_release(h);
-    }
-    mvk_direct_force(-1), mvk_batch_force(1);
+static bool draw_top(uint32_t h, uint32_t vertices, bool top, struct mfrp_ticket *t) {
+    char why[300] = "";
+    const struct mfrp_pass_desc d = {.width = WIDE, .height = HIGH, .color[0] = {.pixel_format = 80, .handle = h,
+                                     .width = WIDE, .height = HIGH, .pitch = WIDE * 4, .load = 1, .store = 1}};
+    const struct mfrp_draw dr = {.primitive = 4, .vertex_count = 4, .instance_count = 1};
+    struct mfrp_draw_state st = {.pipeline = quad, .viewport = {0, 0, WIDE, top ? HIGH / 2 : HIGH, 0, 1}, .depth_compare = 7};
+    st.vs.buffers[1].handle = vertices;
+    struct mfrp_pass *p = mfrp_pass_begin(&d, why, sizeof why);
+    const bool drew = p && mfrp_draw(p, &st, &dr, why, sizeof why);
+    if (p) mfrp_enqueue(p, t);
+    return p && mfrp_pass_end(p, NULL, why, sizeof why) && drew && mfrp_finish(t);
+}
+static bool memory_has(const uint32_t *px, uint32_t top, uint32_t bottom) {
+    return px && px[0] == top && px[WIDE * HIGH / 2 - 1] == top && px[WIDE * HIGH / 2] == bottom && px[WIDE * HIGH - 1] == bottom;
+}
+/* An application's large target stays an image from one submission to the next (mvk_batch.c, "What stays"). */
+static void drawn_and_stays(uint32_t red, uint32_t blue) {
+    const uint32_t RED = 0xffff0000, BLUE = 0xff0000ff;
+    const uint32_t h = texture(0x11, true), other = filled(WIDE * HIGH * 4, 0);
+    struct mfrp_ticket t = {0};
+    struct mvk_bo bo = {0}, seen = {0};
+    if (!mvk_bo_get(h, &bo) || !mvk_bo_get(other, &seen)) return expect(false, "a target");
+    const uint32_t *px = bo.map;
+    const unsigned stayed = mvk_stays_count();
+    expect(draw_top(h, red, false, &t) && mvk_stays_count() == stayed + 1, "a program's target stays");
+    const struct mvk_stats before = mvk_stats;
+    expect(draw_top(h, blue, true, &t) && draw_top(h, red, true, &t) && draw_top(h, blue, true, &t), "drawn on");
+    expect(mvk_stats.target_in == before.target_in && mvk_stats.target_out == before.target_out, "without copies");
+    expect(shows(h, BLUE, false), "it is sampled without a copy");
+    mfrp_wait_resource(h);
+    expect(memory_has(px, BLUE, RED), "a wait brings memory up to date, though nothing is pending");
+    fill(h, 0x33);
+    expect(draw_top(h, red, true, &t), "drawn after the CPU has written");
+    mfrp_wait_cpu(h, 1);
+    expect(memory_has(px, RED, 0x33333333), "over what the CPU wrote");
+    /* its memory as a buffer: a copy */
+    expect(draw_top(h, blue, false, &t), "drawn before a copy");
+    const struct mvk_plugin_copy out = {.src = bo.address, .dst = seen.address, .src_row = WIDE, .dst_row = WIDE,
+                                        .width = WIDE, .height = HIGH};
+    expect(mvk_plugin_copy(&out) && memory_has(seen.map, BLUE, BLUE), "a copy reads what was drawn");
+    mfrp_wait_cpu(other, 0);
+    fill(other, 0x44);
+    const struct mvk_plugin_copy in = {.src = seen.address, .dst = bo.address, .src_row = WIDE, .dst_row = WIDE,
+                                       .width = WIDE, .height = HIGH};
+    expect(draw_top(h, red, false, &t) && mvk_plugin_copy(&in) && draw_top(h, blue, true, &t), "drawn over a copy");
+    mfrp_wait_cpu(h, 1);
+    expect(memory_has(px, BLUE, 0x44444444), "it is under what is drawn");
+    /* let go while memory is behind */
+    expect(draw_top(h, red, false, &t), "drawn last");
+    mvk_bo_release(h);
+    expect(mvk_stays_count() == stayed, "it goes with its texture");
+    mvk_bo_release(other);
 }
 void checks_lasting(void) {
     mvk_batch_force(1);
@@ -164,7 +191,7 @@ void checks_lasting(void) {
         mvk_lasting_collect(mvk_lasting_next());
     expect(shows(h, 0x44444444, true), "one that is not used for a while is given up");
     in_an_application(red);
-    drawn_in_place(red, blue);
+    drawn_and_stays(red, blue);
     mvk_bo_release(h), mvk_bo_release(other), mvk_bo_release(red), mvk_bo_release(blue);
     mfrp_pipeline_destroy(quad), mfrp_pipeline_destroy(copy);
     mvk_batch_force(-1);

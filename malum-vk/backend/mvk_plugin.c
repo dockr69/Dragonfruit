@@ -46,6 +46,7 @@ static bool place(struct mvk_use *u, uint64_t address, uint32_t row, const struc
                   VkBuffer *buffer, uint64_t *at) {
     struct mvk_bo bo;
     if (row < c->width || !mvk_use_address(u, address, &bo)) return false;
+    mvk_batch_buffer_read(&bo);
     *buffer = bo.buffer;
     *at = address - bo.address;
     return ((uint64_t)row * (c->height - 1) + c->width) * 4 <= bo.size - *at;
@@ -57,7 +58,7 @@ bool mvk_plugin_copy(const struct mvk_plugin_copy *c) {
         snprintf(line, sizeof line, "copy of %ux%u, a job of its own", c->width, c->height);
         mvk_log(line);
     }
-    mvk_batch_flush(MVK_END_OTHER);
+    mvk_batch_flush_known();
     struct mvk_use u;
     if (!mvk_use_begin(&u, NULL, 0)) return false;
     VkBuffer from, to;

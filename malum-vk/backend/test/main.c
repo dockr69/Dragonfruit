@@ -13,6 +13,7 @@ static struct {
 } run = {.parts = 1};
 
 static bool in_batch; /* -b: the scenes that can be split, as queued passes of one submission */
+static bool staying; /* and each pass is submitted, and its targets stay images */
 static bool splits(void) {
     if (!s.draws || s.counts || s.pass.samples > 1 || s.pass.depth.handle || s.pass.stencil.handle) return false;
     for (unsigned k = 0; k < MFRP_MAX_RTS; k++)
@@ -33,6 +34,7 @@ bool backend_run(struct memory *out, char *why, size_t why_size) {
             goto out;
         }
         memcpy(bo.map, s.memory[i].data, s.memory[i].size);
+        if (staying) mvk_bo_texture(i);
     }
     for (unsigned i = 0; i < PIPELINES; i++) {
         struct mfrp_pipeline_desc d = s.pipeline[i];
@@ -59,7 +61,7 @@ bool backend_run(struct memory *out, char *why, size_t why_size) {
             mfrp_enqueue(pass, &ticket);
             ok = mfrp_pass_end(pass, NULL, why, why_size);
             pass = NULL;
-            if (!ok) goto out;
+            if (!ok || (staying && !mfrp_finish(&ticket))) goto out;
             for (unsigned k = 0; k < MFRP_MAX_RTS; k++)
                 d.color[k].load = 1;
         }
@@ -83,6 +85,8 @@ bool backend_run(struct memory *out, char *why, size_t why_size) {
     ok = mfrp_pass_end(pass, NULL, why, why_size);
     pass = NULL;
 read:
+    for (unsigned i = 1; staying && i <= s.memories; i++)
+        mfrp_wait_resource(i);
     for (unsigned i = 1; ok && i <= s.memories; i++)
         if (mvk_bo_get(i, &bo)) memcpy(out[i].data, bo.map, s.memory[i].size);
 out:
@@ -272,6 +276,7 @@ int main(int argc, char **argv) {
     for (; i < argc && argv[i][0] == '-'; i++) {
         if (!strcmp(argv[i], "-v")) run.verbose = true;
         if (!strcmp(argv[i], "-b")) in_batch = true;
+        if (!strcmp(argv[i], "-s")) in_batch = staying = true;
         if (!strcmp(argv[i], "-p") && i + 1 < argc) sscanf(argv[++i], "%u/%u", &run.part, &run.parts);
     }
     run.only = argv + i;
@@ -281,6 +286,7 @@ int main(int argc, char **argv) {
     if (!mvk_open(why, sizeof why)) return fprintf(stderr, "%s\n", why), 2;
     const unsigned broken = run.part || *run.only ? 0 : checks();
     if (in_batch) mvk_batch_force(1);
+    if (staying) mvk_stays_force(1);
     scenes();
     printf("%u same, %u different, %u failed, %u without effect\n", run.same, run.different, run.failed,
            run.still);
