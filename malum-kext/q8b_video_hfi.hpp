@@ -26,12 +26,18 @@ struct Packet {
     uint32_t size; /* bytes, as word[0] */
 };
 
-inline Packet sys_init() noexcept { return {{12, kCmdSysInit, kArchOx}, 12}; }
-inline Packet get_image_version() noexcept { return {{16, kCmdSysGetProperty, 1, kPropertyImageVersion}, 16}; }
+inline Packet sys_init() noexcept {
+    return {{12, kCmdSysInit, kArchOx}, 12};
+}
+inline Packet get_image_version() noexcept {
+    return {{16, kCmdSysGetProperty, 1, kPropertyImageVersion}, 16};
+}
 inline Packet session_open(uint32_t session, Codec codec) noexcept {
     return {{20, kCmdSessionInit, session, kDomainDecoder, static_cast<uint32_t>(codec)}, 20};
 }
-inline Packet session_close(uint32_t session) noexcept { return {{12, kCmdSessionEnd, session}, 12}; }
+inline Packet session_close(uint32_t session) noexcept {
+    return {{12, kCmdSessionEnd, session}, 12};
+}
 
 enum class Kind : uint8_t { kNone, kSysInit, kImageVersion, kSessionOpen, kSessionClose, kEvent };
 enum class Error : uint8_t {
@@ -66,12 +72,23 @@ inline Error parse(const void *data, uint32_t len, Response &out) noexcept {
     Kind kind;
     uint32_t min;
     switch (type) {
-    case kMsgSysInit: kind = Kind::kSysInit, min = 16; break;
-    case kMsgSessionInit: kind = Kind::kSessionOpen, min = 20; break;
-    case kMsgSessionEnd: kind = Kind::kSessionClose, min = 16; break;
-    case kMsgPropertyInfo: kind = Kind::kImageVersion, min = 20; break;
-    case kMsgEvent: kind = Kind::kEvent, min = 24; break;
-    default: return Error::kType;
+    case kMsgSysInit:
+        kind = Kind::kSysInit, min = 16;
+        break;
+    case kMsgSessionInit:
+        kind = Kind::kSessionOpen, min = 20;
+        break;
+    case kMsgSessionEnd:
+        kind = Kind::kSessionClose, min = 16;
+        break;
+    case kMsgPropertyInfo:
+        kind = Kind::kImageVersion, min = 20;
+        break;
+    case kMsgEvent:
+        kind = Kind::kEvent, min = 24;
+        break;
+    default:
+        return Error::kType;
     }
     if (size < min) return Error::kLength;
     if (kind == Kind::kImageVersion) {
@@ -100,11 +117,16 @@ inline Error parse(const void *data, uint32_t len, Response &out) noexcept {
 /* True when `r` is the answer to `cmd`: the matching message, for the same session. */
 inline bool answers(const Response &r, const Packet &cmd) noexcept {
     switch (cmd.word[1]) {
-    case kCmdSysInit: return r.kind == Kind::kSysInit;
-    case kCmdSysGetProperty: return r.kind == Kind::kImageVersion;
-    case kCmdSessionInit: return r.kind == Kind::kSessionOpen && r.session_id == cmd.word[2];
-    case kCmdSessionEnd: return r.kind == Kind::kSessionClose && r.session_id == cmd.word[2];
-    default: return false;
+    case kCmdSysInit:
+        return r.kind == Kind::kSysInit;
+    case kCmdSysGetProperty:
+        return r.kind == Kind::kImageVersion;
+    case kCmdSessionInit:
+        return r.kind == Kind::kSessionOpen && r.session_id == cmd.word[2];
+    case kCmdSessionEnd:
+        return r.kind == Kind::kSessionClose && r.session_id == cmd.word[2];
+    default:
+        return false;
     }
 }
 

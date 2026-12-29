@@ -25,7 +25,8 @@ inline constexpr uint32_t kGccVideoBcr = 0x28000, kGccVideoAhb = 0x28004, kGccVi
 /* videocc: its own AHB and crystal branches, the root of the codec's clocks, the controller's (mvs0c) and the
  * decoder core's (mvs0) power switch and clock. */
 inline constexpr uint32_t kCcAhb = 0xe58, kCcXo = 0xf34, kCcMvs0Cmd = 0xb94, kCcMvs0Cfg = 0xb98,
-                          kCcMvs0cGdscr = 0xbf8, kCcMvs0cClk = 0xc34, kCcMvs0Gdscr = 0xd18, kCcMvs0Clk = 0xd34;
+                          kCcMvs0cGdscr = 0xbf8, kCcMvs0cClk = 0xc34, kCcMvs0Gdscr = 0xd18,
+                          kCcMvs0Clk = 0xd34;
 /* In the wrapper. */
 inline constexpr uint32_t kWrapperHwVersion = 0;
 
@@ -49,7 +50,9 @@ struct State {
     uint32_t cc_ahb, cc_xo, mvs0_cmd, mvs0_cfg, mvs0c_gdscr, mvs0c_clk, mvs0_gdscr, mvs0_clk;
 };
 
-inline bool clock_running(uint32_t cbcr) noexcept { return (cbcr & kCbcrEnable) && !(cbcr & kCbcrOff); }
+inline bool clock_running(uint32_t cbcr) noexcept {
+    return (cbcr & kCbcrEnable) && !(cbcr & kCbcrOff);
+}
 
 /* Reads only. */
 inline State read_state(const Env &e) noexcept {
@@ -73,17 +76,21 @@ inline State read_state(const Env &e) noexcept {
 
 enum class Result : uint8_t {
     kOk,
-    kRefused,      /* a reset is asserted, the root runs from a PLL or the GDSC is not under software control */
+    kRefused, /* a reset is asserted, the root runs from a PLL or the GDSC is not under software control */
     kClockTimeout, /* a branch did not start */
     kGdscTimeout,  /* the controller's power switch did not come on */
 };
 
 inline const char *result_name(Result r) noexcept {
     switch (r) {
-    case Result::kOk: return "ok";
-    case Result::kRefused: return "refused: state not as expected";
-    case Result::kClockTimeout: return "a clock did not start";
-    case Result::kGdscTimeout: return "MVS0C GDSC did not power on";
+    case Result::kOk:
+        return "ok";
+    case Result::kRefused:
+        return "refused: state not as expected";
+    case Result::kClockTimeout:
+        return "a clock did not start";
+    case Result::kGdscTimeout:
+        return "MVS0C GDSC did not power on";
     }
     return "?";
 }
@@ -94,9 +101,15 @@ struct Power {
     bool restored;    /* every bit this changed reads as before again */
 };
 
-inline uint32_t version_major(uint32_t v) noexcept { return (v & 0x78000000u) >> 28; }
-inline uint32_t version_minor(uint32_t v) noexcept { return (v & 0x0fff0000u) >> 16; }
-inline uint32_t version_step(uint32_t v) noexcept { return v & 0xffffu; }
+inline uint32_t version_major(uint32_t v) noexcept {
+    return (v & 0x78000000u) >> 28;
+}
+inline uint32_t version_minor(uint32_t v) noexcept {
+    return (v & 0x0fff0000u) >> 16;
+}
+inline uint32_t version_step(uint32_t v) noexcept {
+    return v & 0xffffu;
+}
 
 namespace detail {
 
@@ -160,7 +173,8 @@ inline bool refused(const State &s) noexcept {
 
 inline Result read_version(const Env &e, Undo &u, uint32_t &version) noexcept {
     /* GCC's side first: without it videocc is not reachable */
-    if (!branch_on(e, u, "GCC video AHB clock", Block::kGcc, kGccVideoAhb, true)) return Result::kClockTimeout;
+    if (!branch_on(e, u, "GCC video AHB clock", Block::kGcc, kGccVideoAhb, true))
+        return Result::kClockTimeout;
     const State s = read_state(e);
     if (!s.videocc_read || refused(s)) return Result::kRefused;
     if (!branch_on(e, u, "GCC video XO clock", Block::kGcc, kGccVideoXo, true) ||
@@ -172,11 +186,13 @@ inline Result read_version(const Env &e, Undo &u, uint32_t &version) noexcept {
         set_bit0(e, Block::kVideocc, kCcMvs0cGdscr, false);
         u.change[u.n++] = {Block::kVideocc, true, true, kCcMvs0cGdscr};
     }
-    if (!poll(e, Block::kVideocc, kCcMvs0cGdscr, kGdscPowerOn, kGdscPowerOn, kGdscPolls)) return Result::kGdscTimeout;
+    if (!poll(e, Block::kVideocc, kCcMvs0cGdscr, kGdscPowerOn, kGdscPowerOn, kGdscPolls))
+        return Result::kGdscTimeout;
     e.delay_us(e.ctx, 1);
     /* Linux does not check the AXI clock's status bit either: it need not toggle without traffic */
     (void)branch_on(e, u, "GCC video AXI0 clock", Block::kGcc, kGccVideoAxi0, false);
-    if (!branch_on(e, u, "videocc MVS0C clock", Block::kVideocc, kCcMvs0cClk, true)) return Result::kClockTimeout;
+    if (!branch_on(e, u, "videocc MVS0C clock", Block::kVideocc, kCcMvs0cClk, true))
+        return Result::kClockTimeout;
     e.note(e.ctx, "read the codec's hardware version", Block::kCodec, kWrapperHwVersion);
     version = e.rd(e.ctx, Block::kCodec, kWrapperHwVersion);
     return Result::kOk;

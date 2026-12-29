@@ -69,7 +69,8 @@ int mq8b_guard_begin(struct mq8b_guard *g, efi_file *root) {
     }
     if (st) out_status("storing the DSP marker", st);
     out(plan.decision == MQ8B_DSP_LATCHED
-            ? "[Q8B] *** DSPs OFF: two DSP starts did not come through. Create \\malum\\dsp-retry to try again ***\n"
+            ? "[Q8B] *** DSPs OFF: two DSP starts did not come through. Create \\malum\\dsp-retry to try "
+              "again ***\n"
             : "[Q8B] *** DSPs OFF for this start: the last DSP start did not come through; the next one tries"
               " again ***\n");
     return 1;

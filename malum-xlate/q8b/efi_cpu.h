@@ -31,3 +31,13 @@ static inline int tgran16_supported(const struct cpu_ids *c) {
     uint64_t t = (c->mmfr0 >> 20) & 0xf; /* 0: absent, 1: 16 KiB, 2: 16 KiB with 52-bit addresses */
     return t == 1 || t == 2;
 }
+
+/* Writes [start, start + size) back to memory and drops it from the caches, for whoever reads it uncached. */
+static inline void clean_inval_to_poc(uint64_t start, uint64_t size) {
+    uint64_t ctr;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    uint64_t line = 4ULL << ((ctr >> 16) & 0xf); /* DminLine, in words */
+    for (uint64_t p = start & ~(line - 1); p < start + size; p += line)
+        __asm__ volatile("dc civac, %0" ::"r"(p) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+}

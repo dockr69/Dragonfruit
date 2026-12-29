@@ -33,12 +33,21 @@ uint32_t at(video::Block b, uint32_t off) noexcept {
     return b == video::Block::kGcc ? off - kGccVideoPage : off;
 }
 
-uint32_t rd(void *, video::Block b, uint32_t off) { return region(b).rd32(at(b, off)); }
-void wr(void *, video::Block b, uint32_t off, uint32_t v) { region(b).wr32(at(b, off), v); }
-void delay_us(void *, uint32_t us) { kpi_IODelay(us); }
+uint32_t rd(void *, video::Block b, uint32_t off) {
+    return region(b).rd32(at(b, off));
+}
+void wr(void *, video::Block b, uint32_t off, uint32_t v) {
+    region(b).wr32(at(b, off), v);
+}
+void delay_us(void *, uint32_t us) {
+    kpi_IODelay(us);
+}
 void note(void *, const char *what, video::Block b, uint32_t off) {
     klog("[Q8B-VIDEO] next: %s (%s +0x%x)\n", what,
-         b == video::Block::kGcc ? "gcc" : b == video::Block::kVideocc ? "videocc" : "codec wrapper", off);
+         b == video::Block::kGcc       ? "gcc"
+         : b == video::Block::kVideocc ? "videocc"
+                                       : "codec wrapper",
+         off);
     kpi_IOSleep(kLogDrainMs);
 }
 
@@ -51,16 +60,17 @@ void print(const Report &r) noexcept {
     if (s.videocc_read) {
         klog("[Q8B-VIDEO] videocc: ahb 0x%08x xo 0x%08x mvs0 root cmd 0x%08x cfg 0x%08x\n", s.cc_ahb, s.cc_xo,
              s.mvs0_cmd, s.mvs0_cfg);
-        klog("[Q8B-VIDEO] videocc: mvs0c gdsc 0x%08x clk 0x%08x, mvs0 gdsc 0x%08x clk 0x%08x\n", s.mvs0c_gdscr,
-             s.mvs0c_clk, s.mvs0_gdscr, s.mvs0_clk);
+        klog("[Q8B-VIDEO] videocc: mvs0c gdsc 0x%08x clk 0x%08x, mvs0 gdsc 0x%08x clk 0x%08x\n",
+             s.mvs0c_gdscr, s.mvs0c_clk, s.mvs0_gdscr, s.mvs0_clk);
     } else {
         klog("[Q8B-VIDEO] videocc not read: its AHB clock is off or the block is in reset\n");
     }
     if (r.level < 2) return;
     const video::Power &p = r.power;
     if (p.result == video::Result::kOk)
-        klog("[Q8B-VIDEO] codec hardware version 0x%08x (%u.%u.%u)\n", p.version, video::version_major(p.version),
-             video::version_minor(p.version), video::version_step(p.version));
+        klog("[Q8B-VIDEO] codec hardware version 0x%08x (%u.%u.%u)\n", p.version,
+             video::version_major(p.version), video::version_minor(p.version),
+             video::version_step(p.version));
     else
         klog("[Q8B-VIDEO] codec version not read: %s\n", video::result_name(p.result));
     klog("[Q8B-VIDEO] switched off again: %s\n", p.restored ? "yes" : "NO, something stayed on");
@@ -86,8 +96,8 @@ void run_if_requested(bool gop_found) noexcept {
         klog("[Q8B-VIDEO] no GOP framebuffer, the multimedia power rail may be off: probe skipped\n");
         return;
     }
-    if (!g_gcc.map(video::kGccPhys + kGccVideoPage, kMapSize) || !g_videocc.map(video::kVideoccPhys, kMapSize) ||
-        !g_wrapper.map(video::kWrapperPhys, kMapSize)) {
+    if (!g_gcc.map(video::kGccPhys + kGccVideoPage, kMapSize) ||
+        !g_videocc.map(video::kVideoccPhys, kMapSize) || !g_wrapper.map(video::kWrapperPhys, kMapSize)) {
         klog("[Q8B-VIDEO] mapping the registers failed: probe skipped\n");
         return;
     }

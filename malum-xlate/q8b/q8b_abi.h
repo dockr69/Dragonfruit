@@ -33,11 +33,11 @@ enum {
     MQ8B_FIX_FB_STRIDE = 5, /* bytes per scanline */
     MQ8B_FIX_FB_WIDTH = 6,
     MQ8B_FIX_FB_HEIGHT = 7,
-    MQ8B_FIX_FB_DEPTH = 8,   /* bits per pixel; GOP modes accepted by the loader are 32 bpp */
-    MQ8B_FIX_FB_PRESENT = 9, /* 1 if a usable GOP framebuffer was found, else 0 */
+    MQ8B_FIX_FB_DEPTH = 8,        /* bits per pixel; GOP modes accepted by the loader are 32 bpp */
+    MQ8B_FIX_FB_PRESENT = 9,      /* 1 if a usable GOP framebuffer was found, else 0 */
     MQ8B_FIX_NVME_BAR0 = 10,      /* CPU physical base of the first UEFI-enumerated NVMe BAR0, 0 if none */
     MQ8B_FIX_NVME_BAR0_SIZE = 11, /* its size in bytes, 0 if none */
-    MQ8B_FIX_USB_DMA = 12,        /* 1 when the gadget's stream reaches memory untranslated after the stub, else 0 */
+    MQ8B_FIX_USB_DMA = 12, /* 1 when the gadget's stream reaches memory untranslated after the stub, else 0 */
     /* TC956x Ethernet function 0 and 1 (1179:0220) as UEFI enumerated them; all 0 for a missing function */
     MQ8B_FIX_ETH0_BAR0 = 13,
     MQ8B_FIX_ETH0_BAR0_SIZE = 14,

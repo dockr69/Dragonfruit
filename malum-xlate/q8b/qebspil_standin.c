@@ -43,10 +43,11 @@ efi_status efi_main(efi_handle image, efi_system_table *st) {
     say(st, u"\r\n");
 #ifdef STANDIN_HANG
     /* EVT_SIGNAL_EXIT_BOOT_SERVICES, TPL_CALLBACK */
-    typedef efi_status (*create_event_fn)(uint32_t type, uint64_t tpl, void (*notify)(void *, void *), void *context,
-                                          void **event);
+    typedef efi_status (*create_event_fn)(uint32_t type, uint64_t tpl, void (*notify)(void *, void *),
+                                          void *context, void **event);
     void *event;
-    if ((*(const create_event_fn *)&bs->create_event)(0x201, 8, on_exit_boot_services, st, &event)) return EFI_ABORTED;
+    if ((*(const create_event_fn *)&bs->create_event)(0x201, 8, on_exit_boot_services, st, &event))
+        return EFI_ABORTED;
 #endif
     return EFI_SUCCESS;
 }

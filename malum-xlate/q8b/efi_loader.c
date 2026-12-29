@@ -39,7 +39,9 @@ static const efi_guid kDtbTableGuid = {
 static struct mq8b_region g_regions[MAX_REGIONS];
 static struct mq8b_guard g_guard;
 /* Counter values (CNTPCT_EL0) for the boot time record */
-static struct { uint64_t entry, bundle, ebs, dsp; } g_ticks;
+static struct {
+    uint64_t entry, bundle, ebs, dsp;
+} g_ticks;
 
 /* Gates G1-G4 for the boot CPU only; the other cluster is checked when SMP comes up (Stage 2). */
 static void report_cpu_gates(const struct cpu_ids *c) {
@@ -579,15 +581,6 @@ static efi_status probe(efi_file *root, const struct cpu_ids *ids) {
     return EFI_SUCCESS;
 }
 
-static void clean_inval_to_poc(uint64_t start, uint64_t size) {
-    uint64_t ctr;
-    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
-    uint64_t line = 4ULL << ((ctr >> 16) & 0xf); /* DminLine, in words */
-    for (uint64_t p = start & ~(line - 1); p < start + size; p += line)
-        __asm__ volatile("dc civac, %0" ::"r"(p) : "memory");
-    __asm__ volatile("dsb sy" ::: "memory");
-}
-
 /* Cuts the firmware DTB's /reserved-memory out of g_regions (gate G5): DSP firmware qebspil starts lives there,
  * and UEFI may list it as conventional memory. Returns the new count, or (size_t)-1 after printing why. */
 static size_t exclude_reserved(size_t n) {
@@ -746,7 +739,8 @@ static efi_status boot(efi_handle image, efi_file *root, const uint8_t *bundle, 
     const int off = !once && mq8b_guard_begin(&g_guard, root);
     if (drv_st == EFI_NOT_FOUND) out("[Q8B] G1a skipped: no \\malum\\qebspilaa64.efi, the DSPs stay off\n");
     else if (drv_st) out_status("reading \\malum\\qebspilaa64.efi", drv_st);
-    else if (off) g_bs->free_pool(drv);
+    else if (off)
+        g_bs->free_pool(drv);
     else {
         install_dsp_dtb(root);
         mq8b_start_qebspil(image, drv, drv_size);
