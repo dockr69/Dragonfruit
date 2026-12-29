@@ -5,6 +5,8 @@
 # build_plugin_test.sh [--fake | --bundle] [TEST...]. --fake: with Turnip on the fake A690 of tests/turnip_fake_backend.cpp, which
 # takes every job and draws nothing. --bundle: the finished bundle, which finds no A690 on this Mac and has to get by.
 # Both need a build by build_malum_metal.py --gpu vulkan.
+# Not at the same time as the back-end test: for two seconds that one (backend/test/checks_batch.c) refuses every
+# program the GPU through the back end's switch file, and this one then fails with "no device: 1 0".
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
