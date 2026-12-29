@@ -28,9 +28,7 @@ static void rv_q_run(MalumV3DCommandQueue *q) {
         BOOL finished = NO;
         if (cb) {
             @autoreleasepool {
-                t_rvQueueRuns = YES;
                 finished = rv_cb_step(cb, q);
-                t_rvQueueRuns = NO;
             }
         }
         if (finished) {
@@ -39,9 +37,7 @@ static void rv_q_run(MalumV3DCommandQueue *q) {
             if (!q->_rvHead) q->_rvTail = nil;
             cb->_rvNext = nil;
             rv_q_unlock(q);
-            t_rvQueueRuns = YES; /* its handlers may encode */
             [cb rvFinishDeferred];
-            t_rvQueueRuns = NO;
             [cb release];
             continue;
         }

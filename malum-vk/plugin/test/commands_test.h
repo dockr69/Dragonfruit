@@ -523,7 +523,7 @@ static void waits_in_flight(void) {
     keep(out.contents, 1024);
 }
 /* A command buffer waits for a value that one committed later, on another queue, signals; the ones after it draw over it.
- * They are in order, and those at the end do not record any more. */
+ * They are in order. */
 static void catches_up(void) {
     id<MTLRenderPipelineState> p = listed_pipeline(MTLColorWriteMaskAll);
     id<MTLTexture> t = texture(MTLPixelFormatRGBA8Unorm, 96, 96, false, MTLStorageModeShared);
