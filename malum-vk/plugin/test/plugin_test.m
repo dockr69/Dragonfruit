@@ -1035,14 +1035,17 @@ static void four_samples(void) {
     keep_texture(to[1], 0);
 }
 
-/* Depth and stencil of four samples resolved: depth alone, and both planes of one texture; the second with the
+/* Depth and stencil of four samples resolved: depth alone of 32 and 16 bits, and both planes of one texture; the second with the
  * store actions set late */
 static void resolved_depth(void) {
     id<MTLComputePipelineState> reads =
         [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"read_depth"] error:NULL];
     if (!need(reads, @"pipeline that reads depth", nil)) return;
-    for (int both = 0; both < 2 && !problem; both++) {
-        const MTLPixelFormat f = both ? MTLPixelFormatDepth32Float_Stencil8 : MTLPixelFormatDepth32Float;
+    static const MTLPixelFormat depths[] = {MTLPixelFormatDepth32Float, MTLPixelFormatDepth16Unorm,
+                                            MTLPixelFormatDepth32Float_Stencil8};
+    for (int i = 0; i < 3 && !problem; i++) {
+        const MTLPixelFormat f = depths[i];
+        const bool both = i == 2;
         MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
         d.vertexFunction = [lib newFunctionWithName:@"slanted_vertex"];
         d.depthAttachmentPixelFormat = f;
@@ -1227,6 +1230,7 @@ static const struct {
              {"catches_up", catches_up, 1},
              {"arguments_from_the_gpu", arguments_from_the_gpu, 1},
              {"address_in_flight", address_in_flight, 1},
+             {"packed_pairs", packed_pairs, 0},
              {"whole_kernels", whole_kernels, 1},
              {"whole_draws", whole_draws, 1},
              {"described_arguments", described_arguments, 0},

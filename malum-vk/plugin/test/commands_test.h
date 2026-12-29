@@ -644,3 +644,24 @@ static void address_in_flight(void) {
         memset(from.contents, 40 + i, from.length); /* nothing reads it now */
     }
 }
+static void packed_pairs(void) {
+    NSError *e = nil;
+    id<MTLComputePipelineState> p = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"pack_pairs"]
+                                                                       error:&e];
+    id<MTLBuffer> packed = buffer(256 * 16, 0), steps = buffer(256 * 32, 0), in = buffer(256 * 4, 0);
+    if (!need(p, @"pipeline", e) || problem) return;
+    static const uint32_t ends[] = {0, 0xffffffff, 0x7fff8000, 0x80017fff};
+    for (uint32_t i = 0; i < 256; i++)
+        ((uint32_t *)in.contents)[i] = i < 4 ? ends[i] : i * 0x9e3779b9u;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLComputeCommandEncoder> c = [cb computeCommandEncoder];
+    [c setComputePipelineState:p];
+    [c setBuffer:packed offset:0 atIndex:0];
+    [c setBuffer:steps offset:0 atIndex:1];
+    [c setBuffer:in offset:0 atIndex:2];
+    [c dispatchThreads:MTLSizeMake(256, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    [c endEncoding];
+    run(cb);
+    keep(packed.contents, 256 * 16);
+    keep(steps.contents, 256 * 32);
+}

@@ -31,6 +31,13 @@ static BOOL rv_caller_is_webgl(const void *ra) {
     name = name ? name + 1 : di.dli_fname;
     return strcmp(name, "WebCore") == 0 || strcmp(name, "libANGLE-shared.dylib") == 0;
 }
+/* The same for Chrome, whose ANGLE is linked into its framework: without Mac2 it draws everything on the CPU */
+static BOOL rv_caller_is_chrome(const void *ra) {
+    MalumDlInfo di;
+    if (!ra || !dladdr(ra, &di) || !di.dli_fname) return NO;
+    const char *name = strrchr(di.dli_fname, '/');
+    return name && strcmp(name, "/Google Chrome Framework") == 0;
+}
 static void rv_sim_host_note(void) {
     static int sLogged = 0;
     if (__atomic_exchange_n(&sLogged, 1, __ATOMIC_RELAXED)) return;
@@ -350,6 +357,13 @@ static id rv_addon_desktop_device(mach_port_t port) {
             malum_public_log("V3D: Mac2 reported to WebKit's WebGL");
         return YES;
     }
+    /* Chrome asks no more about block compression, so only a GPU that has it. "chromefam" in malum_off: as before */
+    if (family == 2002 && [self isBCTextureCompressionSupported] &&
+        rv_caller_is_chrome(__builtin_return_address(0)) && !rv_off("chromefam")) {
+        static int sLogged = 0;
+        if (!__atomic_exchange_n(&sLogged, 1, __ATOMIC_RELAXED)) malum_public_log("Mac2 reported to Chrome");
+        return YES;
+    }
     return NO;
 }
 /* the MTLFeatureSet values (iOS, tvOS, macOS GPU families 1/2): all of them imply features this
@@ -468,6 +482,7 @@ static BOOL rv_pf_known(NSUInteger pf, BOOL iosurface) {
     if (pf >= 505u && pf <= 507u) return iosurface && gIsWindowServer;
 #ifdef MALUM_GPU_VULKAN
     if (pf == 550u || pf == 551u) return YES; /* see newTextureWithDescriptor: */
+    if (pf == 250u) return YES;               /* Depth16Unorm: what Chrome draws pages with */
 #endif
     if (pf == 500u || pf == 502u || pf == 503u || pf == 550u || pf == 551u) return iosurface;
     switch (pf) {

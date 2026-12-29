@@ -4419,6 +4419,12 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
     else if (starts(name, "air.unpack.snorm4x8.")) {
         d = nir_unpack_snorm_4x8(b, nir_u2u32(b, a[0]));
         if (result_bits(LLVMTypeOf(inst)) == 16) d = nir_f2f16(b, d);
+    } else if (starts(name, "air.pack.unorm2x16.") || starts(name, "air.pack.snorm2x16.")) {
+        nir_def *f = a[0]->bit_size == 16 ? nir_f2f32(b, a[0]) : a[0];
+        d = name[9] == 'u' ? nir_pack_unorm_2x16(b, f) : nir_pack_snorm_2x16(b, f);
+    } else if (starts(name, "air.unpack.unorm2x16.") || starts(name, "air.unpack.snorm2x16.")) {
+        d = name[11] == 'u' ? nir_unpack_unorm_2x16(b, a[0]) : nir_unpack_snorm_2x16(b, a[0]);
+        if (result_bits(LLVMTypeOf(inst)) == 16) d = nir_f2f16(b, d);
     } else if (!strcmp(name, "air.extract_bits.u.i32")) {
         d = nir_ubitfield_extract(b, a[0], a[1], a[2]);
     } else if (starts(name, "air.reverse_bits.")) {

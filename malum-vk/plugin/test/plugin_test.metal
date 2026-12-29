@@ -250,3 +250,16 @@ fragment float4 placed_fragment(Placed in [[stage_in]]) {
 kernel void fill_rows(device uint *to [[buffer(0)]], constant uint &value [[buffer(1)]], uint i [[thread_position_in_grid]]) {
     to[i] = value + i % 7 * 0x100;
 }
+
+/* two values of 16 bits in a word, both ways; what is unpacked is counted in steps of its format */
+kernel void pack_pairs(device uint4 *packed [[buffer(0)]], device int4 *steps [[buffer(1)]],
+                       const device uint *in [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+    const uint v = in[i];
+    const float2 f = float2(as_type<short2>(v)) / 20000;
+    packed[i] = uint4(pack_float_to_unorm2x16(f), pack_float_to_snorm2x16(f), pack_half_to_unorm2x16(half2(f)),
+                      pack_half_to_snorm2x16(half2(f)));
+    steps[2 * i] = int4(int2(rint(unpack_unorm2x16_to_float(v) * 65535)), int2(rint(unpack_snorm2x16_to_float(v) * 32767)));
+    /* a half has 11 bits, and each GPU rounds to them in its own way */
+    steps[2 * i + 1] = int4(int2(abs(float2(unpack_unorm2x16_to_half(v)) - unpack_unorm2x16_to_float(v)) < 1.0 / 2047),
+                            int2(abs(float2(unpack_snorm2x16_to_half(v)) - unpack_snorm2x16_to_float(v)) < 1.0 / 2047));
+}
