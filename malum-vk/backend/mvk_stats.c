@@ -6,8 +6,9 @@
  *           noappbatch in all programs but WindowServer
  *   noappgpu   applications that start get no Metal device, as when the GPU refuses them: they draw on the CPU
  *   sysmem, gmem, automode   passes render straight to memory, in tiles, or as the driver chooses (to compare).
- *           Else straight to memory in WindowServer, whose passes touch little of a large target; the driver's choice
- *           in applications
+ *           Else straight to memory, but as the driver chooses with four samples per pixel. The driver knows a pass
+ *           again by its images, which are new ones here for every picture, so it guesses: Minecraft's world took
+ *           23 ms in tiles and 17 without
  *   nostay   the pictures on the screen are drawn in their surfaces' memory, not in images that stay (mvk_batch.c)
  *   nooverlap   each picture is waited for before the next one is encoded (mvk_flight.c)
  *   noappflight   a program's -commit waits for the GPU (malum-metal/plugin/app_flight.inc)
@@ -29,6 +30,7 @@ static struct {
     pthread_mutex_t lock;
     uint64_t looked, logged; /* ns */
     bool stats, passlog;
+    int mode; /* air_vk_render_mode's; -1: by the pass */
     unsigned left; /* lines of the pass log */
     char text[MALUM_SWITCH_BYTES];
     struct mvk_stats last;
@@ -65,12 +67,19 @@ static void look(uint64_t now) {
     const bool passlog = malum_switch_word(text, "passlog");
     if (passlog && !state.passlog) state.left = PASSLOG_LINES;
     state.passlog = passlog;
-    const int mode = malum_switch_word(text, "sysmem") ? 1 : malum_switch_word(text, "gmem") ? 2
-                     : malum_switch_word(text, "automode") || !mvk_batch_wanted()        ? 0
-                                                                                         : 1;
-    air_vk_render_mode(mode); /* each time: the driver forgets it when it starts */
+    state.mode = malum_switch_word(text, "sysmem")     ? 1
+                 : malum_switch_word(text, "gmem")     ? 2
+                 : malum_switch_word(text, "automode") ? 0
+                                                       : -1;
     memcpy(state.text, text, sizeof state.text);
     pthread_mutex_unlock(&state.lock);
+}
+void mvk_render_mode(uint32_t samples) {
+    look(mvk_now());
+    pthread_mutex_lock(&state.lock);
+    const int mode = state.mode;
+    pthread_mutex_unlock(&state.lock);
+    air_vk_render_mode(mode >= 0 ? mode : samples > 1 ? 0 : 1);
 }
 bool mvk_stats_on(void) {
     look(mvk_now());

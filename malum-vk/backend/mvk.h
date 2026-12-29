@@ -115,6 +115,7 @@ extern struct mvk_stats mvk_stats;
 #define MVK_COUNT(field, n) __atomic_add_fetch(&mvk_stats.field, (n), __ATOMIC_RELAXED)
 uint64_t mvk_now(void); /* ns */
 void mvk_stats_report(void);
+void mvk_render_mode(uint32_t samples); /* before a pass ends: straight to memory or in tiles (mvk_stats.c) */
 void mvk_again_count(const struct mfrp_pass_desc *d); /* each pass, at its beginning */
 bool mvk_triple_set(bool on); /* mvk_triple.c. false: this macOS has no such option */
 void mvk_triple_look(void);   /* follows the word 'triple'; at each present */

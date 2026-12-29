@@ -368,6 +368,7 @@ static void end_segment(struct mfrp_pass *p, bool last) {
     VkCommandBuffer copy = p->cb[2 * p->segments - 2], draw = p->cb[2 * p->segments - 1];
     const struct mfrp_pass_desc *d = &p->d;
     stop_counting(p);
+    mvk_render_mode(p->d.samples); /* the driver looks now, with all draws known */
     vk.CmdEndRendering(draw);
     p->open = false;
     mvk_barrier(copy);
