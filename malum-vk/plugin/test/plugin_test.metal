@@ -60,3 +60,22 @@ vertex Layered layered_vertex(uint i [[vertex_id]], uint k [[instance_id]]) {
 fragment float4 flat_fragment(constant float4 &tint [[buffer(0)]]) {
     return tint;
 }
+struct Eight {
+    float4 a [[color(0)]];
+    float4 b [[color(1)]];
+    float c [[color(2)]];
+    float2 d [[color(3)]];
+    uint e [[color(4)]];
+    float4 f [[color(5)]];
+    float4 g [[color(6)]];
+    uint4 h [[color(7)]];
+};
+fragment Eight eight_fragment(float4 at [[position]]) {
+    const uint x = uint(at.x), y = uint(at.y);
+    return {float4(x & 1, y & 1, 1, 0), float4(0, 1, x & 1, 1), at.x * 3 + at.y, float2(at.x, -at.y), x * 1000 + y,
+            float4(y & 1, 0, 1, 1), float4(0.2, 0.4, 0, 0.2), uint4(x, y, 7, 255)};
+}
+/* reads what is in two of them and swaps the channels */
+fragment Eight eight_again(float4 at [[position]], float4 b [[color(1)]], float4 g [[color(6)]]) {
+    return {float4(1), b.brga, 1, float2(1), 1, float4(1), g.bgra, uint4(1)};
+}

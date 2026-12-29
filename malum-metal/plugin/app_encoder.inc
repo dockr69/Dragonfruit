@@ -434,7 +434,7 @@ MALUM_COMMAND_ERRORS("render command encoder")
     for (unsigned i = MFRP_MAX_RTS; i < 8 && atts && !bad; ++i) {
         id a = [atts objectAtIndexedSubscript:i];
         if (a && rv_msg_o(a, @selector(texture)))
-            bad = "colour attachments 4-7: V3D render passes have 4 (maxColorAttachments)";
+            bad = "more colour attachments than maxColorAttachments";
     }
     id da = rv_msg_o(desc, @selector(depthAttachment)), sa = rv_msg_o(desc, @selector(stencilAttachment));
     for (int z = 0; z < 2 && !bad; ++z) {

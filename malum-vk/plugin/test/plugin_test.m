@@ -633,6 +633,52 @@ static void draw(id<MTLTexture> target, bool stencil) {
     draw_with(checkers(false), target, target.pixelFormat, stencil);
 }
 /* What Core Animation keeps flattened layers in: a two-plane format, without a surface */
+/* as many colour targets as Metal has, each of its own format: cleared, one blended, one masked; then half of them
+ * drawn over by a function that reads two of them */
+static void eight_targets(void) {
+    static const MTLPixelFormat f[8] = {MTLPixelFormatBGRA8Unorm, MTLPixelFormatRGBA8Unorm, MTLPixelFormatR32Float,
+                                        MTLPixelFormatRG16Float,  MTLPixelFormatR32Uint,    MTLPixelFormatRGB10A2Unorm,
+                                        MTLPixelFormatRGBA8Unorm, MTLPixelFormatRGBA8Uint};
+    NSError *e = nil;
+    MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+    MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
+    id<MTLTexture> t[8];
+    id<MTLRenderPipelineState> p[2];
+    for (int i = 0; i < 8; i++) {
+        t[i] = texture(f[i], 64, 48, false, MTLStorageModeShared);
+        d.colorAttachments[i].pixelFormat = f[i];
+        r.colorAttachments[i].texture = t[i];
+        r.colorAttachments[i].loadAction = MTLLoadActionClear;
+        r.colorAttachments[i].clearColor = MTLClearColorMake(i & 1, 0.2, 0.4, 0.6);
+        r.colorAttachments[i].storeAction = MTLStoreActionStore;
+    }
+    if (problem) return;
+    r.colorAttachments[4].clearColor = r.colorAttachments[7].clearColor = MTLClearColorMake(9, 8, 7, 6);
+    d.colorAttachments[5].writeMask = MTLColorWriteMaskRed | MTLColorWriteMaskAlpha;
+    d.vertexFunction = [lib newFunctionWithName:@"slanted_vertex"];
+    for (int k = 0; k < 2; k++) {
+        d.colorAttachments[6].blendingEnabled = !k;
+        d.colorAttachments[6].destinationRGBBlendFactor = MTLBlendFactorOne;
+        d.colorAttachments[6].destinationAlphaBlendFactor = MTLBlendFactorOne;
+        d.fragmentFunction = [lib newFunctionWithName:k ? @"eight_again" : @"eight_fragment"];
+        p[k] = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+        if (!need(p[k], @"pipeline", e)) return;
+    }
+    const float where[2][4] = {{1, 1, 0.5, 0}, {-0.5, 0.5, 0.5, 0}};
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    for (int k = 0; k < 2; k++) {
+        id<MTLRenderCommandEncoder> c = [cb renderCommandEncoderWithDescriptor:r];
+        [c setRenderPipelineState:p[k]];
+        [c setVertexBytes:where[k] length:16 atIndex:0];
+        [c drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [c endEncoding];
+        for (int i = 0; i < 8; i++)
+            r.colorAttachments[i].loadAction = MTLLoadActionLoad;
+    }
+    run(cb);
+    for (int i = 0; i < 8 && !problem; i++)
+        keep_texture(t[i], 0);
+}
 static void two_planes(void) {
     const MTLPixelFormat f = (MTLPixelFormat)550;
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:f
@@ -1097,6 +1143,7 @@ static const struct {
              {"turned_bits", turned_bits, 0},
              {"bc_formats", bc_formats, 0},
              {"bc_srgb", bc_srgb, 1}, /* 1/255: the curve is rounded by each GPU in its own way */
+             {"eight_targets", eight_targets, 0},
              {"bc_shapes", bc_shapes, 0},
              {"bc_copies", bc_copies, 0},
              {"heap", heap, 0},

@@ -5,6 +5,11 @@
 #import <objc/message.h>
 #include <dlfcn.h>
 static int fails = 0;
+#ifdef MALUM_GPU_VULKAN
+enum { COLORS = 8 };
+#else
+enum { COLORS = 4 };
+#endif
 #define CHECK(c, ...) do { BOOL passed = !!(c); printf(passed ? "ok   " : "FAIL "); printf(__VA_ARGS__); printf("\n"); if (!passed) ++fails; } while (0)
 @interface NSObject (SPI)
 - (id)initWithAcceleratorPort:(mach_port_t)p;
@@ -98,7 +103,7 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   /* limits (G4) */
   CHECK([dev maxTextureWidth2D] == 7680 && [dev maxTextureHeight2D] == 7680 &&
         [dev maxTextureDimensionCube] == 4096, "2D/cube texture size %lu", (unsigned long)[dev maxTextureWidth2D]);
-  CHECK([dev maxColorAttachments] == 4, "colour attachments %lu", (unsigned long)[dev maxColorAttachments]);
+  CHECK([dev maxColorAttachments] == COLORS, "colour attachments %lu", (unsigned long)[dev maxColorAttachments]);
   CHECK([dev maxFragmentTextures] == 16 && [dev maxFragmentSamplers] == 16 &&
         [dev maxVertexAttributes] == 16 && [dev maxFramebufferStorageBits] == 512 &&
         [dev maxFunctionConstantIndices] == 128 && [dev maxTotalComputeThreadsPerThreadgroup] == 1024,

@@ -341,7 +341,7 @@ static id rv_addon_desktop_device(mach_port_t port) {
      * promises, WebKit's two callers use: 4x multisampling, instancing with base vertex and instance,
      * texture swizzles, non-uniform dispatches, passes without attachments, argument buffers of
      * uniform blocks, occlusion queries (all here); block compressed textures (asked separately); and what is not
-     * here and ends the command buffer with an error: more than four colour attachments.
+     * here and ends the command buffer with an error: on the V3D, more than four colour attachments.
      * Everybody else, CoreGraphics and QuartzCore in the same process included, keeps
      * the answer of this device. "webglfam" in malum_off: no WebGL, as before. */
     if (family == 2002 && rv_caller_is_webgl(__builtin_return_address(0)) && !rv_off("webglfam")) {
@@ -1303,7 +1303,7 @@ static id rv_new_air_render_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **
         snprintf(msg, sizeof(msg), "render pipeline (%s, %s): %s", d.vs_name, d.fs_name, dyl);
     } else if (rt_over) {
         snprintf(msg, sizeof(msg),
-                 "render pipeline (%s, %s): colour attachment %u: V3D render pipelines have %u "
+                 "render pipeline (%s, %s): colour attachment %u: render pipelines have %u "
                  "(maxColorAttachments)",
                  d.vs_name, d.fs_name, rt_over, (unsigned)MFRP_MAX_RTS);
     } else if (!linked_ok) {

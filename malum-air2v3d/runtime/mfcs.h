@@ -227,7 +227,11 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
  * A pass records draws into one V3D render job and runs it (synchronously)
  * at mfrp_pass_end.
  * ------------------------------------------------------------------------ */
+#ifdef MF_GPU_VA64 /* the Vulkan back end */
+#define MFRP_MAX_RTS 8
+#else
 #define MFRP_MAX_RTS 4
+#endif
 #define MFRP_MAX_ATTRS 16
 
 struct mfrp_color_desc {
