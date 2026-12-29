@@ -110,6 +110,7 @@ static bool buffer(struct mvk_use *u, const struct mfcs_buffer *b, bool uniform,
             return mvk_fail(err, err_size, "buffer %u: offset %u in %llu bytes", slot, b->offset,
                             (unsigned long long)bo.size);
         if (uniform && at % gpu.uniform_align && extent) {
+            mvk_batch_settle(b->handle); /* the CPU copies: what the GPU is to write there has to have run */
             const uint64_t size = (extent + 63u) & ~63u, there = bo.size - at;
             uint8_t *p = mvk_use_upload(u, size, &out->buffer, &out->offset);
             if (!p) return mvk_fail(err, err_size, "no memory for a copy of buffer %u", slot);

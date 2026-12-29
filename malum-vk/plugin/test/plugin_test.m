@@ -1222,6 +1222,7 @@ static const struct {
              {"kernel_arguments", kernel_arguments, 0},
              {"blits_between_passes", blits_between_passes, 1},
              {"signals_between_passes", signals_between_passes, 1},
+             {"constants_copied_by_the_gpu", constants_copied_by_the_gpu, 1},
              {"whole_kernels", whole_kernels, 1},
              {"whole_draws", whole_draws, 1},
              {"described_arguments", described_arguments, 0},

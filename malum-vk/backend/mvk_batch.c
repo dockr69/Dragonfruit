@@ -453,7 +453,8 @@ bool mvk_batch_hand_over(const struct mfrp_ticket *ticket) {
         j.use = calloc(batch.count + 1, sizeof *j.use), j.cb = calloc(cbs, sizeof *j.cb);
         j.pass = calloc(batch.count, sizeof *j.pass), j.wrote = calloc(writes, sizeof *j.wrote);
         ok = j.use && j.cb && j.pass && j.wrote;
-        if (ok) land(); /* one at a time */
+        if (ok) mvk_flight_room();
+        if (__atomic_exchange_n(&failed, false, __ATOMIC_ACQ_REL)) lost();
     }
     if (ok) {
         announce(MVK_END_BARRIER);

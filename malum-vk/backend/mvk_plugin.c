@@ -93,7 +93,7 @@ bool mvk_plugin_app_hand_over(const struct mfrp_ticket *ticket) {
     return mvk_batch_hand_over(ticket);
 }
 void mvk_plugin_run_picture(void) {
-    mvk_flight_run();
+    mvk_flight_run_first();
 }
 bool mvk_plugin_batching(void) {
     return mvk_batch_on();

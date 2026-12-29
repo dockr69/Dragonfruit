@@ -442,3 +442,37 @@ static void signals_between_passes(void) {
         keep((char *)rows.contents + i * 96 * 384, 96 * 384); /* the copy before the signal has run */
     }
 }
+/* A pass's constants, copied there by the pass before or the command buffer before. At offset 16 the CPU may have to move
+ * them for the GPU, which it must not do before that copy has run. Nothing waits in between. */
+static void constants_copied_by_the_gpu(void) {
+    id<MTLRenderPipelineState> p = listed_pipeline(MTLColorWriteMaskAll);
+    id<MTLTexture> t = texture(MTLPixelFormatRGBA8Unorm, 96, 96, false, MTLStorageModeShared);
+    id<MTLBuffer> tint = buffer(1024, 0), more = buffer(4096, 9);
+    if (problem) return;
+    for (int i = 0; i < 9; i++)
+        memcpy((char *)more.contents + 256 * i, (float[]){0.1f * i, 1 - 0.1f * i, i & 1, 1}, 16);
+    id<MTLCommandBuffer> cb = nil;
+    for (int i = 0; i < 9; i++) {
+        if (!cb) cb = [queue commandBuffer];
+        if (i) {
+            MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
+            r.colorAttachments[0].texture = t;
+            r.colorAttachments[0].loadAction = i > 1 ? MTLLoadActionLoad : MTLLoadActionClear;
+            r.colorAttachments[0].storeAction = MTLStoreActionStore;
+            id<MTLRenderCommandEncoder> d = [cb renderCommandEncoderWithDescriptor:r];
+            [d setRenderPipelineState:p];
+            [d setVertexBytes:(float[]){-0.9f + 0.2f * i, 0.8f - 0.2f * i, 0.5, 0} length:16 atIndex:0];
+            [d setFragmentBuffer:tint offset:16 atIndex:0];
+            [d drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            [d endEncoding];
+        }
+        id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder]; /* the next pass's */
+        [e copyFromBuffer:more sourceOffset:256 * i toBuffer:tint destinationOffset:16 size:16];
+        [e endEncoding];
+        if (i == 8)
+            run(cb);
+        else if (i % 3 != 1)
+            [cb commit], cb = nil;
+    }
+    if (!problem) keep_texture(t, 0), keep(tint.contents, 1024);
+}

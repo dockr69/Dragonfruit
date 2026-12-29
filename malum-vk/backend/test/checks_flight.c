@@ -51,10 +51,18 @@ static void who_waits(uint32_t red, uint32_t blue) {
     expect(mvk_stats.jobs == jobs + 3 && pixels(a, 0xff0000ffu), "a barrier");
     expect(step(quad, a, red, 0, all32, &t) && mvk_plugin_hand_over(), "another");
     expect(step(quad, b, red, 0, all32, &u) && mvk_plugin_hand_over(), "one more");
-    expect(mvk_stats.jobs == jobs + 4 && pixels(a, 0xffff0000u) && !pixels(b, 0xffff0000u), "there is one at a time");
+    expect(mvk_stats.jobs == jobs + 3 && !pixels(a, 0xffff0000u) && !pixels(b, 0xffff0000u), "both are in flight");
+    mvk_plugin_run_picture();
+    expect(mvk_stats.jobs == jobs + 4 && pixels(a, 0xffff0000u) && !pixels(b, 0xffff0000u), "the first runs first");
     mvk_bo_release(b);
     mvk_plugin_run_picture();
     expect(mvk_stats.jobs == jobs + 5 && mfrp_finish(&u), "with a target that is gone meanwhile");
+    jobs = mvk_stats.jobs;
+    bool each = true;
+    for (int i = 0; i < 6; i++)
+        each &= step(quad, a, i & 1 ? red : blue, 0, i < 5 ? all32 : left, &t) && mvk_plugin_hand_over();
+    expect(each && mvk_stats.jobs == jobs + 2, "four are in flight, more wait for the oldest");
+    expect(mfrp_finish(&t) && mvk_stats.jobs == jobs + 6 && halves(a, 0xffff0000u, 0xff0000ffu), "all in their order");
     mvk_bo_release(a), mvk_bo_release(other);
 }
 /* The next picture draws over, and reads, what the one in flight draws */

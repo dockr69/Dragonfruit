@@ -445,7 +445,9 @@ struct mvk_job {
     uint64_t number; /* mvk_lasting_next */
 };
 void mvk_job_free(struct mvk_job *j);              /* the arrays */
-void mvk_flight_hand_over(struct mvk_job *j);      /* takes it over; there is none in flight */
+void mvk_flight_hand_over(struct mvk_job *j);      /* takes it over; after mvk_flight_room */
+void mvk_flight_room(void);                        /* there is room for one more */
+void mvk_flight_run_first(void);                   /* the oldest ends */
 void mvk_flight_run(void);                         /* on return there is none: run here, or by another thread */
 bool mvk_flight_has(const struct mfrp_ticket *t);  /* a pass of it has the ticket */
 bool mvk_flight_uses(const struct mvk_bo *bo, bool only_writes);
