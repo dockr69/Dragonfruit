@@ -33,9 +33,9 @@ bool mvk_plugin_blit(const struct mvk_plugin_blit *c, struct mfrp_ticket *ticket
     const bool begun = mvk_batch_begin(&u);
     const VkCommandBuffer cb = begun ? mvk_use_commands(&u) : VK_NULL_HANDLE;
     bool ok = cb != VK_NULL_HANDLE;
+    /* the target last: what its images have newer is given up there */
+    ok = ok && mvk_batch_copies(&u, cb, &from, src, src_end, false) && mvk_batch_copies(&u, cb, &to, dst, dst_end, true);
     if (ok) {
-        mvk_batch_copies(cb, &from, src, src_end, false);
-        mvk_batch_copies(cb, &to, dst, dst_end, true);
         mvk_barrier(cb);
         const bool whole = c->rows == 1 || (c->src_pitch == c->bytes && c->dst_pitch == c->bytes);
         const uint64_t rows = whole ? 1 : c->rows, bytes = whole ? c->bytes * c->rows : c->bytes;

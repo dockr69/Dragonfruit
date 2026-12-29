@@ -824,16 +824,22 @@ void mvk_batch_memory(const struct mvk_bo *bo, uint64_t lo, uint64_t hi, bool wr
     }
     unlock();
 }
-/* 'cb', a copy that joins the batch, reads or overwrites these bytes. With the lock held until it has joined. */
-void mvk_batch_copies(VkCommandBuffer cb, const struct mvk_bo *bo, uint64_t lo, uint64_t hi, bool written) {
+/* 'cb' of 'u', a copy that joins the batch, reads or overwrites these bytes. With the lock held until it has joined. */
+bool mvk_batch_copies(struct mvk_use *u, VkCommandBuffer cb, const struct mvk_bo *bo, uint64_t lo, uint64_t hi, bool written) {
     for (unsigned i = 0; i < IMAGES; i++) {
         struct mvk_kept *k = &batch.image[i];
         if (!k->live || !k->target || !overlaps(k, bo->buffer, bo->id, lo, hi)) continue;
-        if (!empty(k->dirty) || !empty(k->behind)) write_back(cb, k);
+        if (!empty(k->dirty) || !empty(k->behind)) {
+            /* it may leave before the job has run */
+            if (k->stays && (!mvk_use_share(u, k->own.objects) || !mvk_use_holding(u, &k->own))) return false;
+            write_back(cb, k);
+            k->used = batch.number;
+        }
         if (!written) continue;
         memset(k->dirty, 0, sizeof k->dirty), memset(k->behind, 0, sizeof k->behind); /* memory is newer now */
         memset(k->valid, 0, sizeof k->valid), k->want = false;
     }
+    return true;
 }
 bool mvk_batch_run_alone(struct mvk_use *u, VkCommandBuffer *cb, uint32_t count, char *err, size_t err_size) {
     lock();
