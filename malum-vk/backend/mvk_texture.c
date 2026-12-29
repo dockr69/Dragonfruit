@@ -148,13 +148,21 @@ uint64_t mvk_box_bytes(const struct mvk_image *i, const uint32_t *box) {
     if (box[0] >= box[2] || box[1] >= box[3]) return 0;
     return (uint64_t)(box[2] - box[0]) * (box[3] - box[1]) * i->f->bytes;
 }
-void mvk_use_rows(struct mvk_use *u, const struct mvk_image *i, const uint32_t *box, bool written) {
+static bool rows(const struct mvk_image *i, const uint32_t *box, uint64_t *lo, uint64_t *hi) {
     const uint64_t first = i->base + i->t.offset, pitch = i->t.pitch;
     const uint32_t y0 = box ? box[1] : 0, y1 = box ? box[3] : i->t.height;
     /* up to the same row of the last layer */
     const uint64_t last = is_3d(&i->t) ? 0 : pitch * i->t.height * (at_least_one(i->t.layers) - 1);
-    if (y0 < y1 && (!box || box[0] < box[2]))
-        mvk_use_range(u, i->buffer, first + pitch * y0, first + last + pitch * y1, written);
+    *lo = first + pitch * y0, *hi = first + last + pitch * y1;
+    return y0 < y1 && (!box || box[0] < box[2]);
+}
+void mvk_use_rows(struct mvk_use *u, const struct mvk_image *i, const uint32_t *box, bool written) {
+    uint64_t lo, hi;
+    if (rows(i, box, &lo, &hi)) mvk_use_range(u, i->buffer, lo, hi, written);
+}
+void mvk_use_rows_back(struct mvk_use *u, const struct mvk_image *i, const uint32_t *box) {
+    uint64_t lo, hi;
+    if (rows(i, box, &lo, &hi)) mvk_use_range_back(u, i->buffer, lo, hi);
 }
 static bool same_memory(const struct mfcs_texture *a, const struct mfcs_texture *b) {
     return a->handle == b->handle && a->va == b->va && a->offset == b->offset &&
@@ -386,6 +394,7 @@ struct mvk_image *mvk_image_get(struct mvk_images *list, struct mvk_use *u, VkCo
     if (list->batched && usage == VK_IMAGE_USAGE_SAMPLED_BIT) {
         log_read(t, &bo, hi - lo, NULL);
         if (!mvk_lasting_keep(i, o, &bo, lo, hi, NULL)) mvk_batch_keep_texture(i, &bo, lo, hi);
+        mvk_mips_fill(copy, i, &bo, lo, hi);
     }
     if (app) {
         i->lasts = mvk_lasting_keep(i, o, &bo, lo, hi, u);

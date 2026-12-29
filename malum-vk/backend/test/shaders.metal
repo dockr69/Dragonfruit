@@ -240,6 +240,9 @@ fragment float4 f_compare(Varying in [[stage_in]], depth2d<float> t [[texture(0)
 fragment float4 f_read(Varying in [[stage_in]], texture2d<float> t [[texture(0)]]) {
     return t.read(uint2(in.position.xy));
 }
+fragment float4 f_level(Varying in [[stage_in]], texture2d<float> t [[texture(0)]], constant uint &l [[buffer(0)]]) {
+    return t.read(uint2(in.position.xy), l);
+}
 fragment float4 f_read_uint(Varying in [[stage_in]], texture2d<uint> t [[texture(0)]]) {
     return float4(t.read(uint2(in.position.xy)));
 }

@@ -195,8 +195,8 @@ static void lost(void) {
  * all. */
 static void note_written(const struct mvk_kept *k, const uint32_t *box) {
     for (uint32_t i = 0; i < batch.count; i++)
-        mvk_use_rows(&batch.pending[i].use, &k->img, box, true);
-    if (batch.current) mvk_use_rows(batch.current, &k->img, box, true);
+        mvk_use_rows_back(&batch.pending[i].use, &k->img, box);
+    if (batch.current) mvk_use_rows_back(batch.current, &k->img, box);
 }
 static void store(VkCommandBuffer cb, struct mvk_kept *k, const uint32_t *box) {
     if (empty(box)) return;
@@ -681,8 +681,8 @@ struct mvk_image *mvk_kept_image(struct mvk_kept *k) {
     return &k->img;
 }
 /* Textures of memory that is drawn over are old from here on. */
-static void outdate(const struct mvk_kept *target) {
-    mvk_lasting_written(target->img.buffer, target->lo, target->hi);
+static void outdate(const struct mvk_kept *target, const uint32_t *box) {
+    mvk_lasting_drawn(&target->img, target->lo, target->hi, box);
     for (unsigned i = 0; i < IMAGES; i++) {
         struct mvk_kept *k = &batch.image[i];
         if (k->live && !k->target &&
@@ -694,7 +694,7 @@ void mvk_batch_drawn(struct mvk_kept *k, const uint32_t *box) {
     const uint32_t all[4] = {0, 0, k->img.t.width, k->img.t.height};
     lock();
     join(k->open_dirty, box ? box : all);
-    outdate(k);
+    outdate(k, box ? box : all);
     unlock();
 }
 /* The image gets what it lacks of 'box' from memory, and with it the box around that and what it has: the pixels
@@ -720,6 +720,14 @@ static uint64_t load(VkCommandBuffer copy, struct mvk_kept *k, const uint32_t *b
     memcpy(v, want, 16);
     return bytes;
 }
+struct mvk_kept *mvk_batch_images(unsigned *count) {
+    *count = IMAGES;
+    return batch.image;
+}
+void mvk_kept_read(VkCommandBuffer copy, struct mvk_kept *k, const uint32_t *box) {
+    load(copy, k, box);
+    k->used = batch.number;
+}
 void mvk_batch_ended(struct mvk_kept *k, VkCommandBuffer copy, const uint32_t *box, bool stored) {
     const uint32_t all[4] = {0, 0, k->img.t.width, k->img.t.height};
     const uint32_t *drawn = box ? box : all;
@@ -729,12 +737,14 @@ void mvk_batch_ended(struct mvk_kept *k, VkCommandBuffer copy, const uint32_t *b
                                (int64_t)load(copy, k, k->stays ? all : box)); /* the screen shows all of it */
     else if (!box)
         memcpy(k->valid, all, 16);
+    uint32_t changed[4] = {0, 0, 0, 0};
+    join(changed, k->open_dirty), join(changed, drawn);
     /* not stored: nobody may ask what memory holds after this, so it need not be written back */
     if (stored) join(k->dirty, k->open_dirty), join(k->dirty, drawn);
     memset(k->open_dirty, 0, sizeof k->open_dirty);
     k->open = false;
     if (stored) MVK_COUNT(kept_out, mvk_box_bytes(&k->img, drawn)); /* what a pass of its own would have written back */
-    outdate(k);
+    outdate(k, changed);
     unlock();
 }
 /* Whether a texture reads the target's pixels as they are: then its image serves, and memory need not have them.
@@ -749,26 +759,28 @@ static bool reads_target(const struct mvk_kept *k, const struct mfcs_texture *t,
 struct mvk_image *mvk_batch_sampled(VkCommandBuffer copy, const struct mfcs_texture *t,
                                     const struct mvk_bo *bo, uint64_t lo, uint64_t hi,
                                     VkImageUsageFlags usage) {
-    struct mvk_kept *found = NULL;
+    struct mvk_image *found = NULL;
     lock();
+    const bool levels = mvk_mips_wanted(t, bo, lo, hi);
     for (unsigned i = 0; i < IMAGES; i++) {
         struct mvk_kept *k = &batch.image[i];
-        if (!k->live || !overlaps(k, bo->buffer, bo->id, lo, hi)) continue;
+        if (!k->live || (levels && k->target) || !overlaps(k, bo->buffer, bo->id, lo, hi)) continue;
         if (k->target && reads_target(k, t, bo)) {
             const uint32_t all[4] = {0, 0, k->img.t.width, k->img.t.height};
             mvk_barrier(copy);
             load(copy, k, all);
             mvk_barrier(copy);
             k->used = batch.number;
-            found = k;
+            found = &k->img;
         } else if (k->target) {
             write_back(copy, k);
             k->want |= k->stays; /* once, not for every pass that reads it so */
         } else if (k->img.buffer == bo->buffer && mvk_same_texture(&k->img.t, t) && k->img.usage == usage)
-            found = k;
+            found = &k->img;
     }
+    if (!found && levels) found = mvk_mips_sampled(copy, t, bo, lo, hi);
     unlock();
-    return found ? &found->img : NULL;
+    return found;
 }
 void mvk_batch_keep_texture(const struct mvk_image *img, const struct mvk_bo *bo, uint64_t lo, uint64_t hi) {
     lock();

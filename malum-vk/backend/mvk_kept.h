@@ -38,3 +38,7 @@ static inline bool overlaps(const struct mvk_kept *k, VkBuffer buffer, uint32_t 
     if (k->img.buffer == buffer) return lo < k->hi && k->lo < hi;
     return surface && k->surface == surface;
 }
+/* The array of them: 'count' entries, live or not */
+struct mvk_kept *mvk_batch_images(unsigned *count);
+/* The image gets what it lacks of 'box' from memory (in 'copy') and is in use now. */
+void mvk_kept_read(VkCommandBuffer copy, struct mvk_kept *k, const uint32_t *box);

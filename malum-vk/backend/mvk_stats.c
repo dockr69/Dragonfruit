@@ -120,7 +120,7 @@ void mvk_stats_report(void) {
     pthread_mutex_lock(&state.lock);
     if (state.stats && now - state.logged >= 5000000000ull) {
         const struct mvk_stats s = mvk_stats, *l = &state.last;
-        char line[560];
+        char line[600];
         snprintf(line, sizeof line,
                  "%s: in %.1f s: %llu passes, %llu draws, %llu jobs, %.0f ms submit to done, %.0f ms flushing "
                  "%.0f MB, copied %.0f MB into targets, %.0f MB out of them, %.0f MB of textures",
@@ -151,7 +151,7 @@ void mvk_stats_report(void) {
             line, sizeof line,
             "%s: batches: %.1f passes and %.1f submissions (each waited for) a picture; %llu passes batched, "
             "ended by a barrier %llu, a buffer wait %llu, a pass not queued %llu, other %llu; copies saved: "
-            "%.0f MB in, %.0f MB out, %.0f MB of textures; %llu handed over, waited for %llu times, %.0f ms; "
+            "%.0f MB in, %.0f MB out, %.0f MB of textures; %.0f MB copied into mip levels; %llu handed over, waited for %llu times, %.0f ms; "
             "%llu passes go on where the one before ended, %llu of them with no job in between",
             getprogname(), presents ? (double)(s.passes - l->passes) / presents : 0,
             presents ? (double)jobs / presents : 0, (unsigned long long)(s.batched - l->batched),
@@ -159,7 +159,8 @@ void mvk_stats_report(void) {
             (unsigned long long)ended[MVK_END_NOT_QUEUED], (unsigned long long)ended[MVK_END_OTHER],
             (double)(int64_t)(s.kept_in - l->kept_in) / 1e6,
             (double)(int64_t)(s.kept_out - l->kept_out) / 1e6,
-            (double)(s.kept_textures - l->kept_textures) / 1e6, (unsigned long long)(s.handed - l->handed),
+            (double)(s.kept_textures - l->kept_textures) / 1e6,
+            (double)(s.levels_copied - l->levels_copied) / 1e6, (unsigned long long)(s.handed - l->handed),
             (unsigned long long)(s.joined - l->joined), (double)(s.joined_ns - l->joined_ns) / 1e6,
             (unsigned long long)(s.again - l->again),
             (unsigned long long)(s.again_together - l->again_together));

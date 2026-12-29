@@ -605,14 +605,21 @@ bool mvk_use_bo(struct mvk_use *u, uint32_t handle, struct mvk_bo *bo) {
 bool mvk_use_memory(struct mvk_use *u, uint32_t handle, struct mvk_bo *bo) {
     return handle && hold(u, handle, 0, bo, false);
 }
-void mvk_use_range(struct mvk_use *u, VkBuffer buffer, uint64_t lo, uint64_t hi, bool written) {
-    if (written) mvk_lasting_written(buffer, lo, hi);
+static void counts(struct mvk_use *u, VkBuffer buffer, uint64_t lo, uint64_t hi, bool written) {
     for (struct mvk_hold *h = u->holds; h; h = h->next) {
         if (h->s->bo.buffer != buffer) continue;
         if (hi > h->s->bo.size) hi = h->s->bo.size;
         widen(&h->lo, &h->hi, lo, hi);
         if (written) widen(&h->wlo, &h->whi, lo, hi);
     }
+}
+void mvk_use_range(struct mvk_use *u, VkBuffer buffer, uint64_t lo, uint64_t hi, bool written) {
+    if (written) mvk_lasting_written(buffer, lo, hi);
+    counts(u, buffer, lo, hi, written);
+}
+void mvk_use_range_back(struct mvk_use *u, VkBuffer buffer, uint64_t lo, uint64_t hi) {
+    mvk_lasting_back(buffer, lo, hi);
+    counts(u, buffer, lo, hi, true);
 }
 const struct mvk_bo *mvk_hold_bo(const struct mvk_hold *h) {
     return &h->s->bo;

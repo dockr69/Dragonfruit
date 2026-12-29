@@ -6,11 +6,15 @@
  * (mvk_use_address), and the CPU, which waits for the GPU first (mvk_batch_wait, mvk_batch_wait_writes). Each ends the
  * image's use. Besides, words all over the memory are compared once per submission.
  *
+ * A mipmapped one of a batched pass also outlives draws into its levels: it notes what was drawn of each, and gets that
+ * from the targets' images when it is sampled next (mvk_mips.c).
+ *
  * In an application passes are not batched, and several threads may encode them. There a pass that samples such an
  * image shares it (mvk_use_share), so it goes with its last user, and nobody but the pass that fills it gets it before
  * that pass has run (filled). A game samples the same few textures in every pass: Minecraft's blocks, 22 MB, were
  * copied 14 times a picture. */
 #include "mvk.h"
+#include "mvk_kept.h"
 
 enum { MOST = 128, WORDS = 1024, IDLE = 240, APP_IDLE = 4000 /* passes */ };
 static const uint64_t least = 4ull << 20, app_least = 64ull << 10, most_bytes = 768ull << 20;
@@ -27,6 +31,8 @@ static struct {
         struct mvk_object *own; /* an application's: this list's share of the image, NULL: WindowServer's */
         const struct mvk_use *fills; /* the open pass that copies it from memory; NULL: it has run */
         uint32_t word[WORDS];
+        uint32_t fed;                          /* levels whose memory lags behind, their words are not compared */
+        uint32_t drawn, box[MFCS_MAX_LEVELS][4]; /* levels, and what of them the image lacks */
     } e[MOST];
     uint32_t count;
     uint64_t bytes, now; /* submissions */
@@ -37,26 +43,45 @@ static void words(const struct lasting *l, uint32_t *to) {
     for (unsigned i = 0; i < WORDS; i++)
         memcpy(&to[i], l->map + ((l->lo + 3) & ~3ull) + step * i, 4);
 }
-struct mvk_image *mvk_lasting_find(const struct mfcs_texture *t, const struct mvk_bo *bo, struct mvk_use *app,
-                                   struct mvk_image *copy) {
-    struct mvk_image *found = NULL;
-    if (!bo->texture) return NULL;
-    pthread_mutex_lock(&all.lock);
-    for (unsigned i = 0; i < MOST && !found; i++) {
+static bool levels_kept(const struct lasting *l) {
+    return !l->own && l->img.t.levels > 1 && l->img.t.kind == MFCS_TEX_2D && l->img.t.layers <= 1;
+}
+/* The words of memory are as they were, apart from levels whose memory lags behind what the image has */
+static bool unchanged(const struct lasting *l) {
+    uint32_t word[WORDS];
+    words(l, word);
+    const uint64_t step = (l->hi - l->lo) / WORDS & ~3ull;
+    for (unsigned i = 0; i < WORDS; i++)
+        if (word[i] != l->word[i] && !mvk_levels_hold(&l->img, l->fed, ((l->lo + 3) & ~3ull) + step * i)) return false;
+    return true;
+}
+/* The entry of this texture whose memory nobody has written, or NULL. 'all.lock' is held. */
+static struct lasting *entry(const struct mfcs_texture *t, const struct mvk_bo *bo, const struct mvk_use *app) {
+    for (unsigned i = 0; i < MOST; i++) {
         struct lasting *l = &all.e[i];
         if (!l->img.image || l->gone || l->address != bo->address || !mvk_same_texture(&l->img.t, t)) continue;
         if (!l->own != !app || (l->fills && l->fills != app)) continue;
         if (l->compared != all.now) {
-            uint32_t word[WORDS];
-            words(l, word);
             l->compared = all.now;
-            if (memcmp(word, l->word, sizeof word)) {
+            if (!unchanged(l)) {
                 l->gone = true;
                 MVK_COUNT(stale, 1);
                 continue;
             }
         }
-        if (app && !mvk_use_share(app, l->own)) break;
+        return l;
+    }
+    return NULL;
+}
+struct mvk_image *mvk_lasting_find(const struct mfcs_texture *t, const struct mvk_bo *bo, struct mvk_use *app,
+                                   struct mvk_image *copy) {
+    struct mvk_image *found = NULL;
+    if (!bo->texture) return NULL;
+    pthread_mutex_lock(&all.lock);
+    struct lasting *l = entry(t, bo, app);
+    /* an image that lacks what was drawn into it, and that nobody is going to complete here */
+    if (l && l->drawn) l->gone = true, l = NULL;
+    if (l && (!app || mvk_use_share(app, l->own))) {
         l->used = all.now;
         found = &l->img;
         if (app) *copy = *found, found = copy;
@@ -82,6 +107,8 @@ bool mvk_lasting_keep(const struct mvk_image *img, struct mvk_object *o, const s
         l->lo = lo, l->hi = hi, l->address = bo->address, l->map = bo->map;
         l->used = l->compared = all.now;
         l->gone = false;
+        l->fed = l->drawn = 0;
+        memset(l->box, 0, sizeof l->box);
         l->own = mine.objects, l->fills = app;
         words(l, l->word);
         if (!app)
@@ -112,6 +139,25 @@ void mvk_lasting_filled(const struct mvk_use *u, bool ran) {
     }
     pthread_mutex_unlock(&all.lock);
 }
+struct mvk_image *mvk_lasting_levels(const struct mfcs_texture *t, const struct mvk_bo *bo,
+                                     uint32_t box[MFCS_MAX_LEVELS][4]) {
+    pthread_mutex_lock(&all.lock);
+    struct lasting *l = entry(t, bo, NULL);
+    if (l) {
+        memcpy(box, l->box, sizeof l->box);
+        memset(l->box, 0, sizeof l->box);
+        l->drawn = 0;
+        l->used = all.now;
+    }
+    pthread_mutex_unlock(&all.lock);
+    return l ? &l->img : NULL;
+}
+void mvk_lasting_fed(VkImage image, uint32_t levels) {
+    pthread_mutex_lock(&all.lock);
+    for (unsigned i = 0; i < MOST; i++)
+        if (all.e[i].img.image == image) all.e[i].fed |= levels;
+    pthread_mutex_unlock(&all.lock);
+}
 static void end(VkBuffer buffer, uint64_t address, uint64_t lo, uint64_t hi, bool every) {
     if (!__atomic_load_n(&all.count, __ATOMIC_RELAXED)) return;
     pthread_mutex_lock(&all.lock);
@@ -133,6 +179,34 @@ uint64_t mvk_plugin_writes_stamp(void) {
 void mvk_lasting_written(VkBuffer buffer, uint64_t lo, uint64_t hi) {
     mvk_writes_note();
     if (buffer) end(buffer, 0, lo, hi, false);
+}
+void mvk_lasting_back(VkBuffer buffer, uint64_t lo, uint64_t hi) {
+    mvk_writes_note();
+    if (!__atomic_load_n(&all.count, __ATOMIC_RELAXED)) return;
+    pthread_mutex_lock(&all.lock);
+    for (unsigned i = 0; i < MOST; i++) {
+        struct lasting *l = &all.e[i];
+        /* a mipmapped image has noted the draws this comes from, or has ended at them */
+        if (l->img.image && !levels_kept(l) && l->img.buffer == buffer && lo < l->hi && l->lo < hi) l->gone = true;
+    }
+    pthread_mutex_unlock(&all.lock);
+}
+void mvk_lasting_drawn(const struct mvk_image *target, uint64_t lo, uint64_t hi, const uint32_t box[4]) {
+    mvk_writes_note();
+    if (!__atomic_load_n(&all.count, __ATOMIC_RELAXED)) return;
+    pthread_mutex_lock(&all.lock);
+    for (unsigned i = 0; i < MOST; i++) {
+        struct lasting *l = &all.e[i];
+        if (!l->img.image || l->img.buffer != target->buffer || lo >= l->hi || l->lo >= hi) continue;
+        const int level = levels_kept(l) ? mvk_level_of(&l->img, target) : -1;
+        if (level < 0)
+            l->gone = true;
+        else if (!empty(box)) {
+            join(l->box[level], box);
+            l->drawn |= 1u << level, l->fed |= 1u << level;
+        }
+    }
+    pthread_mutex_unlock(&all.lock);
 }
 void mvk_lasting_touched(const struct mvk_bo *bo) {
     if (bo->texture) end(VK_NULL_HANDLE, bo->address, 0, UINT64_MAX, false);

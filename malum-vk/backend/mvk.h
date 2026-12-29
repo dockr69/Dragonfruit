@@ -11,6 +11,7 @@
  *   mvk_pass.c      render passes and draws
  *   mvk_compute.c   kernels
  *   mvk_batch.c     queued passes that share a submission, and waiting for them
+ *   mvk_mips.c      a mipmapped texture sampled while its levels are drawn into
  *   mvk_order.c     the functions of mfcs.h that have nothing to do here
  *   mvk_stats.c     counters and the switches to measure on the board
  *   mvk_keep.c      command and descriptor pools kept from one pass to the next
@@ -110,6 +111,7 @@ struct mvk_stats {
     /* mvk_flight.c: pictures another thread ran, and how often and long someone waited for one */
     uint64_t handed, joined, joined_ns;
     uint64_t again, again_together; /* passes that could be one with the pass before (mvk_again.c) */
+    uint64_t levels_copied;         /* bytes, from targets' images into a mipmapped texture's (mvk_mips.c) */
 };
 extern struct mvk_stats mvk_stats;
 #define MVK_COUNT(field, n) __atomic_add_fetch(&mvk_stats.field, (n), __ATOMIC_RELAXED)
@@ -226,6 +228,8 @@ bool mvk_use_bo(struct mvk_use *u, uint32_t handle, struct mvk_bo *bo);
  * with mvk_use_range. */
 bool mvk_use_memory(struct mvk_use *u, uint32_t handle, struct mvk_bo *bo);
 void mvk_use_range(struct mvk_use *u, VkBuffer buffer, uint64_t lo, uint64_t hi, bool written);
+/* Written with what a target's image has drawn there: counted like any write, but no news to a sampled mipmapped image */
+void mvk_use_range_back(struct mvk_use *u, VkBuffer buffer, uint64_t lo, uint64_t hi);
 const struct mvk_bo *mvk_hold_bo(const struct mvk_hold *h);
 bool mvk_use_holds(const struct mvk_use *u, uint32_t handle);
 uint32_t mvk_use_buffers(const struct mvk_use *u, VkBuffer *to); /* all it holds; to NULL: how many */
@@ -304,6 +308,14 @@ bool mvk_lasting_stale(
 void mvk_lasting_filled(const struct mvk_use *u, bool ran); /* the job of 'u' has ended, or never ran */
 void mvk_writes_note(void); /* for mvk_plugin_writes_stamp */
 void mvk_lasting_written(VkBuffer buffer, uint64_t lo, uint64_t hi);
+void mvk_lasting_back(VkBuffer buffer, uint64_t lo, uint64_t hi);
+/* A pass has drawn 'box' of a target's image. A batched pass's mipmapped image of which it is a level notes that and
+ * stays; any other image of the bytes [lo, hi) ends. */
+void mvk_lasting_drawn(const struct mvk_image *target, uint64_t lo, uint64_t hi, const uint32_t box[4]);
+/* A batched pass's image of the mipmapped texture 't', and in 'box' what each level lacks: it has to get that now. */
+struct mvk_image *mvk_lasting_levels(const struct mfcs_texture *t, const struct mvk_bo *bo,
+                                     uint32_t box[MFCS_MAX_LEVELS][4]);
+void mvk_lasting_fed(VkImage image, uint32_t levels); /* memory lags behind these; never mind its words */
 void mvk_lasting_touched(const struct mvk_bo *bo); /* perhaps written, by whomever */
 void mvk_lasting_drop(void);                       /* all of them: a job failed */
 uint64_t mvk_lasting_next(void); /* numbers the submission that is made now; what is used from here on is the next one's */
@@ -352,6 +364,7 @@ bool mvk_same_texture(const struct mfcs_texture *a, const struct mfcs_texture *b
 uint64_t mvk_box_bytes(const struct mvk_image *i, const uint32_t *box);
 /* A pass uses the rows of the box (x0, y0, x1, y1) of a target of one level, NULL: all of it; for the CPU's caches */
 void mvk_use_rows(struct mvk_use *u, const struct mvk_image *i, const uint32_t *box, bool written);
+void mvk_use_rows_back(struct mvk_use *u, const struct mvk_image *i, const uint32_t *box); /* mvk_use_range_back */
 void mvk_images_drop(struct mvk_images *l); /* forgets them; the objects are the mvk_use's */
 VkSampler mvk_sampler(const struct mfcs_sampler *s, bool compare); /* compare: for sample_compare */
 struct mfcs_sampler mvk_inline_sampler(uint64_t bits);             /* AIR's packed constexpr sampler */
@@ -399,6 +412,17 @@ bool mvk_planes_make(struct mvk_planes *z, struct mvk_use *u, VkCommandBuffer co
 void mvk_planes_load_box(VkCommandBuffer cb, const struct mvk_planes *z, const uint32_t box[4]);
 void mvk_planes_store(VkCommandBuffer cb, const struct mvk_planes *z, bool depth, bool stencil,
                       const uint32_t box[4]);
+/* --- mvk_mips.c ------------------------------------------------------------ */
+/* The level of 'whole' that the image of 'part' is, or -1; and whether the byte 'at' is in one of the 'levels' */
+int mvk_level_of(const struct mvk_image *whole, const struct mvk_image *part);
+bool mvk_levels_hold(const struct mvk_image *whole, uint32_t levels, uint64_t at);
+/* With the batch's lock: whether sampling 't' takes its levels from targets' images, and if so the image kept for it,
+ * brought up to date in 'copy'; NULL: none kept, so one is read from memory and mvk_mips_fill completes it. */
+bool mvk_mips_wanted(const struct mfcs_texture *t, const struct mvk_bo *bo, uint64_t lo, uint64_t hi);
+struct mvk_image *mvk_mips_sampled(VkCommandBuffer copy, const struct mfcs_texture *t, const struct mvk_bo *bo,
+                                   uint64_t lo, uint64_t hi);
+void mvk_mips_fill(VkCommandBuffer copy, const struct mvk_image *img, const struct mvk_bo *bo, uint64_t lo, uint64_t hi);
+
 /* --- mvk_batch.c ---------------------------------------------------------- */
 enum { MVK_MAX_SEGMENTS = 32, MVK_PASS_CBS = 2 * MVK_MAX_SEGMENTS };
 /* why a batch was submitted (mvk_stats.ended) */

@@ -608,6 +608,7 @@ unsigned checks(void) {
     checks_ycc();
     checks_samples();
     checks_layers();
+    checks_mips();
     switch_file();
     copied();
     pools_reused();
