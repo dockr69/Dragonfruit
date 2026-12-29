@@ -328,6 +328,26 @@ static void rv_cb_undefer_count(MalumV3DCommandBuffer *cb) {
     rv_q_unlock(q);
     [q release];
 }
+static void rv_q_run(MalumV3DCommandQueue *q);
+static void rv_app_flight_drain(void);
+static _Thread_local BOOL t_rvQueueRuns; /* in rv_q_run */
+/* A program that never waits for the GPU would record for ever once a command buffer has recorded: the next one always
+ * comes before the last has run. So what can run now does before cb is encoded. What waits for an event nobody in
+ * flight signals, or for its -commit, is left: cb records, then. */
+static BOOL rv_q_catch_up(MalumV3DCommandQueue *q) {
+    if (!rv_blits_queue() || q->_rvSlots || t_rvQueueRuns) return NO;
+    rv_app_flight_drain();
+    rv_q_run(q);
+    for (int i = 0; i < 500; ++i) { /* 50 ms */
+        rv_q_lock(q);
+        const int left = q->_rvDeferring, running = q->_rvRunning;
+        rv_q_unlock(q);
+        if (left <= 0) return YES;
+        if (!running) return NO;
+        usleep(100u); /* another thread has it */
+    }
+    return NO;
+}
 /* Does cb record its work? Yes once it has waited for an unreached value, and when its queue has
  * command buffers that record (their work must run first). Applications only. */
 static BOOL rv_cb_defers(MalumV3DCommandBuffer *cb) {
@@ -338,7 +358,7 @@ static BOOL rv_cb_defers(MalumV3DCommandBuffer *cb) {
     rv_q_lock(q);
     const int d = q->_rvDeferring;
     rv_q_unlock(q);
-    if (d <= 0) return NO;
+    if (d <= 0 || rv_q_catch_up(q)) return NO;
     rv_cb_set_defer(cb);
     return cb->_rvDefer;
 }
@@ -547,7 +567,6 @@ static id rv_rec_make(MalumV3DCommandBuffer *cb, int kind, id desc) {
 }
 @end
 
-static void rv_q_run(MalumV3DCommandQueue *q);
 /* A single posted or running consumer per async queue. A parked event never
  * holds a thread. Wakeups only request another scan of the FIFO. */
 static void rv_q_worker(void *ctx) {
@@ -680,6 +699,8 @@ static BOOL rv_cb_step(MalumV3DCommandBuffer *cb, MalumV3DCommandQueue *q) {
             rv_render_barrier(cb);
         if (op->kind == RV_OP_WAIT) {
             MalumV3DEvent *ev = (MalumV3DEvent *)op->obj;
+            if (rv_event_value(ev) < op->value && __atomic_load_n(&ev->_rvPromised, __ATOMIC_ACQUIRE) >= op->value)
+                rv_app_flight_drain(); /* and it is signalled */
             if (rv_event_value(ev) < op->value) {
                 if (!op->timeoutMs) {
                     /* every commit behind this wait comes here again: keep one wake-up, not one each */

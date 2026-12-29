@@ -522,3 +522,35 @@ static void waits_in_flight(void) {
     finish(cb);
     keep(out.contents, 1024);
 }
+/* A command buffer waits for a value that one committed later, on another queue, signals; the ones after it draw over it.
+ * They are in order, and those at the end do not record any more. */
+static void catches_up(void) {
+    id<MTLRenderPipelineState> p = listed_pipeline(MTLColorWriteMaskAll);
+    id<MTLTexture> t = texture(MTLPixelFormatRGBA8Unorm, 96, 96, false, MTLStorageModeShared);
+    id<MTLCommandQueue> other = [dev newCommandQueue];
+    id<MTLEvent> e = [dev newEvent];
+    if (!need(other, @"queue", nil) || !need(e, @"event", nil) || problem) return;
+    id<MTLCommandBuffer> cb = nil;
+    for (int i = 0; i < 14; i++) {
+        cb = [queue commandBuffer];
+        if (i == 1) [cb encodeWaitForEvent:e value:1];
+        MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
+        r.colorAttachments[0].texture = t;
+        r.colorAttachments[0].loadAction = i ? MTLLoadActionLoad : MTLLoadActionClear;
+        r.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> d = [cb renderCommandEncoderWithDescriptor:r];
+        [d setRenderPipelineState:p];
+        [d setVertexBytes:(float[]){0.8f - 0.12f * i, -0.9f + 0.13f * i, 0.5, 0} length:16 atIndex:0];
+        [d setFragmentBytes:(float[]){1 - 0.07f * i, i & 1, 0.07f * i, 1} length:16 atIndex:0];
+        [d drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [d endEncoding];
+        [cb commit];
+        if (i == 3) {
+            id<MTLCommandBuffer> signals = [other commandBuffer];
+            [signals encodeSignalEvent:e value:1];
+            [signals commit];
+        }
+    }
+    finish(cb);
+    if (!problem) keep_texture(t, 0);
+}
