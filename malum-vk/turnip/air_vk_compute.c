@@ -11,10 +11,14 @@ struct ctx {
     uint32_t imageblock[2], threadgroup_offset[MF_AIR_MAX_TG_BUFFERS];
     const char *why;
 };
+static nir_def *size3(nir_builder *b, const uint32_t *n) {
+    return nir_imm_ivec3(b, (int)n[0], (int)n[1], (int)n[2]);
+}
 /* [[threads_per_grid]] */
 static nir_def *grid(const struct ctx *c, nir_builder *b) {
     const uint32_t *l = c->d->local;
-    if (c->d->uneven) return nir_load_push_constant(b, 3, 32, nir_imm_int(b, 0), .base = 0, .range = 12);
+    if (c->d->uneven || c->d->whole[0])
+        return nir_load_push_constant(b, 3, 32, nir_imm_int(b, 0), .base = 0, .range = 12);
     return nir_imul(b, nir_load_num_workgroups(b), nir_imm_ivec3(b, l[0], l[1], l[2]));
 }
 /* [[threads_per_threadgroup]]: smaller for the last group of a row of an uneven grid */
@@ -34,6 +38,20 @@ static bool parameter(nir_builder *b, nir_intrinsic_instr *i, void *data) {
             nir_iadd(b, nir_imul(b, nir_channel(b, id, 2), nir_channel(b, size, 1)), nir_channel(b, id, 1));
         nir_def_replace(&i->def,
                         nir_iadd(b, nir_imul(b, row, nir_channel(b, size, 0)), nir_channel(b, id, 0)));
+        return true;
+    }
+    if (c->d->whole[0] && i->intrinsic == nir_intrinsic_load_global_invocation_id) {
+        nir_def *at = nir_imul(b, nir_load_workgroup_id(b), size3(b, c->d->whole));
+        nir_def_replace(&i->def, nir_iadd(b, at, nir_load_local_invocation_id(b)));
+        return true;
+    }
+    if (c->d->whole[0] && i->intrinsic == nir_intrinsic_load_num_workgroups) {
+        nir_def *whole = size3(b, c->d->whole);
+        nir_def_replace(&i->def, nir_udiv(b, nir_iadd(b, grid(c, b), nir_iadd_imm(b, whole, -1)), whole));
+        return true;
+    }
+    if (c->d->whole[0] && i->intrinsic == nir_intrinsic_load_workgroup_size) {
+        nir_def_replace(&i->def, size3(b, c->d->whole)); /* [[dispatch_threads_per_threadgroup]] */
         return true;
     }
     if (i->intrinsic != nir_intrinsic_load_ubo || !nir_src_is_const(i->src[0]) ||
@@ -221,6 +239,16 @@ bool air_vk_lower_compute(nir_shader *s, const struct mf_air_info *info, const s
     NIR_PASS(_, s, nir_opt_constant_folding);
     NIR_PASS(_, s, nir_shader_intrinsics_pass, parameter, nir_metadata_control_flow, &c);
     if (!c.why) NIR_PASS(_, s, copy_slices, &c, info);
+    if (!c.why && air_vk_simd(s, NULL)) {
+        if (d->uneven)
+            c.why = "SIMD-group functions in a grid with threads outside";
+        else if (d->whole[0] && info->imageblock_pixel_bytes)
+            c.why = "SIMD-group functions and an imageblock in an uneven grid";
+        else if (!d->lanes)
+            c.why = "SIMD-group functions, and subgroups of unknown size";
+        else
+            air_vk_lower_simd(s, d->lanes, d->subgroup);
+    }
     if (!c.why && d->uneven) NIR_PASS(_, s, stay_in_grid, &c);
     /* Pixels without a thread are 0 in Metal's imageblock, and a slice may contain them. */
     const bool more = c.imageblock[0] > d->local[0] || c.imageblock[1] > d->local[1];

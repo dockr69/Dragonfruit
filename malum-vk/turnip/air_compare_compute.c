@@ -42,17 +42,14 @@ static bool run(struct cmp_case *c, nir_shader *s, const struct mf_air_info *inf
     D(vkUpdateDescriptorSets);
     D(vkCreateImageView);
     D(vkCopyImageToMemoryEXT);
-    struct air_vk_dispatch d = {.local = {c->local[0], c->local[1], 1}, .uneven = c->uneven};
+    /* Lavapipe's own subgroups are the SIMD-groups */
+    struct air_vk_dispatch d = {.local = {c->local[0], c->local[1], 1}, .uneven = c->uneven, .lanes = 4, .subgroup = 4};
     memcpy(d.imageblock, c->tile, sizeof d.imageblock);
     memcpy(d.threadgroup_length, c->threadgroup_length, sizeof d.threadgroup_length);
     struct air_vk_layout l;
     const char *why = NULL;
     if (!air_vk_lower_compute(s, info, &d, &why) || !air_vk_lower(s, 0, 1, storage & 0x7fffffff, &l)) {
         snprintf(c->why, sizeof c->why, "%s", why ? why : l.unsupported);
-        return false;
-    }
-    if (l.simd) {
-        snprintf(c->why, sizeof c->why, "SIMD-group functions: %u lanes, not Lavapipe's", l.simd);
         return false;
     }
     VkDescriptorSetLayoutBinding bi[AIR_VK_BINDINGS];

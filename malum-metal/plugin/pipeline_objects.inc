@@ -240,7 +240,11 @@ static int rv_cs_selftest(const char *fn) {
     return !_rvMaxThreads ? own : _rvMaxThreads < most ? _rvMaxThreads : most;
 }
 - (NSUInteger)threadExecutionWidth {
+#ifdef MF_GPU_VA64
+    return mfcs_simd_width();
+#else
     return _mfcs ? 16 : 32;
+#endif
 }
 - (NSUInteger)staticThreadgroupMemoryLength {
     return _mfcs ? mfcs_pipeline_static_shared((struct mfcs_pipeline *)_mfcs) : 0;

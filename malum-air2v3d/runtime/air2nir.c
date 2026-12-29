@@ -3565,7 +3565,7 @@ static bool emit_simd_call(struct ctx *c, LLVMValueRef inst, const char *name, u
     if (starts(name, "air.simd_ballot.")) {
         nir_def *x = getd(c, LLVMGetOperand(inst, 0));
         if (!c->failed) {
-            /* V3D subgroup width is 16; fits in 32-bit ballot (type_shape narrows i64 -> i32). */
+            /* 16 lanes on the V3D, 32 on Vulkan: a 32-bit ballot (type_shape narrows i64 -> i32). */
             nir_def *bal = nir_ballot(b, 1, 32, x);
             set_def(c, inst, nir_u2uN(b, bal, result_bits(LLVMTypeOf(inst))));
         }
@@ -3698,8 +3698,12 @@ static bool emit_simd_call(struct ctx *c, LLVMValueRef inst, const char *name, u
         bool is_float = false, is_signed = false;
         simd_type_flags(strchr(base, '.'), &is_float, &is_signed);
         nir_def *lane = nir_load_subgroup_invocation(b);
-        /* modulo is always a power of 2 in Metal (2, 4, 8, 16, 32); clamp to subgroup size 16 */
+        /* modulo is always a power of 2 in Metal (2, 4, 8, 16, 32); clamp to the size of a SIMD-group */
+#ifdef MF_GPU_VA64
+        mod = nir_umin(b, mod, nir_load_subgroup_size(b));
+#else
         mod = nir_umin(b, mod, nir_imm_int(b, 16));
+#endif
         nir_def *mask = nir_iadd_imm(b, mod, -1);
         nir_def *local = nir_iand(b, lane, mask);
         nir_def *chunk_base = nir_isub(b, lane, local);
@@ -6176,6 +6180,7 @@ struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitco
             NIR_PASS(_, c.b.shader, nir_lower_vars_to_ssa);
         }
     }
+#ifndef MF_GPU_VA64 /* the Vulkan back end knows its GPU's subgroups (air_vk_simd.c) */
     if (!c.failed && c.has_subgroups) {
         /* Lower subgroup reductions and scans (nir_reduce / inclusive_scan /
        * exclusive_scan) to V3D's native 16-lane shuffle + ballot instructions. */
@@ -6190,6 +6195,7 @@ struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitco
         };
         NIR_PASS(_, c.b.shader, nir_lower_subgroups, &sg_opts);
     }
+#endif
 
     if (!c.failed && t_int64 && !lower_int64(c.b.shader))
         fail(&c, "a 64-bit integer operation has no 32-bit form");

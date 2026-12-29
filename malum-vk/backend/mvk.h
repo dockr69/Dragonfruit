@@ -41,7 +41,7 @@
     F(AllocateCommandBuffers) F(AllocateDescriptorSets) F(AllocateMemory) F(BeginCommandBuffer)             \
     F(BindBufferMemory) F(BindImageMemory) F(CmdBeginQuery) F(CmdBeginRendering) F(CmdBindDescriptorSets)   \
     F(CmdBindIndexBuffer) F(CmdBindPipeline) F(CmdBlitImage) F(CmdClearColorImage) F(CmdClearDepthStencilImage) F(CmdCopyImage) F(CmdResolveImage) F(CmdFillBuffer) F(CmdBindVertexBuffers2) F(CmdCopyBuffer) F(CmdCopyBufferToImage) \
-    F(CmdCopyImageToBuffer) F(CmdDispatch) F(CmdDraw) F(CmdDrawIndexed) F(CmdEndQuery) F(CmdEndRendering)   \
+    F(CmdCopyImageToBuffer) F(CmdDispatch) F(CmdDispatchBase) F(CmdDraw) F(CmdDrawIndexed) F(CmdEndQuery) F(CmdEndRendering)   \
     F(CmdPipelineBarrier2) F(CmdPushConstants) F(CmdResetQueryPool) F(CmdSetBlendConstants)                 \
     F(CmdSetCullMode) F(CmdSetDepthBias) F(CmdSetDepthBiasEnable) F(CmdSetDepthBounds)                      \
     F(CmdSetDepthBoundsTestEnable) F(CmdSetDepthCompareOp) F(CmdSetDepthTestEnable)                         \
@@ -68,6 +68,7 @@ struct mvk_gpu {
     VkQueue queue;
     uint32_t uniform_align, uniform_range;
     uint32_t threads, shared_size; /* of a threadgroup */
+    uint32_t subgroup, lanes;      /* threads in a subgroup, and in what Metal calls a SIMD-group */
     float tick_ns;                 /* of the GPU's clock */
     uint32_t group[3], groups[3];  /* the largest threadgroup and dispatch, per dimension */
     uint32_t memory_type;          /* seen by the CPU, coherent */

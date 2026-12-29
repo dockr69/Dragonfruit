@@ -214,6 +214,10 @@ void mfcs_log_failure(const char *what); /* to the MFCS_LOG file */
 int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uint32_t threadgroups[3],
                   const uint32_t threads_per_group[3], const uint32_t *grid, char *err, size_t err_size);
 
+#ifdef MF_GPU_VA64
+uint32_t mfcs_simd_width(void); /* threads in a SIMD-group */
+#endif
+
 /* ------------------------------------------------------------------------ *
  * Render pipelines (mfrp): application vertex/fragment functions from AIR.
  *

@@ -6,9 +6,11 @@
 #include <dlfcn.h>
 static int fails = 0;
 #ifdef MALUM_GPU_VULKAN
-enum { COLORS = 8 };
+enum { COLORS = 8, BC = 1 };
+#define ARCHITECTURE "qualcomm_a690"
 #else
-enum { COLORS = 4 };
+enum { COLORS = 4, BC = 0 };
+#define ARCHITECTURE "broadcom_v3d71"
 #endif
 #define CHECK(c, ...) do { BOOL passed = !!(c); printf(passed ? "ok   " : "FAIL "); printf(__VA_ARGS__); printf("\n"); if (!passed) ++fails; } while (0)
 @interface NSObject (SPI)
@@ -88,7 +90,8 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   CHECK([dev supportsTextureSampleCount:4], "sample count 4 YES (2q: V3D's 4x tile buffer)");
   /* textures */
   MTLTextureDescriptor *bc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBC1_RGBA width:64 height:64 mipmapped:NO];
-  CHECK(([dev newTextureWithDescriptor:bc] == nil), "BC1 descriptor refused");
+  CHECK([dev supportsBCTextureCompression] == BC, "BC textures: %d", BC);
+  if (!BC) CHECK(([dev newTextureWithDescriptor:bc] == nil), "BC1 descriptor refused");
   CHECK(([dev newSharedTextureWithHandle:nil] == nil), "shared texture handle nil");
   /* asked by apps that don't look at the GPU family first */
   MTLIndirectCommandBufferDescriptor *icb = [MTLIndirectCommandBufferDescriptor new];
@@ -105,7 +108,7 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
         [dev maxTextureDimensionCube] == 4096, "2D/cube texture size %lu", (unsigned long)[dev maxTextureWidth2D]);
   CHECK([dev maxColorAttachments] == COLORS, "colour attachments %lu", (unsigned long)[dev maxColorAttachments]);
   CHECK([dev maxFragmentTextures] == 16 && [dev maxFragmentSamplers] == 16 &&
-        [dev maxVertexAttributes] == 16 && [dev maxFramebufferStorageBits] == 512 &&
+        [dev maxVertexAttributes] == 16 && [dev maxFramebufferStorageBits] == COLORS * 128 &&
         [dev maxFunctionConstantIndices] == 128 && [dev maxTotalComputeThreadsPerThreadgroup] == 1024,
         "render/compute limits (fragment textures %lu, samplers %lu, attributes %lu, framebuffer bits %lu)",
         (unsigned long)[dev maxFragmentTextures],
@@ -123,7 +126,7 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   CHECK([dev featureProfile] == 10001, "featureProfile 10001 (a frozen, non-Apple profile to Metal)");
   /* arch (G3) */
   NSString *an = [[dev architecture] name];
-  CHECK([an isEqualToString:@"broadcom_v3d71"], "architecture.name %s", an.UTF8String);
+  CHECK([an isEqualToString:@ARCHITECTURE], "architecture.name %s", an.UTF8String);
   /* setThreadgroupMemoryLength:atIndex: is kept for the dispatch */
   Class E = objc_getClass("MalumV3DComputeCommandEncoder");
   id ce = (__bridge id)CFBridgingRetain(class_createInstance(E, 0));

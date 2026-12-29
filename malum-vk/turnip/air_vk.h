@@ -26,7 +26,7 @@ enum {
 struct air_vk_layout {
     uint8_t used[AIR_VK_BINDINGS]; /* descriptors in the binding: 0, 1 or AIR_VK_LEVELS */
     VkDescriptorType type[AIR_VK_BINDINGS];
-    uint8_t simd; /* a kernel with SIMD-group functions: it only works with subgroups of exactly this size */
+    bool simd; /* a kernel with SIMD-group functions: it needs subgroups of the size it was made for */
     uint32_t color_reads;    /* render targets read: the pass needs local read or a self-dependency */
     const char *unsupported; /* set when air_vk_lower returns false */
 };
@@ -44,6 +44,11 @@ struct air_vk_dispatch {
     bool
         uneven; /* dispatchThreads: with a grid that is no multiple of 'local'. The caller dispatches the number of
                   * groups rounded up and pushes the grid (3 x uint32_t) as push constant 0. */
+    /* For a kernel with SIMD-group functions (air_vk_simd), whose lanes must all be threads of the grid: 'local' is
+     * then the size of the smaller groups at an edge, too, each size a dispatch from its own base group on.
+     * whole: the size the program asked for, if 'local' is a part of such a grid; the grid is pushed then. */
+    uint32_t whole[3];
+    uint32_t lanes, subgroup; /* of a SIMD-group (what Metal says) and of the GPU's subgroups, a multiple */
 };
 /* Before air_vk_lower: writes to the textures in 'slots' (a mask) are encoded as sRGB. Vulkan has no storage images
  * of sRGB formats, so the caller binds these as the linear format of the same bits. */
@@ -60,6 +65,9 @@ struct air_vk_xr {
     } blend[8];
 };
 void air_vk_encode_xr(struct nir_shader *s, const struct air_vk_xr *x);
+/* Does it use SIMD-group functions? *ballot, if not NULL: set if it asks for the lanes as bits. */
+bool air_vk_simd(const struct nir_shader *s, bool *ballot);
+void air_vk_lower_simd(struct nir_shader *s, uint32_t lanes, uint32_t subgroup); /* air_vk_lower_compute does */
 /* For a kernel, before air_vk_lower. */
 bool air_vk_lower_compute(struct nir_shader *s, const struct mf_air_info *info,
                           const struct air_vk_dispatch *d, const char **why);

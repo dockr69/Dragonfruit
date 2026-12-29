@@ -34,7 +34,7 @@ static bool open_locked(char *err, size_t err_size) {
     }
     INSTANCE(EnumeratePhysicalDevices);
     INSTANCE(GetPhysicalDeviceFeatures2);
-    INSTANCE(GetPhysicalDeviceProperties);
+    INSTANCE(GetPhysicalDeviceProperties2);
     INSTANCE(GetPhysicalDeviceMemoryProperties);
     INSTANCE(GetDeviceProcAddr);
     INSTANCE(CreateDevice);
@@ -46,14 +46,20 @@ static bool open_locked(char *err, size_t err_size) {
     uint32_t n = 1;
     const VkResult found = EnumeratePhysicalDevices(inst, &n, &pd);
     if ((found != VK_SUCCESS && found != VK_INCOMPLETE) || !n) return mvk_fail(err, err_size, "no GPU");
-    VkPhysicalDeviceProperties p;
-    GetPhysicalDeviceProperties(pd, &p);
+    VkPhysicalDeviceVulkan13Properties p13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
+    VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &p13};
+    GetPhysicalDeviceProperties2(pd, &p2);
+    const VkPhysicalDeviceProperties p = p2.properties;
     gpu.uniform_align = p.limits.minUniformBufferOffsetAlignment;
     gpu.uniform_range = p.limits.maxUniformBufferRange;
     gpu.tick_ns = p.limits.timestampPeriod;
     gpu.threads =
         p.limits.maxComputeWorkGroupInvocations < 1024 ? p.limits.maxComputeWorkGroupInvocations : 1024;
     gpu.shared_size = p.limits.maxComputeSharedMemorySize;
+    /* Apple's SIMD-groups have 32 threads. A software renderer has fewer in a subgroup; the tests let two
+     * SIMD-groups share one there, too, if it has enough. */
+    gpu.subgroup = p13.minSubgroupSize;
+    gpu.lanes = gpu.subgroup >= 32 ? 32 : gpu.subgroup >= 16 ? gpu.subgroup / 2 : gpu.subgroup;
     memcpy(gpu.group, p.limits.maxComputeWorkGroupSize, sizeof gpu.group);
     memcpy(gpu.groups, p.limits.maxComputeWorkGroupCount, sizeof gpu.groups);
     VkPhysicalDeviceMemoryProperties m;
@@ -99,6 +105,8 @@ static bool open_locked(char *err, size_t err_size) {
                  {read.dynamicRenderingLocalRead, "dynamicRenderingLocalRead"},
                  {f13.dynamicRendering, "dynamicRendering"},
                  {f13.synchronization2, "synchronization2"},
+                 {f13.subgroupSizeControl && p13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT &&
+                      gpu.lanes >= 4, "subgroups of a fixed size"},
                  {f12.samplerMirrorClampToEdge, "samplerMirrorClampToEdge"},
                  {f12.shaderOutputLayer, "shaderOutputLayer"},
                  {p.limits.maxColorAttachments >= MFRP_MAX_RTS, "enough colour attachments"},

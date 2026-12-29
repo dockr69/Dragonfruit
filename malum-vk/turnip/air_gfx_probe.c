@@ -175,7 +175,7 @@ static struct result compile(nir_shader *s, const struct mf_air_info *info) {
     struct air_vk_layout l;
     if (cs) {
         /* One generic dispatch: the function's workgroup size, and 64 bytes for a threadgroup buffer of any length. */
-        struct air_vk_dispatch d = {0};
+        struct air_vk_dispatch d = {.lanes = 32, .subgroup = 64};
         for (unsigned i = 0; i < 3; i++)
             d.local[i] = s->info.workgroup_size[i] ? s->info.workgroup_size[i] : (i == 0 ? 64 : 1);
         for (unsigned i = 0; i < MF_AIR_MAX_TG_BUFFERS; i++)

@@ -19,6 +19,7 @@ struct mfcs_pipeline {
     struct mvk_stage stage;
     pthread_mutex_t lock; /* the variants; held while one is compiled */
     struct kernel_variant *variants;
+    bool simd;    /* uses SIMD-group functions */
     bool batched; /* a dispatch of it has joined a batch, which may not have run yet */
     char name[128];
 };
@@ -46,6 +47,7 @@ struct mfcs_pipeline *mfcs_pipeline_create_linked(const void *bitcode, size_t si
                                         (const struct mf_air_linked_function *)linked, linked_count, none,
                                         &p->stage.info, why, sizeof why);
     mvk_stage_scan(&p->stage);
+    p->simd = p->stage.nir && air_vk_simd(p->stage.nir, NULL);
     free(none);
     if (p->stage.nir && p->stage.info.stage != MESA_SHADER_COMPUTE) mvk_fail(why, sizeof why, "not a kernel");
     if (p->stage.nir && !why[0]) return p;
@@ -102,7 +104,6 @@ static bool build(const struct mfcs_pipeline *p, struct kernel_variant *v, nir_s
     air_vk_encode_xr(s, &(struct air_vk_xr){v->key.xr, v->key.xr, 0, 0, 0});
     if (!air_vk_lower(s, 0, 1, v->key.storage, &v->set.layout))
         return mvk_fail(err, err_size, "%s", v->set.layout.unsupported);
-    if (v->set.layout.simd) return mvk_fail(err, err_size, "SIMD-group functions are not supported yet");
     VkDescriptorSetLayoutBinding b[AIR_VK_BINDINGS];
     const VkDescriptorSetLayoutCreateInfo dc = {
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
@@ -115,9 +116,13 @@ static bool build(const struct mfcs_pipeline *p, struct kernel_variant *v, nir_s
     MVK_TRY(vk.CreatePipelineLayout(gpu.dev, &lc, NULL, &v->layout), err, err_size);
     const VkPipelineShaderStageNirCreateInfoMESA nc = {
         VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_NIR_CREATE_INFO_MESA, NULL, s};
+    const VkPipelineShaderStageRequiredSubgroupSizeCreateInfo size = {
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, (void *)&nc, gpu.subgroup};
     const VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                                            .flags = v->key.d.whole[0] ? VK_PIPELINE_CREATE_DISPATCH_BASE_BIT : 0,
                                             .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                                                      &nc, 0, VK_SHADER_STAGE_COMPUTE_BIT, VK_NULL_HANDLE,
+                                                      v->set.layout.simd ? (const void *)&size : &nc, 0,
+                                                      VK_SHADER_STAGE_COMPUTE_BIT, VK_NULL_HANDLE,
                                                       "main", NULL},
                                             .layout = v->layout};
     MVK_TRY(vk.CreateComputePipelines(gpu.dev, mvk_cache(), 1, &ci, NULL, &v->pipeline), err, err_size);
@@ -146,6 +151,37 @@ static const struct kernel_variant *variant(struct mfcs_pipeline *p, const struc
     }
     pthread_mutex_unlock(&p->lock);
     return v;
+}
+/* Dispatches of one size of threadgroup each, which make up the grid */
+struct piece {
+    const struct kernel_variant *v;
+    uint32_t base[3], count[3]; /* threadgroups */
+};
+/* Usually one. The lanes of a SIMD-group must all be threads of the grid, so for a kernel that uses them an uneven
+ * grid is the whole groups and, apart, the smaller ones at each edge. 0: no pipeline */
+static unsigned pieces(struct mfcs_pipeline *p, const struct kernel_key *all, const uint32_t count[3],
+                       const uint32_t *grid, struct piece to[8], char *err, size_t err_size) {
+    const bool split = p->simd && all->d.uneven;
+    unsigned n = 0;
+    for (unsigned at = 0; at < (split ? 8 : 1); at++) {
+        struct piece *t = &to[n];
+        struct kernel_key key = *all;
+        bool any = true;
+        *t = (struct piece){.count = {count[0], count[1], count[2]}};
+        for (unsigned i = 0; split && i < 3; i++) {
+            const uint32_t whole = grid[i] / all->d.local[i], rest = grid[i] % all->d.local[i];
+            key.d.whole[i] = all->d.local[i];
+            if (at >> i & 1) key.d.local[i] = rest;
+            t->base[i] = at >> i & 1 ? whole : 0;
+            t->count[i] = at >> i & 1 ? rest != 0 : whole;
+            any &= t->count[i] != 0;
+        }
+        if (split) key.d.uneven = false;
+        if (!any) continue;
+        if (!(t->v = variant(p, &key, err, err_size))) return 0;
+        n++;
+    }
+    return n;
 }
 int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *b, const uint32_t groups[3],
                   const uint32_t local[3], const uint32_t *grid, char *err, size_t err_size) {
@@ -190,8 +226,10 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *b, const uint32
     key.storage = mvk_storage_mask(&p->stage, b->buffers, false);
     key.srgb = mvk_srgb_mask(&p->stage, b->textures);
     key.xr = mvk_xr_mask(&p->stage, b->textures);
-    const struct kernel_variant *v = variant(p, &key, err, err_size);
-    if (!v) return 0;
+    if (p->simd) key.d.lanes = gpu.lanes, key.d.subgroup = gpu.subgroup;
+    struct piece piece[8];
+    const unsigned n = pieces(p, &key, count, grid, piece, err, err_size);
+    if (!n) return 0;
     /* Not waited for, where the caller allows it: it joins the batch like a pass (mvk_batch.c) */
     bool batched =
         b->ticket && mvk_batch_on() && !p->stage.stores && __builtin_popcount(p->stage.written) <= 4;
@@ -212,19 +250,22 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *b, const uint32
     }
     if (!batched) mvk_batch_flush_known(); /* what is queued runs first */
     VkCommandBuffer cb[2] = {mvk_use_commands(&u), mvk_use_commands(&u)};
-    VkDescriptorSet set;
+    VkDescriptorSet set[8];
     const struct mvk_bindings r = {b->buffers, b->textures, b->samplers, NULL};
     bool ok = (cb[0] && cb[1]) || mvk_fail(err, err_size, "no memory for commands");
+    if (ok) mvk_barrier(cb[0]);
+    for (unsigned k = 0; k < n && ok; k++)
+        ok = mvk_bind(&u, &images, cb[0], &piece[k].v->set, &p->stage, &r, &set[k], err, err_size);
     if (ok) {
         mvk_barrier(cb[0]);
-        ok = mvk_bind(&u, &images, cb[0], &v->set, &p->stage, &r, &set, err, err_size);
-    }
-    if (ok) {
-        mvk_barrier(cb[0]);
-        vk.CmdBindPipeline(cb[1], VK_PIPELINE_BIND_POINT_COMPUTE, v->pipeline);
-        vk.CmdBindDescriptorSets(cb[1], VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &set, 0, NULL);
-        if (key.d.uneven) vk.CmdPushConstants(cb[1], v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 12, grid);
-        vk.CmdDispatch(cb[1], count[0], count[1], count[2]);
+        for (unsigned k = 0; k < n; k++) {
+            const struct kernel_variant *v = piece[k].v;
+            const uint32_t *base = piece[k].base, *groups_here = piece[k].count;
+            vk.CmdBindPipeline(cb[1], VK_PIPELINE_BIND_POINT_COMPUTE, v->pipeline);
+            vk.CmdBindDescriptorSets(cb[1], VK_PIPELINE_BIND_POINT_COMPUTE, v->layout, 0, 1, &set[k], 0, NULL);
+            if (key.d.uneven) vk.CmdPushConstants(cb[1], v->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 12, grid);
+            vk.CmdDispatchBase(cb[1], base[0], base[1], base[2], groups_here[0], groups_here[1], groups_here[2]);
+        }
         mvk_barrier(cb[1]);
         for (const struct mvk_image *i = images.first; i; i = i->next)
             if (i->written) mvk_image_store(cb[1], i, NULL);
@@ -253,6 +294,9 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *b, const uint32
 }
 
 /* --- questions the plug-in asks ------------------------------------------ */
+uint32_t mfcs_simd_width(void) {
+    return gpu.dev ? gpu.lanes : 32;
+}
 uint32_t mfcs_pipeline_max_threads(const struct mfcs_pipeline *p) {
     (void)p;
     return gpu.threads;

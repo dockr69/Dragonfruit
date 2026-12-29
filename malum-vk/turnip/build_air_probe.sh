@@ -61,7 +61,7 @@ PY
 )
 for d in compiler/nir vulkan/util freedreno freedreno/common; do FLAGS+=(-I"$M/src/$d" -I"$B/src/$d"); done
 CC=(clang -arch arm64 -O2 -std=gnu11 -w -I"$REPO/malum-air2v3d/runtime" -I"$REPO/malum-metal/v3d" "${FLAGS[@]}")
-for f in air_probe air_gfx_probe air_vk air_vk_compute; do "${CC[@]}" -c "$HERE/$f.c" -o "$WORK/$f.o"; done
+for f in air_probe air_gfx_probe air_vk air_vk_compute air_vk_simd; do "${CC[@]}" -c "$HERE/$f.c" -o "$WORK/$f.o"; done
 # air_vk_options.cc sees Turnip's private structs: the flags of Turnip's own tu_device.cc
 python3 -I - "$B" "$HERE/air_vk_options.cc" "$WORK/air_vk_options.o" <<'PY'
 import json, shlex, subprocess, sys
@@ -91,7 +91,7 @@ read -ra LLVM <<< "$("$LLVM_CONFIG" --ldflags) $(tr '\n' ' ' < "$G/out/llvm-stat
 cp "$TURNIP/out-fake/libdrm.dylib" "$WORK/"
 link() {
     clang++ -arch arm64 -w -Wl,-dead_strip,-undefined,dynamic_lookup,-rpath,@executable_path "$@" \
-        "$WORK/air_vk.o" "$WORK/air_vk_compute.o" "$WORK/air_vk_options.o" "$WORK/air2nir.o" "$G/out/obj/air2nir_passes.o" \
+        "$WORK/air_vk.o" "$WORK/air_vk_compute.o" "$WORK/air_vk_simd.o" "$WORK/air_vk_options.o" "$WORK/air2nir.o" "$G/out/obj/air2nir_passes.o" \
         "$B"/src/freedreno/vulkan/libvulkan_freedreno.dylib.p/*.o "${LIBS[@]}" "${LLVM[@]}" "$WORK/libdrm.dylib" -lz
 }
 link "$WORK/air_probe.o" -o "$WORK/air_probe"

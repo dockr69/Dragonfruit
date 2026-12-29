@@ -77,15 +77,9 @@ static bool image(struct ctx *c, nir_builder *b, nir_intrinsic_instr *i, nir_int
     return true;
 }
 /* Vulkan ends a uniform buffer at 64 KiB, Metal does not: what may be read beyond that is a storage buffer.
- * Also finds the images that need a descriptor per mip level, and SIMD-group functions. */
+ * Also finds the images that need a descriptor per mip level. */
 static bool survey(nir_builder *b, nir_intrinsic_instr *i, void *data) {
     struct ctx *c = data;
-    if (b->shader->info.stage == MESA_SHADER_COMPUTE) {
-        const char *n = nir_intrinsic_infos[i->intrinsic].name;
-        if (strstr(n, "subgroup") || strstr(n, "shuffle") || strstr(n, "ballot") || strstr(n, "vote") ||
-            strstr(n, "elect") || strstr(n, "read_invocation") || strstr(n, "read_first_invocation"))
-            c->out->simd = 16; /* air2nir.c lowers them to 16 lanes, the V3D's */
-    }
     if (i->intrinsic == nir_intrinsic_image_store && nir_src_is_const(i->src[0]) &&
         nir_src_as_uint(i->src[0]) < 32 && !(nir_src_is_const(i->src[4]) && !nir_src_as_uint(i->src[4])))
         c->levels |= 1u << nir_src_as_uint(i->src[0]);
@@ -334,6 +328,9 @@ bool air_vk_lower(nir_shader *s, uint32_t set, uint32_t samples, uint32_t storag
     NIR_PASS(_, s, nir_lower_explicit_io, nir_var_mem_shared, nir_address_format_32bit_offset);
     NIR_PASS(_, s, nir_opt_constant_folding);
     nir_shader_intrinsics_pass(s, survey, nir_metadata_all, &c);
+    bool ballot = false;
+    out->simd = air_vk_simd(s, &ballot) && s->info.stage == MESA_SHADER_COMPUTE;
+    if (ballot && !out->simd) out->unsupported = "simd_ballot outside a kernel"; /* more lanes than its bits */
     nir_shader_instructions_pass(s, lower, nir_metadata_control_flow, &c);
     if (s->info.stage == MESA_SHADER_FRAGMENT) number_outputs(s);
     NIR_PASS(_, s, nir_lower_mem_access_bit_sizes,

@@ -63,7 +63,7 @@ cc = ["clang", "-std=c11", "-arch", "arm64", "-O2", *warn, f"-I{drm}", f"-I{drm}
 cxx, _ = flags("vulkan/tu_device.cc")
 jobs = [(cc, vk + f"/{f}.c") for f in ("libdrm_malum", "malum_msm", "malum_msm_iokit")]
 jobs += [(c, f) for f in sorted(glob.glob(vk + "/backend/mvk_*.c"))]
-jobs += [(c, vk + f"/turnip/{f}.c") for f in ("air_vk", "air_vk_compute")]
+jobs += [(c, vk + f"/turnip/{f}.c") for f in ("air_vk", "air_vk_compute", "air_vk_simd")]
 jobs += [(c, runtime + f"/{f}.c") for f in ("air2nir", "air_stitch", "air_reflect")]
 jobs += [(cxx + ["-w"], vk + "/turnip/air_vk_options.cc")]
 

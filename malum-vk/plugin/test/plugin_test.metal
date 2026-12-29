@@ -79,3 +79,57 @@ fragment Eight eight_fragment(float4 at [[position]]) {
 fragment Eight eight_again(float4 at [[position]], float4 b [[color(1)]], float4 g [[color(6)]]) {
     return {float4(1), b.brga, 1, float2(1), 1, float4(1), g.bgra, uint4(1)};
 }
+/* SIMD-group functions: what each thread gets, which plugin_test.m works out again from the lanes it reports */
+struct Lanes {
+    uint simd, lane, width, simds, group, in_group, at_x, at_y, group_w, group_h, groups_x, groups_y;
+    uint sum, low, high, before, product, broadcast, first, swapped, down, filled, quad, quad_third, any, all, ballot;
+    uint is_first, odd_sum, ands, xors, halves, three, big;
+};
+kernel void lanes(device Lanes *out [[buffer(0)]], const device uint *in [[buffer(1)]], constant uint &width [[buffer(2)]],
+                  uint2 p [[thread_position_in_grid]], uint2 g [[threadgroup_position_in_grid]],
+                  uint2 gn [[threadgroups_per_grid]], uint2 size [[threads_per_threadgroup]],
+                  uint i [[thread_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],
+                  uint simd [[simdgroup_index_in_threadgroup]], uint n [[threads_per_simdgroup]],
+                  uint simds [[simdgroups_per_threadgroup]]) {
+    const uint at = p.y * width + p.x, x = in[at];
+    Lanes r = {simd, lane, n, simds, g.y * gn.x + g.x, i, p.x, p.y, size.x, size.y, gn.x, gn.y};
+    r.sum = simd_sum(x);
+    r.low = as_type<uint>(simd_min(as_type<int>(x)));
+    r.high = uint(simd_max(float(x >> 12)));
+    r.before = simd_prefix_exclusive_sum(x);
+    r.product = simd_prefix_inclusive_product(x | 1);
+    r.broadcast = simd_broadcast(x, ushort(1));
+    r.swapped = simd_shuffle(x, ushort(lane ^ 1));
+    r.down = simd_shuffle_down(x, ushort(1));
+    r.filled = simd_shuffle_and_fill_down(x, ~x, ushort(3));
+    r.quad = quad_sum(x);
+    r.quad_third = quad_broadcast(x, ushort(2));
+    r.any = simd_any(x % 23 == 0);
+    r.all = simd_all(x % 23 != 0);
+    r.ballot = uint(ulong(simd_vote::vote_t(simd_ballot(x & 4))));
+    r.ands = simd_and(x | 0xffff);
+    r.xors = simd_xor(x);
+    r.halves = simd_sum(ushort(x));
+    const uint3 three = simd_sum(uint3(x, x >> 1, x ^ 5));
+    r.three = three.x ^ three.y ^ three.z;
+    r.big = as_type<uint>(simd_max(half(x & 511)) == half(511) ? 1.0f : 0.0f);
+    if (x & 2) {
+        r.first = simd_broadcast_first(x);
+        r.is_first = simd_is_first();
+        r.odd_sum = simd_sum(x);
+    }
+    out[at] = r;
+}
+/* the sum of a threadgroup: by SIMD-groups first, then across the barrier */
+kernel void group_sums(device uint *out [[buffer(0)]], const device uint *in [[buffer(1)]], constant uint &width [[buffer(2)]],
+                       threadgroup uint *part [[threadgroup(0)]], uint2 p [[thread_position_in_grid]],
+                       uint i [[thread_index_in_threadgroup]], uint simd [[simdgroup_index_in_threadgroup]],
+                       uint simds [[simdgroups_per_threadgroup]]) {
+    const uint mine = simd_sum(in[p.y * width + p.x]);
+    if (simd_is_first()) part[simd] = mine;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint all = 0;
+    for (uint k = 0; k < simds; k++)
+        all += part[k];
+    out[p.y * width + p.x] = all + i;
+}
