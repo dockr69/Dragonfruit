@@ -477,6 +477,9 @@ struct mfrp_draw {
     uint8_t index_type;       /* MTLIndexType: 0 uint16, 1 uint32 */
     struct mfcs_buffer index; /* index buffer (handle/va/offset) */
     int32_t base_vertex;
+    /* Vulkan only. With a handle: the GPU reads the counts, starts and bases there (MTLDraw[Indexed]PrimitivesIndirectArguments)
+     * when it draws; those above are not used. */
+    struct mfcs_buffer indirect;
 };
 
 struct mfrp_pass;

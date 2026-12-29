@@ -8,6 +8,9 @@ enum { REGIONS = 256 };
 bool mvk_plugin_blits(void) {
     return mvk_batch_on() && !mvk_batch_wanted() && !mvk_switched("blitwait");
 }
+bool mvk_plugin_writes(uint32_t handle) {
+    return mvk_batch_writes(handle);
+}
 /* The bytes from 'at' on that the rows take; false: they are not inside the buffer */
 static bool extent(const struct mvk_bo *bo, uint64_t at, uint64_t pitch, uint64_t bytes, uint64_t rows, uint64_t *end) {
     if (at > bo->size || bytes > bo->size - at) return false;

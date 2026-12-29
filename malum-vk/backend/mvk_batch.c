@@ -26,7 +26,7 @@
 #include <dlfcn.h>
 
 static const uint64_t stay_least = 1ull << 20, stay_most = 768ull << 20; /* a program's */
-enum { PENDING = 160, IMAGES = 384, STAYING = 96 /* a program's: well below IMAGES / 2 */, DONE = 4 * PENDING, WRITTEN = 4, SHOWN = 8, IDLE = 240 };
+enum { PENDING = 160, IMAGES = 384, STAYING = 96 /* a program's: well below IMAGES / 2 */, DONE = 4 * PENDING, WRITTEN = MVK_WRITTEN, SHOWN = 8, IDLE = 240 };
 
 /* x0, y0, x1, y1; empty: x0 >= x1 */
 struct mvk_kept {
@@ -498,6 +498,13 @@ bool mvk_batch_hand_over(const struct mfrp_ticket *ticket) {
     asked_from = NULL;
     unlock();
     return ok;
+}
+bool mvk_batch_writes(uint32_t handle) {
+    struct mvk_bo bo;
+    lock();
+    const bool yes = mvk_bo_get(handle, &bo) && (written(&bo) || mvk_flight_uses(&bo, true));
+    unlock();
+    return yes;
 }
 void mvk_batch_settle(uint32_t handle) {
     struct mvk_bo bo;

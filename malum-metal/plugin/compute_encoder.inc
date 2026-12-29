@@ -482,6 +482,12 @@ MALUM_COMMAND_ERRORS("compute command encoder")
             gthreads[1] = (uint32_t)threads->height;
             gthreads[2] = (uint32_t)threads->depth;
         }
+        /* a program's joins its passes; what the CPU copies for it, or a surface it writes, is waited for */
+        BOOL alone = mir.n || texMir;
+        const uint32_t writes = mfcs_pipeline_tex_write_mask((struct mfcs_pipeline *)_pso->_mfcs);
+        for (int i = 0; i < 16; ++i)
+            alone |= (writes >> i & 1) && _boundTexs[i] && rv_tex_root(_boundTexs[i])->_iosurface;
+        if (!alone && _cb && rv_blits_queue()) b->ticket = &_cb->_renderTicket;
         rv_mirror_upload(&mir);
         const double t0 = rv_host_seconds();
         int ok = mfcs_dispatch((struct mfcs_pipeline *)_pso->_mfcs, b, tgs, tpg, threads ? gthreads : NULL,
@@ -494,7 +500,7 @@ MALUM_COMMAND_ERRORS("compute command encoder")
             if (!gIsWindowServer && tgs[0] && tgs[1] && tgs[2] &&
                 !__atomic_exchange_n(&firstCompute, 1, __ATOMIC_RELAXED))
                 malum_public_log("V3D app compute dispatch completed");
-            if (!b->queued) rv_mirror_writeback(&mir); /* (a queued one writes no buffers) */
+            if (!b->queued) rv_mirror_writeback(&mir); /* (a queued one has none) */
             rv_mirror_free(&mir);
             const uint32_t wmask = mfcs_pipeline_tex_write_mask((struct mfcs_pipeline *)_pso->_mfcs);
             for (int i = 0; i < 16; ++i) {

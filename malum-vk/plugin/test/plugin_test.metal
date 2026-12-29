@@ -228,3 +228,25 @@ struct Described {
 kernel void described_kernel(constant Described &w [[buffer(0)]], uint i [[thread_position_in_grid]]) {
     w.out[i] = float4(w.a * i + w.c[i & 3], w.b[i % 3].y + w.d);
 }
+
+/* the arguments of indirect draws, as MoltenVK makes them on the GPU */
+struct Counts { uint count, instances, start, base, instance; };
+kernel void make_arguments(device Counts *indexed [[buffer(0)]], device uint4 *plain [[buffer(1)]],
+                           const device uint *in [[buffer(2)]], constant uint &round [[buffer(3)]],
+                           uint i [[thread_position_in_grid]]) {
+    indexed[i] = Counts{in[i % 4] * 3, 1 + (i & 1), i % 2 * 3, i, round + i};
+    plain[i] = uint4(3, i % 3, i * 3, round);
+}
+struct Placed { float4 at [[position]]; float4 tint; };
+vertex Placed placed_vertex(uint v [[vertex_id]], uint n [[instance_id]], uint first [[base_instance]],
+                            constant float4 &where [[buffer(0)]]) {
+    const float2 corner = float2(v % 3 == 1, v % 3 == 2) * 0.3f;
+    return {float4(where.xy + corner + float2(0.13f * (v / 3), 0.21f * n), 0.5f, 1),
+            float4(0.1f * (n - first) + 0.2f, 0.08f * (first % 12), 0.1f * (v % 9), 1)};
+}
+fragment float4 placed_fragment(Placed in [[stage_in]]) {
+    return in.tint;
+}
+kernel void fill_rows(device uint *to [[buffer(0)]], constant uint &value [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+    to[i] = value + i % 7 * 0x100;
+}

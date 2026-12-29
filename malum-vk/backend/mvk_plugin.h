@@ -41,6 +41,7 @@ struct mvk_plugin_blit {
     uint32_t src, dst; /* handles */
     uint64_t src_at, dst_at, src_pitch, dst_pitch, bytes, rows;
 };
+bool mvk_plugin_writes(uint32_t handle); /* what is queued or runs writes there: the CPU would have to wait */
 bool mvk_plugin_blits(void); /* whether it is done at all */
 bool mvk_plugin_blit(const struct mvk_plugin_blit *copy, struct mfrp_ticket *ticket);
 

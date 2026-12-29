@@ -12,7 +12,7 @@ uint32_t mvk_storage_mask(const struct mvk_stage *s, const struct mfcs_buffer *b
             mask |= 1u << i;
     return mask;
 }
-/* Writes memory other than a texture named by its slot: such a kernel is waited for (mvk_compute.c) */
+/* Writes memory other than a texture named by its slot */
 static bool writes_memory(const nir_intrinsic_instr *i) {
     switch (i->intrinsic) {
     case nir_intrinsic_store_ssbo:
@@ -48,7 +48,11 @@ static bool scan(struct nir_builder *b, nir_intrinsic_instr *i, void *stage) {
     (void)b;
     struct mvk_stage *s = stage;
     const bool load = i->intrinsic == nir_intrinsic_load_ubo;
-    s->stores |= writes_memory(i);
+    if (writes_memory(i)) {
+        s->stores = true;
+        s->reaches |= i->intrinsic != nir_intrinsic_store_ssbo && i->intrinsic != nir_intrinsic_ssbo_atomic &&
+                      i->intrinsic != nir_intrinsic_ssbo_atomic_swap;
+    }
     if ((i->intrinsic != nir_intrinsic_image_store && !load) || !nir_src_is_const(i->src[0])) return false;
     const uint64_t slot = nir_src_as_uint(i->src[0]);
     if (!load) {

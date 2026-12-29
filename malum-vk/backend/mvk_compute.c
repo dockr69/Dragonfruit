@@ -183,6 +183,31 @@ static unsigned pieces(struct mfcs_pipeline *p, const struct kernel_key *all, co
     }
     return n;
 }
+/* The buffers a kernel may write: all it has but constants. false: it writes others, too, or too many to keep track of */
+static bool written_buffers(const struct mvk_stage *s, const struct mfcs_bindings *b, uint32_t *mask) {
+    *mask = 0;
+    if (!s->stores) return __builtin_popcount(s->written) <= MVK_WRITTEN;
+    if (s->reaches || s->info.indirect_count || s->info.indirect_texture_count || s->info.list_mask) return false;
+    for (unsigned i = 0; i < MFCS_MAX_BUFFERS; i++)
+        if (s->info.buffer_mask >> i & 1 && !s->extent[i] && b->buffers[i].handle && !b->buffers[i].bytes) *mask |= 1u << i;
+    return __builtin_popcount(s->written) + __builtin_popcount(*mask) <= MVK_WRITTEN;
+}
+/* In 'cb', before the kernel: the batch's images of what it writes. After it has joined ('cb' NULL): it has written. */
+static bool buffers_written(struct mvk_use *u, VkCommandBuffer cb, const struct mfcs_bindings *b, uint32_t mask) {
+    for (unsigned i = 0; i < MFCS_MAX_BUFFERS; i++) {
+        struct mvk_bo bo;
+        uint64_t lo;
+        if (!(mask >> i & 1) || !mvk_bo_get(b->buffers[i].handle, &bo) || !mvk_bo_at(&bo, b->buffers[i].va, &lo)) continue;
+        lo += b->buffers[i].offset;
+        if (!cb)
+            mvk_batch_wrote(&bo, lo, bo.size);
+        else if (!mvk_batch_copies(u, cb, &bo, lo, bo.size, true))
+            return false;
+        else
+            mvk_use_range(u, bo.buffer, lo, bo.size, true);
+    }
+    return true;
+}
 int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *b, const uint32_t groups[3],
                   const uint32_t local[3], const uint32_t *grid, char *err, size_t err_size) {
     if (err && err_size) err[0] = 0;
@@ -231,8 +256,8 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *b, const uint32
     const unsigned n = pieces(p, &key, count, grid, piece, err, err_size);
     if (!n) return 0;
     /* Not waited for, where the caller allows it: it joins the batch like a pass (mvk_batch.c) */
-    bool batched =
-        b->ticket && mvk_batch_on() && !p->stage.stores && __builtin_popcount(p->stage.written) <= 4;
+    uint32_t stored;
+    bool batched = written_buffers(&p->stage, b, &stored) && b->ticket && mvk_batch_on();
     struct mvk_use u;
     struct mvk_images images = {NULL};
     if (!mvk_use_begin(&u, err, err_size)) return 0;
@@ -256,6 +281,8 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *b, const uint32
     if (ok) mvk_barrier(cb[0]);
     for (unsigned k = 0; k < n && ok; k++)
         ok = mvk_bind(&u, &images, cb[0], &piece[k].v->set, &p->stage, &r, &set[k], err, err_size);
+    if (ok && batched)
+        ok = buffers_written(&u, cb[0], b, stored) || mvk_fail(err, err_size, "no memory to keep what it overwrites");
     if (ok) {
         mvk_barrier(cb[0]);
         for (unsigned k = 0; k < n; k++) {
@@ -282,6 +309,7 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *b, const uint32
             mvk_image_range(&i->t, &bo, &lo, &hi);
             mvk_batch_wrote(&bo, lo, hi);
         }
+        (void)buffers_written(&u, NULL, b, stored);
         b->queued = 1;
     } else if (batched)
         mvk_batch_abort();

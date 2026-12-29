@@ -102,6 +102,7 @@ static bool open_locked(char *err, size_t err_size) {
         VkBool32 has;
         const char *name;
     } needs[] = {{ro2.nullDescriptor, "nullDescriptor"},
+                 {f.features.drawIndirectFirstInstance, "drawIndirectFirstInstance"},
                  {m5.maintenance5, "maintenance5"},
                  {dv.vertexAttributeInstanceRateDivisor, "vertexAttributeInstanceRateDivisor"},
                  {order.rasterizationOrderColorAttachmentAccess, "rasterizationOrderColorAttachmentAccess"},
@@ -186,7 +187,8 @@ static uint32_t table_size;
 
 static const VkBufferUsageFlags usage =
     VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
-    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+    VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
 
 static bool allocate(uint64_t size, struct mvk_bo *bo) {
     *bo = (struct mvk_bo){.size = size};

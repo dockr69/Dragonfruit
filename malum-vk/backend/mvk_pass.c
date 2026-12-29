@@ -712,7 +712,8 @@ int mfrp_draw(struct mfrp_pass *p, const struct mfrp_draw_state *st, const struc
     struct mfrp_pipeline *pl = st->pipeline;
     if (!p->open) return mvk_fail(err, err_size, "the pass has failed before");
     if (dr->primitive > 4) return mvk_fail(err, err_size, "primitive type %u", dr->primitive);
-    if (!dr->vertex_count || !dr->instance_count || st->viewport[2] == 0 || st->viewport[3] == 0) return 1;
+    const bool indirect = dr->indirect.handle; /* the GPU has the counts */
+    if ((!indirect && (!dr->vertex_count || !dr->instance_count)) || st->viewport[2] == 0 || st->viewport[3] == 0) return 1;
     if (!(st->viewport[2] > 0)) return mvk_fail(err, err_size, "a viewport of width %g", st->viewport[2]);
     if (!matches(p, &pl->d, err, err_size)) return 0;
     const struct mf_air_info *vs = &pl->stage[0].info, *fs = &pl->stage[1].info;
@@ -756,12 +757,17 @@ int mfrp_draw(struct mfrp_pass *p, const struct mfrp_draw_state *st, const struc
         const uint32_t bytes = dr->index_type ? 4 : 2;
         if (offset % bytes)
             return mvk_fail(err, err_size, "index buffer offset %llu", (unsigned long long)offset);
-        if (((uint64_t)dr->vertex_start + dr->vertex_count) * bytes > size)
+        if (!indirect && ((uint64_t)dr->vertex_start + dr->vertex_count) * bytes > size)
             return mvk_fail(err, err_size, "%u indices from %u on are not in the index buffer",
                             dr->vertex_count, dr->vertex_start);
         vk.CmdBindIndexBuffer(cb, buffer, offset,
                               dr->index_type ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
     }
+    VkBuffer arguments = VK_NULL_HANDLE;
+    uint64_t arguments_at = 0, there = 0;
+    if (indirect && (!memory_of(p, &dr->indirect, &arguments, &arguments_at, &there) || arguments_at % 4 ||
+                     there < (dr->indexed ? sizeof(VkDrawIndexedIndirectCommand) : sizeof(VkDrawIndirectCommand))))
+        return mvk_fail(err, err_size, "%s: indirect arguments at %llu", pl->name, (unsigned long long)arguments_at);
     const bool reads = v->set[1].layout.color_reads;
     if (p->drawn && reads != p->read) order_targets(cb);
     p->read = reads;
@@ -773,7 +779,12 @@ int mfrp_draw(struct mfrp_pass *p, const struct mfrp_draw_state *st, const struc
     /* Metal cuts strips at the largest index, always */
     vk.CmdSetPrimitiveRestartEnable(cb, dr->indexed && (dr->primitive == 2 || dr->primitive == 4));
     if (p->timed) mvk_draw_times_before(&p->use, copy, cb, p->draws);
-    if (dr->indexed)
+    /* Metal's structures are Vulkan's */
+    if (indirect && dr->indexed)
+        vk.CmdDrawIndexedIndirect(cb, arguments, arguments_at, 1, 0);
+    else if (indirect)
+        vk.CmdDrawIndirect(cb, arguments, arguments_at, 1, 0);
+    else if (dr->indexed)
         vk.CmdDrawIndexed(cb, dr->vertex_count, dr->instance_count, dr->vertex_start, dr->base_vertex,
                           dr->base_instance);
     else

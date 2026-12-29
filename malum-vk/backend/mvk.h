@@ -41,7 +41,7 @@
     F(AllocateCommandBuffers) F(AllocateDescriptorSets) F(AllocateMemory) F(BeginCommandBuffer)             \
     F(BindBufferMemory) F(BindImageMemory) F(CmdBeginQuery) F(CmdBeginRendering) F(CmdBindDescriptorSets)   \
     F(CmdBindIndexBuffer) F(CmdBindPipeline) F(CmdBlitImage) F(CmdClearColorImage) F(CmdClearDepthStencilImage) F(CmdCopyImage) F(CmdResolveImage) F(CmdFillBuffer) F(CmdBindVertexBuffers2) F(CmdCopyBuffer) F(CmdCopyBufferToImage) \
-    F(CmdCopyImageToBuffer) F(CmdDispatch) F(CmdDispatchBase) F(CmdDraw) F(CmdDrawIndexed) F(CmdEndQuery) F(CmdEndRendering)   \
+    F(CmdCopyImageToBuffer) F(CmdDispatch) F(CmdDispatchBase) F(CmdDraw) F(CmdDrawIndexed) F(CmdDrawIndirect) F(CmdDrawIndexedIndirect) F(CmdEndQuery) F(CmdEndRendering)   \
     F(CmdPipelineBarrier2) F(CmdPushConstants) F(CmdResetQueryPool) F(CmdSetBlendConstants)                 \
     F(CmdSetCullMode) F(CmdSetDepthBias) F(CmdSetDepthBiasEnable) F(CmdSetDepthBounds)                      \
     F(CmdSetDepthBoundsTestEnable) F(CmdSetDepthCompareOp) F(CmdSetDepthTestEnable)                         \
@@ -454,6 +454,8 @@ bool mvk_flight_uses(const struct mvk_bo *bo, bool only_writes);
 /* A kernel joins the batch like a pass, between mvk_batch_begin and mvk_batch_end, with mvk_batch_hold around all of
  * it. Then, for each texture it wrote: */
 bool mvk_batch_copies(struct mvk_use *u, VkCommandBuffer cb, const struct mvk_bo *bo, uint64_t lo, uint64_t hi, bool written); /* mvk_copy.c */
+bool mvk_batch_writes(uint32_t handle); /* passes that have not run do */
+enum { MVK_WRITTEN = 4 }; /* as often a pass can say so: */
 void mvk_batch_wrote(const struct mvk_bo *bo, uint64_t lo, uint64_t hi);
 /* memory [lo, hi) of 'bo' is about to be written other than by drawing: kept images of it go; what is newer than
  * memory is there first */
@@ -499,6 +501,7 @@ struct mvk_stage {
     struct mf_air_info info;
     uint32_t written; /* textures */
     bool stores;      /* writes buffers */
+    bool reaches;     /* and others than those at its slots, or it is not known which */
     uint32_t indexed; /* constant buffers read at offsets only known at run time: always storage buffers */
     uint16_t extent[MFCS_MAX_BUFFERS]; /* the others: how far they are read; 0: further than is worth a copy */
 };

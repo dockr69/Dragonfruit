@@ -554,3 +554,65 @@ static void catches_up(void) {
     finish(cb);
     if (!problem) keep_texture(t, 0);
 }
+/* A kernel makes the arguments that the pass after it draws with, round after round, and the CPU waits for none of it.
+ * Between them another kernel writes the buffer that the target lies in. */
+static void arguments_from_the_gpu(void) {
+    NSError *err = nil;
+    MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+    pd.vertexFunction = [lib newFunctionWithName:@"placed_vertex"];
+    pd.fragmentFunction = [lib newFunctionWithName:@"placed_fragment"];
+    pd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+    id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
+    id<MTLComputePipelineState> make = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"make_arguments"] error:&err],
+                                fill = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"fill_rows"] error:&err];
+    if (!need(p, @"pipeline", err) || !need(make, @"kernel", err) || !need(fill, @"kernel", err)) return;
+    id<MTLBuffer> indexed = buffer(20 * 8 + 32, 0), plain = buffer(16 * 8, 0), in = buffer(16, 0), order = buffer(64, 0),
+                  rows = buffer(96 * 512, 0);
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:96 height:96 mipmapped:NO];
+    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    td.storageMode = rows.storageMode;
+    id<MTLTexture> t = [rows newTextureWithDescriptor:td offset:0 bytesPerRow:512];
+    if (!need(t, @"texture of a buffer", nil) || problem) return;
+    memcpy(in.contents, (uint32_t[]){1, 2, 0, 3}, 16);
+    for (int i = 0; i < 32; i++)
+        ((uint16_t *)order.contents)[i] = (uint16_t)(i % 12);
+    id<MTLCommandBuffer> cb = nil;
+    for (uint32_t round = 0; round < 5; round++) {
+        if (!cb) cb = [queue commandBuffer];
+        id<MTLComputeCommandEncoder> c = [cb computeCommandEncoder];
+        [c setComputePipelineState:make];
+        [c setBuffer:indexed offset:32 atIndex:0];
+        [c setBuffer:plain offset:0 atIndex:1];
+        [c setBuffer:in offset:0 atIndex:2];
+        [c setBytes:&round length:4 atIndex:3];
+        [c dispatchThreads:MTLSizeMake(8, 1, 1) threadsPerThreadgroup:MTLSizeMake(8, 1, 1)];
+        if (round == 0 || round == 3) { /* over what the rounds before have drawn, half of it */
+            const uint32_t value = 0xff000040u + round;
+            [c setComputePipelineState:fill];
+            [c setBuffer:rows offset:round ? 48 * 512 : 0 atIndex:0];
+            [c setBytes:&value length:4 atIndex:1];
+            [c dispatchThreads:MTLSizeMake((round ? 48 : 96) * 128, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        }
+        [c endEncoding];
+        MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
+        r.colorAttachments[0].texture = t;
+        r.colorAttachments[0].loadAction = MTLLoadActionLoad;
+        r.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> d = [cb renderCommandEncoderWithDescriptor:r];
+        [d setRenderPipelineState:p];
+        for (int i = 0; i < 8; i++) {
+            [d setVertexBytes:(float[]){-0.95f + 0.2f * i, -0.9f + 0.3f * round, 0, 0} length:16 atIndex:0];
+            [d drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexType:MTLIndexTypeUInt16 indexBuffer:order
+                   indexBufferOffset:6 * (i & 1) indirectBuffer:indexed indirectBufferOffset:32 + 20 * i];
+            [d setVertexBytes:(float[]){0.8f - 0.25f * i, 0.6f - 0.2f * round, 0, 0} length:16 atIndex:0];
+            [d drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:plain indirectBufferOffset:16 * i];
+        }
+        [d endEncoding];
+        if (round == 4)
+            run(cb);
+        else if (round & 1)
+            [cb commit], cb = nil;
+    }
+    if (problem) return;
+    keep(rows.contents, rows.length), keep(indexed.contents, indexed.length), keep(plain.contents, plain.length);
+}

@@ -20,6 +20,7 @@
     NSUInteger _visMode;
     uint32_t _draws;
     BOOL _failed, _ended;
+    id _rvArgsFrom;   /* the GPU writes this buffer, and reads indirect arguments there (kept in _keep) */
     BOOL _passWrites; /* a draw of this pass used a pipeline that stores to memory */
     NSString *_label;
     struct rv_mirror_set _mir; /* mirrored buffers the pass uses */
@@ -1311,7 +1312,13 @@ struct rv_indirect_sampler {
     _st.indirect_bound = !_failed;
     const uint64_t t0 = rv_uptime_ns();
     const int drawn = !_failed && mfrp_draw(_pass, &_st, dr, err, sizeof(err));
-    if (drawn && _mir.ranged) rv_app_note_draw(self, dr, ib);
+    if (drawn && dr->indirect.handle) /* what it reads is not known */
+        for (unsigned i = 0; i <= 2 * MFCS_MAX_BUFFERS; ++i) {
+            MalumV3DBuffer *b = i < 2 * MFCS_MAX_BUFFERS ? _bufObj[i / MFCS_MAX_BUFFERS][i % MFCS_MAX_BUFFERS] : ib;
+            if (b && b->_mirHandle && !(b->_boHandle && b->_gpuVa)) rv_mirror_note(&_mir, b);
+        }
+    else if (drawn && _mir.ranged)
+        rv_app_note_draw(self, dr, ib);
     for (unsigned i = nwas; i; --i) {
         const struct rv_indirect *w = &was[i - 1];
         rv_stage(self, w->stage)->buffers[w->slot] = w->mb;
@@ -1375,6 +1382,10 @@ struct rv_indirect_sampler {
     dr.instance_count = (uint32_t)inst;
     dr.base_instance = (uint32_t)bi;
     dr.base_vertex = (int32_t)bv;
+    [self rvDrawIndexed:&dr type:it buffer:ib offset:ibo];
+}
+- (void)rvDrawIndexed:(struct mfrp_draw *)d type:(NSUInteger)it buffer:(id)ib offset:(NSUInteger)ibo {
+    struct mfrp_draw dr = *d;
     dr.indexed = 1;
     dr.index_type = (uint8_t)it;
     MalumV3DBuffer *ibuf = nil;
@@ -1448,7 +1459,35 @@ static const void *rv_indirect_args(MalumV3DAppRenderEncoder *e, id b, NSUIntege
     }
     return (const uint8_t *)buf->_contents + o;
 }
+/* Arguments the GPU has yet to write are read by it, too; the CPU would wait for all that is queued. */
+- (BOOL)rvIndirect:(struct mfrp_draw *)dr type:(NSUInteger)pt from:(id)b offset:(NSUInteger)o length:(NSUInteger)len {
+#ifdef MALUM_GPU_VULKAN
+    if (!rv_blits_queue() || !b || !malum_is_cls(b, "MalumV3DBuffer")) return NO;
+    MalumV3DBuffer *buf = (MalumV3DBuffer *)b;
+    if ((o & 3u) || len > buf->_length || o > buf->_length - len || !buf->_boHandle || !buf->_gpuVa) return NO;
+    if (_rvArgsFrom != b) {
+        if (!mvk_plugin_writes(buf->_boHandle)) return NO;
+        _rvArgsFrom = b; /* it stays right for this encoder once they have run */
+        [self rvKeep:b];
+    }
+    memset(dr, 0, sizeof(*dr));
+    dr->primitive = (uint8_t)pt;
+    dr->indirect.handle = buf->_boHandle;
+    dr->indirect.va = buf->_gpuVa;
+    dr->indirect.offset = (uint32_t)o;
+    dr->indirect.size = (uint32_t)len;
+    return o <= 0xffffffffu;
+#else
+    (void)dr, (void)pt, (void)b, (void)o, (void)len;
+    return NO;
+#endif
+}
 - (void)drawPrimitives:(NSUInteger)pt indirectBuffer:(id)b indirectBufferOffset:(NSUInteger)o {
+    struct mfrp_draw dr;
+    if ([self rvIndirect:&dr type:pt from:b offset:o length:16]) {
+        [self rvDraw:&dr];
+        return;
+    }
     /* MTLDrawPrimitivesIndirectArguments: vertexCount, instanceCount, vertexStart, baseInstance */
     const uint32_t *a = (const uint32_t *)rv_indirect_args(self, b, o, 16);
     if (!a) return;
@@ -1462,6 +1501,11 @@ static const void *rv_indirect_args(MalumV3DAppRenderEncoder *e, id b, NSUIntege
          indirectBufferOffset:(NSUInteger)o {
     /* MTLDrawIndexedPrimitivesIndirectArguments: indexCount, instanceCount, indexStart, baseVertex
      * (int32), baseInstance */
+    struct mfrp_draw dr;
+    if ([self rvIndirect:&dr type:pt from:b offset:o length:20]) {
+        [self rvDrawIndexed:&dr type:it buffer:ib offset:ibo];
+        return;
+    }
     const uint32_t *a = (const uint32_t *)rv_indirect_args(self, b, o, 20);
     if (!a) return;
     const NSUInteger isz = it == 1 ? 4u : 2u;
