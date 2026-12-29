@@ -111,8 +111,12 @@ struct mf_air_indirect {
     uint16_t id; /* MF_GPU_VA64: not [[id(n)]] but the entry's byte in the argument buffer */
 };
 
+enum { MF_AIR_PATCH_TRIANGLE = 1, MF_AIR_PATCH_QUAD = 2 }; /* MTLPatchType */
+
 struct mf_air_info {
-    int stage;                  /* MESA_SHADER_VERTEX / _FRAGMENT */
+    int stage;                  /* MESA_SHADER_VERTEX / _FRAGMENT / _TESS_EVAL */
+    /* _TESS_EVAL: MTLPatchType and the control points, 0 for none. vertex_input_mask is of their members. */
+    uint8_t patch, patch_points;
     uint32_t vertex_input_mask; /* by [[attribute(n)]] */
     uint8_t vertex_input_components[16];
     uint32_t buffer_mask; /* constant buffers, by [[buffer(n)]] */

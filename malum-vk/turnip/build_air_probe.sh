@@ -75,6 +75,7 @@ a = [x for i, x in enumerate(a) if i not in skip and x != "-MD"]
 sys.exit(subprocess.call(a + ["-w", "-c", src, "-o", out], cwd=c["directory"]))
 PY
 "${CC[@]}" -I"$("$LLVM_CONFIG" --includedir)" -c "$REPO/malum-air2v3d/runtime/air2nir.c" -o "$WORK/air2nir.o"
+"${CC[@]}" -I"$("$LLVM_CONFIG" --includedir)" -c "$REPO/malum-air2v3d/runtime/air_patch.c" -o "$WORK/air_patch.o"
 
 LIBS=()
 for l in runtime/libvulkan_lite_runtime runtime/libvulkan_runtime runtime/libvulkan_instance wsi/libvulkan_wsi; do
@@ -91,7 +92,7 @@ read -ra LLVM <<< "$("$LLVM_CONFIG" --ldflags) $(tr '\n' ' ' < "$G/out/llvm-stat
 cp "$TURNIP/out-fake/libdrm.dylib" "$WORK/"
 link() {
     clang++ -arch arm64 -w -Wl,-dead_strip,-undefined,dynamic_lookup,-rpath,@executable_path "$@" \
-        "$WORK/air_vk.o" "$WORK/air_vk_compute.o" "$WORK/air_vk_simd.o" "$WORK/air_vk_options.o" "$WORK/air2nir.o" "$G/out/obj/air2nir_passes.o" \
+        "$WORK/air_vk.o" "$WORK/air_vk_compute.o" "$WORK/air_vk_simd.o" "$WORK/air_vk_options.o" "$WORK/air2nir.o" "$WORK/air_patch.o" "$G/out/obj/air2nir_passes.o" \
         "$B"/src/freedreno/vulkan/libvulkan_freedreno.dylib.p/*.o "${LIBS[@]}" "${LLVM[@]}" "$WORK/libdrm.dylib" -lz
 }
 link "$WORK/air_probe.o" -o "$WORK/air_probe"

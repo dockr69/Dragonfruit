@@ -27,7 +27,7 @@ ninja -C "$B" "$T" > "$O/ninja.log" || { tail -20 "$O/ninja.log"; exit 1; }
 python3 -I "$HERE/link_lavapipe.py" "$B" "$O/air_compare" "$("$LLVM_CONFIG" --includedir)" \
     -I "$HERE" -I "$REPO/malum-air2v3d/runtime" -I "$REPO/malum-metal/v3d" \
     "$HERE"/air_compare{,_vk,_compute}.c "$HERE/air_compare_metal.m" "$HERE"/air_vk{,_compute,_simd,_options_lvp}.c \
-    "$REPO/malum-air2v3d/runtime/air2nir.c" "${MALUM_AIR_PASSES:-$REPO/build/graphics/out/obj/air2nir_passes.o}"
+    "$REPO/malum-air2v3d/runtime/air2nir.c" "$REPO/malum-air2v3d/runtime/air_patch.c" "${MALUM_AIR_PASSES:-$REPO/build/graphics/out/obj/air2nir_passes.o}"
 # Eight processes per library: Lavapipe compiles every shader for the CPU first
 compare() { # LIBRARY AIRDIR
     local pids=() bad=0

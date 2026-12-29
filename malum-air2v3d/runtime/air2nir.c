@@ -27,6 +27,7 @@ int mf_air_run_cleanup_passes(LLVMModuleRef mod);
 #include "util/ralloc.h"
 #include "air_commands.h"
 #include "air_funnel_shift.h"
+#include "air_patch.h"
 
 /* Argument buffers as the shader's struct lies in memory, with constants and samplers, in kernels, too. Without: every
  * entry [[id(n)]] is the eight bytes at 8n. */
@@ -131,6 +132,7 @@ struct ctx {
     struct util_dynarray phis;    /* struct phi_var: phi -> nir_variable */
     struct util_dynarray aggphis; /* struct phi_var: struct phi -> nir_variable *[members] */
     bool has_priv;                /* allocas were translated (indirect derefs to lower) */
+    struct mf_air_patch patch;    /* the control points of a post-tessellation function */
     /* alloca -> struct alloca_group, or NULL if none is grouped */
     struct hash_table *alloca_group;
     /* pointers stored in thread memory (an array of buffer pointers), per alloca variable:
@@ -753,8 +755,7 @@ static const struct glsl_type *glsl_varying_for(LLVMTypeRef t) {
     return glsl_io_for(t);
 }
 
-static nir_def *io_load(struct ctx *c, nir_variable *var, LLVMTypeRef t) {
-    nir_def *d = nir_load_var(&c->b, var);
+static nir_def *io_value(struct ctx *c, nir_def *d, LLVMTypeRef t) {
     unsigned n, bits;
     bool f;
     if (!type_shape(t, &n, &bits, &f)) return d;
@@ -762,6 +763,9 @@ static nir_def *io_load(struct ctx *c, nir_variable *var, LLVMTypeRef t) {
     if (bits == 8) return nir_i2i8(&c->b, d);
     if (bits == 16) return f ? nir_f2f16(&c->b, d) : nir_i2i16(&c->b, d);
     return d;
+}
+static nir_def *io_load(struct ctx *c, nir_variable *var, LLVMTypeRef t) {
+    return io_value(c, nir_load_var(&c->b, var), t);
 }
 
 static void io_store(struct ctx *c, nir_variable *var, nir_def *d) {
@@ -909,6 +913,32 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
         const unsigned loc = li >= 0 ? (unsigned)md_int(ops[li + 1], 0) : 0;
         const bool unused = md_find(ops, n, "air.arg_unused") >= 0;
 
+        if (b->shader->info.stage == MESA_SHADER_TESS_EVAL) {
+            if (!strcmp(kind, "air.patch_control_point_input")) {
+                const char *why = mf_air_patch_points(&c->patch, b->shader, ops, n, c->info->patch_points,
+                                                      &c->info->vertex_input_mask,
+                                                      c->info->vertex_input_components, glsl_io_for);
+                if (why) fail(c, "%s", why);
+                continue;
+            }
+            if (!strcmp(kind, "air.position_in_patch")) {
+                new_val(c, arg, AV_VALUE)->def = nir_trim_vector(
+                    b, nir_load_tess_coord(b), c->info->patch == MF_AIR_PATCH_QUAD ? 2 : 3);
+                continue;
+            }
+            if (!strcmp(kind, "air.patch_id")) {
+                new_val(c, arg, AV_VALUE)->def = cast_compute_sysval(b, nir_load_primitive_id(b), ty);
+                continue;
+            }
+            if (!strcmp(kind, "air.patch_input")) {
+                fail(c, "per-patch [[stage_in]] data of a post-tessellation function is not supported");
+                return;
+            }
+            if (!unused && (!strcmp(kind, "air.instance_id") || !strcmp(kind, "air.base_instance"))) {
+                fail(c, "[[instance_id]] and [[base_instance]] in a post-tessellation function are not supported");
+                return;
+            }
+        }
         if (!strcmp(kind, "air.vertex_input")) {
             const struct glsl_type *gt = glsl_io_for(ty);
             if (!gt || loc >= 16) {
@@ -4232,6 +4262,17 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
     size_t len;
     const char *name = LLVMGetValueName2(callee, &len);
     const unsigned nargs = LLVMGetNumArgOperands(inst);
+    if (c->patch.read && callee == c->patch.read && nargs == 2) {
+        nir_def *member[MF_AIR_PATCH_MEMBERS], *point = getd(c, LLVMGetOperand(inst, 0));
+        LLVMTypeRef type[MF_AIR_PATCH_MEMBERS];
+        if (c->failed) return;
+        mf_air_patch_read(&c->patch, b, point, member, type);
+        struct aval *r = new_val(c, inst, AV_AGG);
+        for (unsigned i = 0; i < c->patch.members; i++)
+            r->m[i] = io_value(c, member[i], type[i]);
+        r->nm = c->patch.members;
+        return;
+    }
     if (starts(name, "air.sample_") && !strstr(name, "_grad")) {
         bool is_cmp = starts(name, "air.sample_compare_");
         int dim = parse_tex_dim_suffix(name + (is_cmp ? 19 : 11));
@@ -6132,7 +6173,7 @@ static bool unresolved_calls(struct ctx *c) {
         size_t len;
         const char *fname = LLVMGetValueName2(f, &len);
         const char *sec = LLVMGetSection(f);
-        if (LLVMCountBasicBlocks(f) == 0 && LLVMGetFirstUse(f) &&
+        if (LLVMCountBasicBlocks(f) == 0 && LLVMGetFirstUse(f) && !strstr(fname, ".MTL_CONTROL_POINT_FN") &&
             ((sec && !strcmp(sec, "air.externally_defined")) || strstr(fname, ".MTL_VISIBLE_FN_REF")))
             fail(c, "calls externally defined function %.100s, which is not a linked visible function",
                  fname);
@@ -6349,6 +6390,14 @@ struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitco
     if (!node) {
         snprintf(err, err_size, "function is not vertex, fragment, or kernel");
         goto out_mod;
+    }
+    if (stage == MESA_SHADER_VERTEX) {
+        const char *why = mf_air_patch_node(node, &info->patch, &info->patch_points);
+        if (why) {
+            snprintf(err, err_size, "%s", why);
+            goto out_mod;
+        }
+        if (info->patch) stage = MESA_SHADER_TESS_EVAL;
     }
     info->stage = stage;
     c.td = LLVMCreateTargetData(LLVMGetDataLayoutStr(c.mod));

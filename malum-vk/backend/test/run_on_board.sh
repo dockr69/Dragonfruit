@@ -17,7 +17,7 @@ clang -w -fobjc-arc -Dmetal_open=real_open -Dmetal_bitcode=real_bitcode -Dmetal_
     -c "$HERE/metal.m" -o "$O/metal.o"
 python3 -I "$T/link_lavapipe.py" "$WORK/build-lvp" "$O/record" "$("$LLVM_CONFIG" --includedir)" -DRECORD "${INC[@]}" \
     $(ls "$B"/mvk_*.c | grep -v mvk_surface.c) "$HERE"/{surface_host,main,checks,checks_batch,checks_frame,checks_direct,checks_lasting,checks_flight,checks_screen,checks_stays,checks_ycc,checks_samples,checks_layers,checks_mips,scenes,scenes_ycbcr,recording}.c "$O/metal.o" \
-    "$T/air_vk.c" "$T/air_vk_compute.c" "$T/air_vk_simd.c" "$T/air_vk_options_lvp.c" "$R/air2nir.c" "$G/out/obj/air2nir_passes.o"
+    "$T/air_vk.c" "$T/air_vk_compute.c" "$T/air_vk_simd.c" "$T/air_vk_options_lvp.c" "$R/air2nir.c" "$R/air_patch.c" "$G/out/obj/air2nir_passes.o"
 SHADERS="$HERE/shaders.metal:$R/mfcs_copy_bytes.metal:$R/mfcs_fill_buffer.metal:$R/mfcs_mip.metal:$R/mfcs_ycbcr.metal"
 MALUM_RECORDING="$O/recording" "$O/record" "$SHADERS" "$@" | tail -1
 

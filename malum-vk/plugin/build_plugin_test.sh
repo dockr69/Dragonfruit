@@ -51,7 +51,7 @@ own -c "$HERE/test/service.c" -o "$O/service.o"
 python3 -I "$T/link_lavapipe.py" "$WORK/build-lvp" "$O/plugin_test" "$("$LLVM_CONFIG" --includedir)" \
     -DMF_GPU_VA64 -I "$REPO/malum-metal/compositor" -I "$B" -I "$T" -I "$R" -I "$REPO/malum-metal/v3d" \
     "$O/plugin.o" "$O/plugin_test.o" "$O/service.o" $(ls "$B"/mvk_*.c | grep -v mvk_surface.c) "$B/test/surface_host.c" \
-    "$T/air_vk.c" "$T/air_vk_compute.c" "$T/air_vk_simd.c" "$T/air_vk_options_lvp.c" "$R/air2nir.c" "$R/air_stitch.c" \
+    "$T/air_vk.c" "$T/air_vk_compute.c" "$T/air_vk_simd.c" "$T/air_vk_options_lvp.c" "$R/air2nir.c" "$R/air_patch.c" "$R/air_stitch.c" \
     "$R/air_reflect.c" "$PASSES"
 "$O/plugin_test" "$HERE/test/plugin_test.metal" "$@"
 # with subgroups that hold two SIMD-groups, as on the A690
