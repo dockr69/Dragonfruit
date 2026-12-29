@@ -596,6 +596,7 @@ void mfrp_wait_resource(uint32_t handle);
  * waits for. With 'reads_stay' it also stays when its draws read the memory itself: its command buffer is not
  * committed, and what the CPU writes until then is what they are to see. */
 void mfrp_wait_cpu(uint32_t handle, int reads_stay);
+enum { MFRP_ADDRESS = 2 }; /* reads_stay, Vulkan only: nothing is waited for, but the CPU may write there from now on */
 /* Whether a queued pass still uses the allocation (mfrp_wait_resource would wait). */
 int mfrp_resource_busy(uint32_t handle);
 /* The same for the bytes [lo, hi) of the allocation: passes known to read only other bytes of it

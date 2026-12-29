@@ -97,13 +97,14 @@ static mf_gpu_va rv_tex_reback(MalumV3DTexture *t) {
     rv_heap_unlock(&gRvRebackLock);
     return t->_gpuVa;
 }
-/* The CPU's view of a buffer, mapped when first asked for; NULL if there is none. */
-static void *rv_buf_cpu(MalumV3DBuffer *b) {
+static BOOL rv_blits_queue(void);
+/* The CPU's view of a buffer, mapped when first asked for; NULL if there is none. How: mfrp_wait_cpu's reads_stay */
+static void *rv_buf_view(MalumV3DBuffer *b, int how) {
     if (b && b->_iosurface && (gIsWindowServer || rv_async_passes())) mfrp_desktop_barrier();
-    if (b) mfrp_wait_cpu(b->_boHandle, 1);
+    if (b) mfrp_wait_cpu(b->_boHandle, how);
     if (!b || b->_contents || (!b->_rvNoMap && !b->_rvHeap)) return b ? b->_contents : NULL;
     if (b->_rvHeap) {
-        uint8_t *base = (uint8_t *)rv_buf_cpu(b->_rvHeap->_back);
+        uint8_t *base = (uint8_t *)rv_buf_view(b->_rvHeap->_back, how);
         if (base) b->_contents = base + b->_rvHeapOff;
         return b->_contents;
     }
@@ -123,6 +124,14 @@ static void *rv_buf_cpu(MalumV3DBuffer *b) {
     }
     rv_heap_unlock(&gRvMapLock);
     return b->_contents;
+}
+/* What the GPU writes there has run */
+static void *rv_buf_cpu(MalumV3DBuffer *b) {
+    return rv_buf_view(b, 1);
+}
+/* Only the address, for a program: as with Metal it waits for its command buffers itself before it reads */
+static void *rv_buf_address(MalumV3DBuffer *b) {
+    return rv_buf_view(b, rv_blits_queue() && !b->_iosurface ? MFRP_ADDRESS : 1);
 }
 extern BOOL class_addMethod(id cls, SEL name, void *imp, const char *types);
 @interface NSObject (MalumResolve)
@@ -273,7 +282,7 @@ static int rv_set_owner(uint32_t identity) {
     [super dealloc];
 }
 - (void *)contents {
-    return rv_buf_cpu(self);
+    return rv_buf_address(self);
 }
 - (NSUInteger)length { return _length; }
 - (uint64_t)gpuAddress { return _gpuVa ? (uint64_t)_gpuVa : (uint64_t)(uintptr_t)_contents; }
@@ -352,7 +361,7 @@ static int rv_set_owner(uint32_t identity) {
     const NSUInteger texels = texel ? w : 0;
     if (texel) h = (w + 4095) / 4096, w = 4096, bpr = w * bpp;
     NSUInteger pitch = bpr ? bpr : ((w * bpp + 63) & ~63UL);
-    rv_buf_cpu(self);
+    rv_buf_address(self);
     MalumV3DTexture *tex = [[MalumV3DTexture alloc] init];
     tex->_device = _device; tex->_conn = _conn;
     tex->_width = w; tex->_height = h; tex->_pitch = pitch; tex->_pixelFormat = pf;

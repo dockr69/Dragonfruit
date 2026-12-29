@@ -70,6 +70,7 @@ static struct {
     /* what stays */
     uint64_t number; /* submissions */
     int stays_forced;
+    unsigned top; /* no image from here on has ever been live: for what is done at each binding */
     uint32_t shown[SHOWN], next_shown; /* ids of surfaces that were on the screen */
 } batch = {.once = PTHREAD_ONCE_INIT, .forced = -1, .stays_forced = -1};
 
@@ -601,14 +602,14 @@ static bool written(const struct mvk_bo *bo) {
 /* The CPU reads the buffer, or has written it and cleans its caches: what only reads it may run later, its copies
  * are made then. 0: a buffer in host memory, as all of WindowServer's are. Passes read a copy of it (its mirror), a
  * kernel that writes one is not queued, so there is nothing to wait for; waiting cost 20 submissions a picture. */
-void mvk_batch_wait_writes(uint32_t handle, void *asker) {
+void mvk_batch_wait_writes(uint32_t handle, bool waits, void *asker) {
     lock();
     struct mvk_bo bo;
     asked_from = asker;
     if (handle && mvk_bo_get(handle, &bo)) {
-        if (wants(&bo) || written(&bo))
+        if (wants(&bo) || (waits && written(&bo)))
             submit(MVK_END_WAIT, NULL, NULL);
-        else if (mvk_flight_uses(&bo, true))
+        else if (waits && mvk_flight_uses(&bo, true))
             land();
         mvk_lasting_touched(&bo);
     }
@@ -655,12 +656,8 @@ static struct mvk_kept *keep(const struct mvk_image *img, uint64_t lo, uint64_t 
     for (unsigned i = 0; i < IMAGES; i++) {
         struct mvk_kept *k = &batch.image[i];
         if (k->live) continue;
-        *k = (struct mvk_kept){.img = *img,
-                               .lo = lo,
-                               .hi = hi,
-                               .surface = bo->id,
-                               .live = true,
-                               .target = target};
+        *k = (struct mvk_kept){.img = *img, .lo = lo, .hi = hi, .surface = bo->id, .live = true, .target = target};
+        if (i >= batch.top) batch.top = i + 1;
         k->img.next = NULL;
         return k;
     }
@@ -820,13 +817,13 @@ void mvk_batch_buffer_read(const struct mvk_bo *bo) {
 void mvk_batch_memory(const struct mvk_bo *bo, uint64_t lo, uint64_t hi, bool written) {
     bool newer = false;
     lock();
-    for (unsigned i = 0; i < IMAGES; i++) {
+    for (unsigned i = 0; i < batch.top; i++) {
         struct mvk_kept *k = &batch.image[i];
         if (!k->live || !k->target || !overlaps(k, bo->buffer, bo->id, lo, hi)) continue;
         if (!empty(k->dirty) || !empty(k->behind)) newer = k->want = true;
     }
     if (newer) submit(MVK_END_OTHER, NULL, NULL);
-    for (unsigned i = 0; written && i < IMAGES; i++) {
+    for (unsigned i = 0; written && i < batch.top; i++) {
         struct mvk_kept *k = &batch.image[i];
         if (k->live && k->stays && !k->open && overlaps(k, bo->buffer, bo->id, lo, hi)) memset(k->valid, 0, sizeof k->valid);
     }

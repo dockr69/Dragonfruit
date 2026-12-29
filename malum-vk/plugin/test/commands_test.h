@@ -616,3 +616,31 @@ static void arguments_from_the_gpu(void) {
     if (problem) return;
     keep(rows.contents, rows.length), keep(indexed.contents, indexed.length), keep(plain.contents, plain.length);
 }
+/* The address of a buffer that a command buffer in flight writes, and a texture over it: what it wrote is there afterwards */
+static void address_in_flight(void) {
+    id<MTLBuffer> from = buffer(96 * 512, 5), to = buffer(96 * 512, 0);
+    id<MTLTexture> out = texture(MTLPixelFormatRGBA8Unorm, 96, 96, false, MTLStorageModeShared);
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:96 height:96 mipmapped:NO];
+    td.storageMode = to.storageMode;
+    if (problem) return;
+    for (int i = 0; i < 3 && !problem; i++) {
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
+        [e copyFromBuffer:from sourceOffset:512 * i toBuffer:to destinationOffset:512 * 30 * i size:512 * 30];
+        [e endEncoding];
+        [cb commit];
+        const char *seen = to.contents;
+        id<MTLTexture> over = [to newTextureWithDescriptor:td offset:0 bytesPerRow:512];
+        id<MTLCommandBuffer> next = [queue commandBuffer];
+        e = [next blitCommandEncoder];
+        [e copyFromTexture:over sourceSlice:0 sourceLevel:0 sourceOrigin:(MTLOrigin){0, 0, 0} sourceSize:(MTLSize){96, 96, 1}
+                 toTexture:out destinationSlice:0 destinationLevel:0 destinationOrigin:(MTLOrigin){0, 0, 0}];
+        [e endEncoding];
+        [next commit];
+        finish(cb);
+        keep(seen, 96 * 512);
+        finish(next);
+        keep_texture(out, 0);
+        memset(from.contents, 40 + i, from.length); /* nothing reads it now */
+    }
+}

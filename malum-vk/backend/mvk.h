@@ -462,7 +462,7 @@ void mvk_batch_wrote(const struct mvk_bo *bo, uint64_t lo, uint64_t hi);
 void mvk_batch_overwritten(const struct mvk_bo *bo, uint64_t lo, uint64_t hi);
 /* 'asker': named in the pass log. 0 as a handle: always runs what is pending */
 void mvk_batch_wait(uint32_t handle, void *asker);        /* if it uses this buffer, or a surface is meant */
-void mvk_batch_wait_writes(uint32_t handle, void *asker); /* if it writes it */
+void mvk_batch_wait_writes(uint32_t handle, bool waits, void *asker); /* !waits: the program sees to that */ /* if it writes it */
 /* One pass at a time is encoded into the batch: false, another one is. True: end with _end or _abort */
 bool mvk_batch_begin(struct mvk_use *u);
 void mvk_batch_abort(void);

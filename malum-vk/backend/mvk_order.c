@@ -143,7 +143,7 @@ void mfrp_wait_resource(uint32_t handle) {
 }
 void mfrp_wait_cpu(uint32_t handle, int reads_stay) {
     if (reads_stay)
-        mvk_batch_wait_writes(handle, __builtin_return_address(0));
+        mvk_batch_wait_writes(handle, reads_stay != MFRP_ADDRESS, __builtin_return_address(0));
     else
         mvk_batch_wait(handle, __builtin_return_address(0));
 }

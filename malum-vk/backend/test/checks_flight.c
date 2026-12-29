@@ -30,7 +30,8 @@ static void who_waits(uint32_t red, uint32_t blue) {
     expect(step(quad, a, red, 0, all32, &t) && mvk_plugin_hand_over(), "a picture is handed over");
     expect(mvk_stats.jobs == jobs && pixels(a, 0), "and has not run");
     mfrp_wait_cpu(other, 0), mfrp_wait_cpu(red, 1), mfrp_wait_cpu(0, 1);
-    expect(mvk_stats.jobs == jobs, "what it does not use, and reading what it reads, does not wait for it");
+    mfrp_wait_cpu(a, MFRP_ADDRESS);
+    expect(mvk_stats.jobs == jobs, "what it does not use, an address, and reading what it reads, does not wait for it");
     expect(step(quad, b, blue, 0, all32, &u), "a pass of the next picture");
     expect(mfrp_finish(&(struct mfrp_ticket){0}) && mvk_stats.jobs == jobs, "nor does a ticket that has no pass");
     expect(mfrp_finish(&t) && mvk_stats.jobs == jobs + 1 && pixels(a, 0xffff0000u) && pixels(b, 0),
