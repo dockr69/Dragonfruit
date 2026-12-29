@@ -22,6 +22,7 @@
  * into that, and a program ends several submissions a picture: Minecraft's 4K targets were copied in and out for each,
  * 500 MB a picture. These go with their texture (mvk_batch_released). Off, for both: 'nostay'. */
 #include "mvk.h"
+#include "mvk_marks.h"
 #include "mvk_plugin.h"
 #include <dlfcn.h>
 
@@ -70,7 +71,7 @@ static struct {
     /* what stays */
     uint64_t number; /* submissions */
     int stays_forced;
-    unsigned top; /* no image from here on has ever been live: for what is done at each binding */
+    struct mvk_marks on; /* the buffers of the live images, and of some that were */
     uint32_t shown[SHOWN], next_shown; /* ids of surfaces that were on the screen */
 } batch = {.once = PTHREAD_ONCE_INIT, .forced = -1, .stays_forced = -1};
 
@@ -586,7 +587,7 @@ struct mvk_kept *mvk_batch_shown(uint32_t handle, struct mvk_use *u, struct mvk_
 /* Something pending writes the buffer: a target of a pass, which memory has not got yet. Buffers that only are read,
  * vertices and constants, are not. With the lock. */
 static bool written(const struct mvk_bo *bo) {
-    for (unsigned i = 0; i < IMAGES; i++) {
+    for (unsigned i = mvk_marks_none(&batch.on, (uint64_t)bo->buffer, bo->id) ? IMAGES : 0; i < IMAGES; i++) {
         const struct mvk_kept *k = &batch.image[i];
         if (k->live && k->target && (!empty(k->dirty) || !empty(k->open_dirty)) &&
             overlaps(k, bo->buffer, bo->id, 0, bo->size))
@@ -642,8 +643,9 @@ bool mvk_batch_begin(struct mvk_use *u) {
     const bool claimed = !batch.open; /* one pass at a time */
     if (claimed) {
         unsigned live = 0;
+        batch.on = (struct mvk_marks){{0}};
         for (unsigned i = 0; i < IMAGES; i++)
-            live += batch.image[i].live;
+            if (batch.image[i].live) live++, mvk_marks_add(&batch.on, (uint64_t)batch.image[i].img.buffer);
         if (live > IMAGES / 2) submit(MVK_END_OTHER, NULL, NULL);
         batch.open = 1;
         batch.current = u;
@@ -657,7 +659,7 @@ static struct mvk_kept *keep(const struct mvk_image *img, uint64_t lo, uint64_t 
         struct mvk_kept *k = &batch.image[i];
         if (k->live) continue;
         *k = (struct mvk_kept){.img = *img, .lo = lo, .hi = hi, .surface = bo->id, .live = true, .target = target};
-        if (i >= batch.top) batch.top = i + 1;
+        mvk_marks_add(&batch.on, (uint64_t)img->buffer);
         k->img.next = NULL;
         return k;
     }
@@ -817,13 +819,14 @@ void mvk_batch_buffer_read(const struct mvk_bo *bo) {
 void mvk_batch_memory(const struct mvk_bo *bo, uint64_t lo, uint64_t hi, bool written) {
     bool newer = false;
     lock();
-    for (unsigned i = 0; i < batch.top; i++) {
+    const bool none = mvk_marks_none(&batch.on, (uint64_t)bo->buffer, bo->id);
+    for (unsigned i = 0; !none && i < IMAGES; i++) {
         struct mvk_kept *k = &batch.image[i];
         if (!k->live || !k->target || !overlaps(k, bo->buffer, bo->id, lo, hi)) continue;
         if (!empty(k->dirty) || !empty(k->behind)) newer = k->want = true;
     }
     if (newer) submit(MVK_END_OTHER, NULL, NULL);
-    for (unsigned i = 0; written && i < batch.top; i++) {
+    for (unsigned i = 0; !none && written && i < IMAGES; i++) {
         struct mvk_kept *k = &batch.image[i];
         if (k->live && k->stays && !k->open && overlaps(k, bo->buffer, bo->id, lo, hi)) memset(k->valid, 0, sizeof k->valid);
     }
