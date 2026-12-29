@@ -98,6 +98,13 @@ static BOOL rv_app_hand_over(MalumV3DCommandBuffer *cb) {
             return NO;
         }
     }
+    for (int i = 0; i < cb->_sigCount; ++i) { /* whether its passes fail or not */
+        uint64_t *const promised = &((MalumV3DEvent *)cb->_sig[i].ev)->_rvPromised;
+        uint64_t old = __atomic_load_n(promised, __ATOMIC_ACQUIRE);
+        while (cb->_sig[i].value > old &&
+               !__atomic_compare_exchange_n(promised, &old, cb->_sig[i].value, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        }
+    }
     f->cb = [cb retain];
     __atomic_add_fetch(&gAppFlight.count, 1, __ATOMIC_ACQ_REL);
     rv_overlap_begin(&cb->_rvOverlap);

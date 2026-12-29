@@ -575,6 +575,11 @@ static void rv_cb_await_over(MalumV3DCommandBuffer *cb, int completed) { /* its 
  * value has not been reached by then, the work after the wait runs anyway. 0 waits without a
  * limit, like -encodeWaitForEvent:value:. */
 - (void)encodeWaitForEvent:(id)ev value:(uint64_t)val timeout:(uint32_t)timeoutMs {
+    /* A command buffer in flight signals it: its jobs run before any of this one's. */
+    if (rv_blits_queue() && _status < 2 && !rv_cb_defers(self) && malum_is_cls(ev, "MalumV3DEvent") &&
+        (rv_event_value((MalumV3DEvent *)ev) >= val ||
+         __atomic_load_n(&((MalumV3DEvent *)ev)->_rvPromised, __ATOMIC_ACQUIRE) >= val))
+        return;
     rv_encode_barrier(self);
     MALUM_TRACE("cb waitEv ev=%p val=%llu timeout=%u", ev, (unsigned long long)val, timeoutMs);
     if (!ev || strcmp(object_getClassName(ev), "MalumV3DEvent") != 0) return;

@@ -629,6 +629,7 @@ struct RvFcVal {
   @public
     MalumV3DMTLDevice *_device;
     uint64_t _signaledValue; /* the value of an MTLEvent (newEvent) */
+    uint64_t _rvPromised;    /* the highest value a command buffer in flight signals (rv_app_hand_over) */
     NSString *_label;
     /* MTLSharedEvent: the value lives in a page that a mach memory entry (_entry, the handle's
      * eventPort) shares with other processes; _val points at it (or at _signaledValue) */

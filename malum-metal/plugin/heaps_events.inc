@@ -385,6 +385,7 @@ static BOOL rv_event_forget(MalumV3DEvent *e, uint64_t at, void (*fn)(void *, ui
     return rv_event_value(self);
 }
 - (void)setSignaledValue:(uint64_t)val {
+    __atomic_store_n(&_rvPromised, val, __ATOMIC_RELEASE); /* it may be set back */
     rv_event_signal(self, val, NO);
 }
 - (NSString *)label { return _label; }

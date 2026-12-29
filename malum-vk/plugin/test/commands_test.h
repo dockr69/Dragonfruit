@@ -476,3 +476,49 @@ static void constants_copied_by_the_gpu(void) {
     }
     if (!problem) keep_texture(t, 0), keep(tint.contents, 1024);
 }
+static void finish(id<MTLCommandBuffer> committed) {
+    [committed waitUntilCompleted];
+    if ((committed.status != MTLCommandBufferStatusCompleted || committed.error) && !problem)
+        problem = [NSString stringWithFormat:@"command buffer: status %lu, %@", (unsigned long)committed.status, committed.error];
+}
+/* command buffers of two queues, each waits for the one before on the GPU; then one that waits for the CPU */
+static void waits_in_flight(void) {
+    id<MTLRenderPipelineState> p = listed_pipeline(MTLColorWriteMaskAll);
+    id<MTLTexture> t = texture(MTLPixelFormatRGBA8Unorm, 96, 96, false, MTLStorageModeShared);
+    id<MTLBuffer> words = buffer(1024, 3), out = buffer(1024, 0);
+    id<MTLCommandQueue> other = [dev newCommandQueue];
+    id<MTLSharedEvent> e = [dev newSharedEvent];
+    if (!need(other, @"queue", nil) || !need(e, @"event", nil) || problem) return;
+    id<MTLCommandBuffer> cb = nil;
+    for (int i = 0; i < 12; i++) {
+        cb = [i & 1 ? other : queue commandBuffer];
+        if (i) [cb encodeWaitForEvent:e value:i];
+        MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
+        r.colorAttachments[0].texture = t;
+        r.colorAttachments[0].loadAction = i ? MTLLoadActionLoad : MTLLoadActionClear;
+        r.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> d = [cb renderCommandEncoderWithDescriptor:r];
+        [d setRenderPipelineState:p];
+        [d setVertexBytes:(float[]){-0.9f + 0.15f * i, 0.8f - 0.13f * i, 0.5, 0} length:16 atIndex:0];
+        [d setFragmentBytes:(float[]){0.08f * i, i & 1, 1 - 0.08f * i, 1} length:16 atIndex:0];
+        [d drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [d endEncoding];
+        [cb encodeSignalEvent:e value:i + 1];
+        [cb commit];
+    }
+    finish(cb);
+    if (problem) return;
+    keep_texture(t, 0);
+    cb = [queue commandBuffer];
+    [cb encodeWaitForEvent:e value:20]; /* nobody has promised that */
+    id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+    [b copyFromBuffer:words sourceOffset:0 toBuffer:out destinationOffset:0 size:1024];
+    [b endEncoding];
+    [cb commit];
+    usleep(20000);
+    if (cb.status >= MTLCommandBufferStatusCompleted) problem = @"it did not wait for the event";
+    memset(words.contents, 7, 1024);
+    e.signaledValue = 20;
+    finish(cb);
+    keep(out.contents, 1024);
+}
