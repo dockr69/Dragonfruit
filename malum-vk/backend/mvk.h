@@ -102,6 +102,7 @@ struct mvk_stats {
     uint64_t imports; /* IOSurfaces mapped for the GPU */
     uint64_t stale; /* kept images whose memory had changed unannounced */
     uint64_t memories; /* made for images, none that was kept fitted */
+    uint64_t views;
     /* mvk_batch.c: passes that joined a batch, why batches were submitted, and the copies that keeping images saved */
     uint64_t batched, ended[4], kept_in, kept_out, kept_textures;
     uint64_t destroyed; /* pipelines */
@@ -188,6 +189,15 @@ struct mvk_use {
         uint64_t size;
     } *late; /* copies by the CPU when the job starts: the plug-in fills buffers until then */
     struct mvk_draw_times *times; /* mvk_draw_times.c */
+    struct mvk_viewed {           /* the newest views among the objects: the draws of a pass sample the same few textures */
+        VkImage image;
+        const struct mvk_format *f;
+        VkImageUsageFlags usage;
+        uint32_t swizzle;
+        int dim, level;
+        VkImageView view;
+    } viewed[8];
+    unsigned next_viewed;
 };
 struct mvk_hold {
     struct mvk_hold *next;
@@ -327,7 +337,7 @@ struct mvk_image *mvk_image_get(struct mvk_images *l, struct mvk_use *u, VkComma
 /* An image of its own memory, which 'o' has from then on, ready to use in 'cb' */
 bool mvk_image_make(const VkImageCreateInfo *ci, VkImageAspectFlags aspect, VkCommandBuffer cb, struct mvk_object *o);
 /* dim: MF_AIR_TEX_*, the type the function declares. level: one level (to write), or -1 for all. */
-VkImageView mvk_image_view(struct mvk_use *u, const struct mvk_image *i, unsigned dim, int level);
+VkImageView mvk_image_view(struct mvk_use *u, const struct mvk_image *i, unsigned dim, int level, uint32_t swizzle);
 /* box: x0, y0, x1, y1 of level 0, for a target of one level and layer; NULL: all of the image. An empty box copies
  * nothing. Both return the bytes copied. */
 uint64_t mvk_image_load(VkCommandBuffer cb, const struct mvk_image *i, const uint32_t *box);

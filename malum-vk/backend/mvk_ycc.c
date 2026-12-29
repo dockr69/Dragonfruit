@@ -171,7 +171,7 @@ struct mvk_image *mvk_ycc_image(struct mvk_images *list, struct mvk_use *u, VkCo
     VkImageView view = VK_NULL_HANDLE;
     if (o && i && mvk_image_make(&ci, f->aspect, copy, o)) {
         *i = (struct mvk_image){NULL, *t, f, ci.usage, o->image, bo->buffer, base, false, false};
-        view = mvk_image_view(u, i, MF_AIR_TEX_2D, 0);
+        view = mvk_image_view(u, i, MF_AIR_TEX_2D, 0, 0);
     }
     if (!view) {
         free(i);

@@ -177,7 +177,8 @@ bool mvk_bind(struct mvk_use *u, struct mvk_images *images, VkCommandBuffer copy
                 im->written |= written;
                 const unsigned dim = stage->info.texture_dim[slot], levels = t->levels ? t->levels : 1;
                 for (unsigned k = 0; k < l->used[i]; k++) {
-                    ii[k].imageView = mvk_image_view(u, im, dim, !written ? -1 : k < levels ? (int)k : 0);
+                    ii[k].imageView = mvk_image_view(u, im, dim, !written ? -1 : k < levels ? (int)k : 0,
+                                                     t->swizzle); /* the image may be of another view of the memory */
                     if (!ii[k].imageView)
                         return mvk_fail(err, err_size,
                                         "texture %u is not of the type the function wants (%u)", slot, dim);

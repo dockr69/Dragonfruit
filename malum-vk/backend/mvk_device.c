@@ -543,6 +543,7 @@ void mvk_use_merge(struct mvk_use *u, struct mvk_use *from) {
     *h = u->holds;
     u->holds = from->holds;
     from->objects = NULL, from->holds = NULL;
+    memset(from->viewed, 0, sizeof from->viewed);
 }
 static void widen(uint64_t *lo, uint64_t *hi, uint64_t from, uint64_t to) {
     if (from >= to) return;
@@ -551,8 +552,6 @@ static void widen(uint64_t *lo, uint64_t *hi, uint64_t from, uint64_t to) {
 }
 /* by handle, or without one by address. whole: all of it counts as used */
 static bool hold(struct mvk_use *u, uint32_t handle, uint64_t address, struct mvk_bo *bo, bool whole) {
-    struct mvk_hold *h = calloc(1, sizeof *h);
-    if (!h) return false;
     pthread_mutex_lock(&gpu.lock);
     struct mvk_shared *s = handle && handle <= table_size ? table[handle - 1] : NULL;
     for (uint32_t i = 0; !handle && !s && i < table_size; i++)
@@ -561,19 +560,17 @@ static bool hold(struct mvk_use *u, uint32_t handle, uint64_t address, struct mv
     while (held && held->s != s)
         held = held->next;
     if (s) *bo = s->bo;
-    if (s && !held) {
+    if (s && !held && (held = malloc(sizeof *held))) {
         s->refs++;
-        *h = (struct mvk_hold){u->holds, s, UINT64_MAX, 0, UINT64_MAX, 0};
-        u->holds = held = h;
-        h = NULL;
+        *held = (struct mvk_hold){u->holds, s, UINT64_MAX, 0, UINT64_MAX, 0};
+        u->holds = held;
     }
-    if (s && whole) {
+    if (s && held && whole) {
         widen(&held->lo, &held->hi, 0, s->bo.size);
         widen(&held->wlo, &held->whi, 0, s->bo.size);
     }
     pthread_mutex_unlock(&gpu.lock);
-    free(h);
-    return s != NULL;
+    return s && held;
 }
 bool mvk_use_holding(struct mvk_use *u, const struct mvk_use *from) {
     for (const struct mvk_hold *f = from->holds; f; f = f->next) {

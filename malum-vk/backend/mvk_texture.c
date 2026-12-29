@@ -420,7 +420,7 @@ void mvk_images_drop(struct mvk_images *l) {
     }
     l->first = NULL;
 }
-VkImageView mvk_image_view(struct mvk_use *u, const struct mvk_image *i, unsigned dim, int level) {
+VkImageView mvk_image_view(struct mvk_use *u, const struct mvk_image *i, unsigned dim, int level, uint32_t swizzle) {
     static const VkImageViewType types[] = {[MF_AIR_TEX_2D] = VK_IMAGE_VIEW_TYPE_2D,
                                             [MF_AIR_TEX_1D] = VK_IMAGE_VIEW_TYPE_1D,
                                             [MF_AIR_TEX_1D_ARRAY] = VK_IMAGE_VIEW_TYPE_1D_ARRAY,
@@ -440,6 +440,12 @@ VkImageView mvk_image_view(struct mvk_use *u, const struct mvk_image *i, unsigne
     const bool array = type >= VK_IMAGE_VIEW_TYPE_1D_ARRAY, cube = type == VK_IMAGE_VIEW_TYPE_CUBE;
     if (is_3d(&i->t) != (type == VK_IMAGE_VIEW_TYPE_3D)) return VK_NULL_HANDLE;
     if (cube && at_least_one(i->t.layers) < 6) return VK_NULL_HANDLE;
+    for (unsigned k = 0; k < sizeof u->viewed / sizeof *u->viewed; k++) {
+        const struct mvk_viewed *v = &u->viewed[k];
+        if (v->view && v->image == i->image && v->f == i->f && v->usage == i->usage && v->swizzle == swizzle &&
+            v->dim == (int)dim && v->level == level)
+            return v->view;
+    }
     const bool storage = level >= 0 && i->usage & VK_IMAGE_USAGE_STORAGE_BIT;
     const VkImageViewUsageCreateInfo use = {
         VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, NULL,
@@ -461,7 +467,7 @@ VkImageView mvk_image_view(struct mvk_use *u, const struct mvk_image *i, unsigne
         const VkComponentSwizzle own[4] = {r, depth ? r : VK_COMPONENT_SWIZZLE_G,
                                            depth ? r : VK_COMPONENT_SWIZZLE_B,
                                            depth ? VK_COMPONENT_SWIZZLE_ONE : VK_COMPONENT_SWIZZLE_A};
-        const uint32_t s = i->t.swizzle ? i->t.swizzle : MFCS_SWIZZLE_IDENTITY;
+        const uint32_t s = swizzle ? swizzle : MFCS_SWIZZLE_IDENTITY;
         VkComponentSwizzle *c = &ci.components.r;
         for (unsigned k = 0; k < 4; k++) {
             const uint32_t v = s >> 8 * k & 0xff;
@@ -474,6 +480,9 @@ VkImageView mvk_image_view(struct mvk_use *u, const struct mvk_image *i, unsigne
     }
     struct mvk_object *o = mvk_use_object(u);
     if (!o || vk.CreateImageView(gpu.dev, &ci, NULL, &o->view) != VK_SUCCESS) return VK_NULL_HANDLE;
+    MVK_COUNT(views, 1);
+    u->viewed[u->next_viewed++ % (sizeof u->viewed / sizeof *u->viewed)] =
+        (struct mvk_viewed){i->image, i->f, i->usage, swizzle, (int)dim, level, o->view};
     return o->view;
 }
 

@@ -262,6 +262,39 @@ static void batched_reads(void) {
     mfrp_pipeline_destroy(quad);
     mfrp_pipeline_destroy(copy);
 }
+/* Draws of a pass that sample one texture share a view of it, but not with another swizzle */
+static void views_shared(void) {
+    char why[300] = "";
+    struct mfrp_pipeline *copy = plain_pipeline("v_full", "f_read");
+    const uint32_t from = filled(32 * 128, 0), to = filled(32 * 128, 0);
+    struct mvk_bo f = {0}, t = {0};
+    if (!copy || !mvk_bo_get(from, &f) || !mvk_bo_get(to, &t)) return expect(false, "a pipeline and memory");
+    for (unsigned i = 0; i < 32 * 32; i++)
+        ((uint32_t *)f.map)[i] = 0xff000000u | i * 0x050301;
+    const struct mfrp_pass_desc d = {.width = 32, .height = 32, .color[0] = attachment(to, 80, 128, 1)};
+    const struct mvk_stats before = mvk_stats;
+    struct mfrp_pass *p = mfrp_pass_begin(&d, why, sizeof why);
+    bool ok = p;
+    for (uint32_t i = 0; i < 4; i++) { /* a quarter each, the second with red and blue exchanged */
+        struct mfrp_draw_state st = {.pipeline = copy, .viewport = {0, 0, 32, 32, 0, 1}, .depth_compare = 7,
+                                     .has_scissor = 1, .scissor = {i * 8, 0, 8, 32}};
+        st.fs.textures[0] = (struct mfcs_texture){.handle = from, .pitch = 128, .width = 32, .height = 32,
+                                                  .pixel_format = 80, .swizzle = i == 1 ? 0x05020304 : 0};
+        const struct mfrp_draw dr = {.primitive = 3, .vertex_count = 3, .instance_count = 1};
+        ok = ok && mfrp_draw(p, &st, &dr, why, sizeof why);
+    }
+    expect(ok && mfrp_pass_end(p, NULL, why, sizeof why), "four draws with one texture");
+    expect(mvk_stats.views - before.views == 3, "the target and two of the texture");
+    for (unsigned i = 0; ok && i < 32 * 32; i++) {
+        const uint32_t c = ((uint32_t *)f.map)[i],
+                       want = i % 32 / 8 == 1 ? (c & 0xff00ff00) | (c >> 16 & 0xff) | (c & 0xff) << 16 : c;
+        ok = ((uint32_t *)t.map)[i] == want;
+    }
+    expect(ok, "each draw with the swizzle it asked for");
+    if (why[0]) printf("  %s\n", why);
+    mvk_bo_release(from), mvk_bo_release(to);
+    mfrp_pipeline_destroy(copy);
+}
 /* The CPU's caches of a surface are flushed for the rows a pass uses, before and after it. */
 static void flushed_rows(void) {
     mvk_coherent_force(0); /* a GPU that does not see them */
@@ -655,6 +688,7 @@ void checks_batch(void) {
     triple();
     with_depth();
     batched_reads();
+    views_shared();
     barrier_meanwhile();
     destroyed_while_pending();
     dirty_with_the_pass();

@@ -186,7 +186,7 @@ static bool begin_resolve_zs(struct mfrp_pass *p, VkCommandBuffer copy, char *er
                                    a->width > p->width || a->height > p->height || a->pixel_format == 260, err,
                                    err_size);
     if (!p->resolved_zs) return false;
-    p->resolved_view = mvk_image_view(&p->use, p->resolved_zs, MF_AIR_TEX_2D, 0);
+    p->resolved_view = mvk_image_view(&p->use, p->resolved_zs, MF_AIR_TEX_2D, 0, 0);
     return p->resolved_view || mvk_fail(err, err_size, "no memory for the depth resolve texture");
 }
 /* Vulkan resolves depth only when a rendering ends: one without draws does it, once the store actions are known. */
@@ -293,7 +293,7 @@ static bool begin_segment(struct mfrp_pass *p, char *err, size_t err_size) {
                 drawn->hi = drawn->lo + (uint64_t)memory->t.pitch * a->height * p->layers;
             }
             p->view[i] =
-                mvk_image_view(&p->use, p->color[i], p->layers > 1 ? MF_AIR_TEX_2D_ARRAY : MF_AIR_TEX_2D, 0);
+                mvk_image_view(&p->use, p->color[i], p->layers > 1 ? MF_AIR_TEX_2D_ARRAY : MF_AIR_TEX_2D, 0, 0);
             if (!p->view[i]) return mvk_fail(err, err_size, "no memory for colour attachment %u", i);
         }
         ca[i].imageView = p->view[i];
@@ -340,7 +340,7 @@ static bool begin_segment(struct mfrp_pass *p, char *err, size_t err_size) {
         }
         if (first) {
             p->zs_view =
-                mvk_image_view(&p->use, p->zs, p->layers > 1 ? MF_AIR_TEX_2D_ARRAY : MF_AIR_TEX_2D, 0);
+                mvk_image_view(&p->use, p->zs, p->layers > 1 ? MF_AIR_TEX_2D_ARRAY : MF_AIR_TEX_2D, 0, 0);
             if (!p->zs_view) return mvk_fail(err, err_size, "no memory for the depth attachment");
             if (samples && !begin_resolve_zs(p, copy, err, err_size)) return false;
         }
