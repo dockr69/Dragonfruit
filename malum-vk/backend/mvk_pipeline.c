@@ -541,8 +541,8 @@ const struct mvk_variant *mvk_variant_get(struct mfrp_pipeline *p, const struct 
 int mfrp_pipeline_writes_memory(const struct mfrp_pipeline *p) {
     return p->stage[0].nir->info.writes_memory || (p->stage[1].nir && p->stage[1].nir->info.writes_memory);
 }
-static int indirect(const struct mf_air_indirect *e, unsigned count, unsigned i, unsigned *slot,
-                    unsigned *buffer, unsigned *id) {
+int mvk_indirect(const struct mf_air_indirect *e, unsigned count, unsigned i, unsigned *slot,
+                 unsigned *buffer, unsigned *id) {
     if (i >= count) return 0;
     e += i;
     *slot = e->slot;
@@ -554,11 +554,11 @@ int mfrp_pipeline_indirect(const struct mfrp_pipeline *p, unsigned stage, unsign
                            unsigned *buffer, unsigned *id) {
     if (stage > 1 || !p->stage[stage].nir) return 0;
     const struct mf_air_info *info = &p->stage[stage].info;
-    return indirect(info->indirect, info->indirect_count, i, slot, buffer, id);
+    return mvk_indirect(info->indirect, info->indirect_count, i, slot, buffer, id);
 }
 int mfrp_pipeline_indirect_texture(const struct mfrp_pipeline *p, unsigned stage, unsigned i, unsigned *slot,
                                    unsigned *buffer, unsigned *id) {
     if (stage > 1 || !p->stage[stage].nir) return 0;
     const struct mf_air_info *info = &p->stage[stage].info;
-    return indirect(info->indirect_texture, info->indirect_texture_count, i, slot, buffer, id);
+    return mvk_indirect(info->indirect_texture, info->indirect_texture_count, i, slot, buffer, id);
 }

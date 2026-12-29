@@ -201,6 +201,14 @@ uint32_t mfcs_pipeline_imageblock_pixel_bytes(const struct mfcs_pipeline *p);
 uint32_t mfcs_pipeline_tile_rt_mask(const struct mfcs_pipeline *p);
 #define MFCS_TILE_RT_SLOT(n) (15u - (n)) /* = air2nir.h MF_AIR_TILE_RT_SLOT */
 uint32_t mfcs_pipeline_tex_write_mask(const struct mfcs_pipeline *p);
+#ifdef MF_GPU_VA64
+/* The i'th buffer or texture a kernel reaches through an argument buffer, as mfrp_pipeline_indirect, to be bound for
+ * the dispatch, and the buffers that are indirect command buffers it fills (air_command_layout.h). */
+int mfcs_pipeline_indirect(const struct mfcs_pipeline *p, unsigned i, unsigned *slot, unsigned *buffer, unsigned *id);
+int mfcs_pipeline_indirect_texture(const struct mfcs_pipeline *p, unsigned i, unsigned *slot, unsigned *buffer,
+                                   unsigned *id);
+uint32_t mfcs_pipeline_lists(const struct mfcs_pipeline *p);
+#endif
 /* Texture slots (bit t = texture(t)) this pipeline must read at full precision: a sampled
  * format whose TMU result is not exact - RGB10A2 and the 16-bit float formats come back as fp16
  * values, filtered in fp16 - is read and filtered in the shader in fp32 instead (the path

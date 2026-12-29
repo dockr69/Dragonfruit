@@ -505,6 +505,8 @@ uint32_t mvk_storage_mask(const struct mvk_stage *s, const struct mfcs_buffer *b
 /* Of the textures the stage writes, those whose format is sRGB, for air_vk_encode_srgb */
 uint32_t mvk_srgb_mask(const struct mvk_stage *s, const struct mfcs_texture *t);
 void mvk_stage_scan(struct mvk_stage *s); /* fills in 'written' */
+int mvk_indirect(const struct mf_air_indirect *e, unsigned count, unsigned i, unsigned *slot, unsigned *buffer,
+                 unsigned *id); /* entry i of them; 0: there are no more */
 struct mvk_set {
     struct air_vk_layout layout;
     VkDescriptorSetLayout dsl;

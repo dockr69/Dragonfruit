@@ -133,3 +133,52 @@ kernel void group_sums(device uint *out [[buffer(0)]], const device uint *in [[b
         all += part[k];
     out[p.y * width + p.x] = all + i;
 }
+/* what a kernel reaches through an argument buffer */
+struct Reached {
+    device uint *sums [[id(0)]];
+    const device uint *in [[id(1)]];
+    texture2d<float> from [[id(2)]];
+    texture2d<float, access::write> to [[id(3)]];
+};
+kernel void reach(constant Reached &r [[buffer(2)]], constant uint &add [[buffer(0)]],
+                  uint2 p [[thread_position_in_grid]]) {
+    const uint i = p.y * 32 + p.x;
+    r.sums[i] += r.in[i] + add;
+    r.to.write(r.from.read(p * 2).bgra, p);
+}
+/* lists of commands that a kernel fills */
+struct Listed {
+    command_buffer list [[id(0)]];
+};
+kernel void list_draws(constant Listed &l [[buffer(0)]], constant float4 *where [[buffer(1)]],
+                       const device float4 *tint [[buffer(2)]], constant ushort *order [[buffer(3)]],
+                       uint i [[thread_position_in_grid]]) {
+    render_command c(l.list, i);
+    c.set_vertex_buffer(where + 16 * i, 0);
+    c.set_fragment_buffer(tint + 16 * i, 0);
+    if (i % 4 == 1)
+        c.draw_indexed_primitives(primitive_type::triangle, 3, order + 2, 1, 0, 0);
+    else
+        c.draw_primitives(primitive_type::triangle, 0, 3, 1, 0);
+    if (i % 4 == 2) {
+        c.reset();
+        if (i > 4) {
+            c.set_vertex_buffer(where, 0);
+            c.set_fragment_buffer(tint + 16 * i, 0);
+            c.draw_primitives(primitive_type::triangle, 0, 3, 1, 0);
+        }
+    }
+}
+kernel void list_dispatches(constant Listed &l [[buffer(0)]], device float *y [[buffer(1)]],
+                            const device float *x [[buffer(2)]], constant float *a [[buffer(3)]],
+                            uint i [[thread_position_in_grid]]) {
+    compute_command c(l.list, i);
+    c.set_kernel_buffer(y + 64 * i, 0);
+    c.set_kernel_buffer(x + 128, 1);
+    c.set_kernel_buffer(a + 64 * i, 2);
+    c.set_barrier();
+    if (i & 1)
+        c.concurrent_dispatch_threads(uint3(70 + i, 1, 1), uint3(16, 1, 1));
+    else
+        c.concurrent_dispatch_threadgroups(uint3(3, 1, 1), uint3(32, 1, 1));
+}

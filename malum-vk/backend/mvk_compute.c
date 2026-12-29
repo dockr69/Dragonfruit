@@ -323,6 +323,18 @@ uint32_t mfcs_pipeline_tile_rt_mask(const struct mfcs_pipeline *p) {
 uint32_t mfcs_pipeline_tex_write_mask(const struct mfcs_pipeline *p) {
     return p ? p->stage.written : 0;
 }
+int mfcs_pipeline_indirect(const struct mfcs_pipeline *p, unsigned i, unsigned *slot, unsigned *buffer, unsigned *id) {
+    const struct mf_air_info *info = &p->stage.info;
+    return mvk_indirect(info->indirect, info->indirect_count, i, slot, buffer, id);
+}
+int mfcs_pipeline_indirect_texture(const struct mfcs_pipeline *p, unsigned i, unsigned *slot, unsigned *buffer,
+                                   unsigned *id) {
+    const struct mf_air_info *info = &p->stage.info;
+    return mvk_indirect(info->indirect_texture, info->indirect_texture_count, i, slot, buffer, id);
+}
+uint32_t mfcs_pipeline_lists(const struct mfcs_pipeline *p) {
+    return p->stage.info.list_mask;
+}
 void mfcs_pipeline_set_exact_sampling(struct mfcs_pipeline *p, uint32_t mask) {
     (void)p, (void)mask; /* the A690 filters these formats in more than 16 bits */
 }

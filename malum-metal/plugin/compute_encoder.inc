@@ -133,6 +133,11 @@ MALUM_COMMAND_ERRORS("compute command encoder")
     (void)o;
 }
 - (void)dealloc {
+#ifdef MALUM_GPU_VULKAN
+    for (NSUInteger i = 0; i < _nkeep; ++i)
+        [_keep[i] release];
+    free(_keep);
+#endif
     if (_label) [_label release];
     if (_pso) [_pso release];
     for (int i = 0; i < 31; ++i) {
@@ -253,18 +258,18 @@ MALUM_COMMAND_ERRORS("compute command encoder")
     _ibHeight = h;
 }
 - (void)useResource:(id)r usage:(NSUInteger)u {
-    (void)r;
+    RV_KEEP(r);
     (void)u;
     _usesIndirect = YES;
 }
 - (void)useResources:(const id *)r count:(NSUInteger)c usage:(NSUInteger)u {
-    (void)r;
-    (void)c;
+    for (NSUInteger i = 0; r && i < c; ++i)
+        RV_KEEP(r[i]);
     (void)u;
     _usesIndirect = YES;
 }
 - (void)useHeap:(id)h {
-    (void)h;
+    RV_KEEP(h);
     _usesIndirect = YES;
 }
 - (void)memoryBarrierWithScope:(NSUInteger)s { (void)s; }
@@ -345,6 +350,9 @@ MALUM_COMMAND_ERRORS("compute command encoder")
 /* Run an AIR kernel (mfcs): resolve the bound resources to GPU memory and dispatch on the
  * CSD; the job has finished and the caches are synchronised when this returns. */
 - (void)rvDispatchAir:(MTLSize)grid threadsPerThreadgroup:(MTLSize)tg threads:(const MTLSize *)threads {
+#ifdef MALUM_GPU_VULKAN
+    if ([self rvDispatchArguments:grid threadsPerThreadgroup:tg threads:threads]) return;
+#endif
     struct mfcs_bindings *b = calloc(1, sizeof(*b));
     struct rv_mirror_set mir = {0};
     uint32_t texMir = 0; /* bit i: texture i runs from its host-memory mirror */

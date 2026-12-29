@@ -33,6 +33,7 @@
 #include "plugin/desktop_encoder.inc"
 #include "plugin/app_encoder.inc"
 #ifdef MALUM_GPU_VULKAN
+#include "plugin/kernel_arguments.inc"
 #include "plugin/indirect_commands.inc"
 #endif
 #include "plugin/recorded_encoders.inc"

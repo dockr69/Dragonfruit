@@ -782,6 +782,11 @@ static void rv_cb_keep_used(MalumV3DCommandBuffer *cb, id const *objs, NSUIntege
     NSString *_label;
     NSUInteger _dispatchType; /* MTLDispatchType the encoder was made with */
     BOOL _usesIndirect;       /* useResource / useHeap: kernels may reach more than the bound resources */
+#ifdef MALUM_GPU_VULKAN
+    id *_keep; /* those resources, retained (kernel_arguments.inc) */
+    NSUInteger _nkeep, _capKeep;
+    BOOL _argumentsBound; /* a dispatch with what its argument buffers name bound */
+#endif
     /* the plug-in's own copies: the bytes the dispatch uses of buffers 0 and 1, from their offsets on */
     uint32_t _rvTouch[2];
 }
@@ -795,6 +800,17 @@ static void rv_cb_keep_used(MalumV3DCommandBuffer *cb, id const *objs, NSUIntege
 - (void)dispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)tg;
 - (void)endEncoding;
 @end
+
+#ifdef MALUM_GPU_VULKAN
+@interface MalumV3DComputeCommandEncoder (Arguments)
+- (void)rvKeep:(id)r;
+- (void)rvFail:(const char *)m;
+- (BOOL)rvDispatchArguments:(MTLSize)grid threadsPerThreadgroup:(MTLSize)tg threads:(const MTLSize *)threads;
+@end
+#define RV_KEEP(r) [self rvKeep:(r)]
+#else
+#define RV_KEEP(r) ((void)(r))
+#endif
 
 #include "encoder/textures.h"
 #include "encoder/inline_data.h"

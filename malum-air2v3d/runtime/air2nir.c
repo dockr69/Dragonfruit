@@ -25,7 +25,15 @@ int mf_air_run_cleanup_passes(LLVMModuleRef mod);
 #include "util/half_float.h"
 #include "util/hash_table.h"
 #include "util/ralloc.h"
+#include "air_commands.h"
 #include "air_funnel_shift.h"
+
+/* Argument buffers of kernels: only where the dispatch binds what they point to (mfcs_pipeline_indirect) */
+#ifdef MF_GPU_VA64
+enum { KERNEL_ARGUMENTS = 1 };
+#else
+enum { KERNEL_ARGUMENTS = 0 };
+#endif
 
 enum aval_kind {
     AV_VALUE,
@@ -908,8 +916,8 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
             c->info->vertex_input_mask |= 1u << loc;
             c->info->vertex_input_components[loc] = glsl_get_vector_elements(gt);
             new_val(c, arg, AV_VALUE)->def = io_load(c, var, ty);
-        } else if (!strcmp(kind, "air.indirect_buffer") && b->shader->info.stage != MESA_SHADER_COMPUTE &&
-                   loc < 31) {
+        } else if (!strcmp(kind, "air.indirect_buffer") &&
+                   (KERNEL_ARGUMENTS || b->shader->info.stage != MESA_SHADER_COMPUTE) && loc < 31) {
             const int si = md_find(ops, n, "air.struct_type_info");
             if (si < 0 || (unsigned)si + 1 >= n) {
                 fail(c, "argument buffer %u without a description of its members", loc);
@@ -1405,6 +1413,10 @@ static unsigned align_at(unsigned align, unsigned off) {
 /* Store 'val' through a device / threadgroup / thread-private pointer. */
 static void store_ptr(struct ctx *c, struct aval *p, nir_def *val, unsigned align) {
     nir_builder *b = &c->b;
+    if (p->argbuf) {
+        fail(c, "a kernel that writes an argument buffer is not supported");
+        return;
+    }
     if (p->nn) {
         /* would need a branch around the store; the translator emits unstructured
        * NIR here, so it is reported rather than written to the wrong buffer */
@@ -2097,7 +2109,7 @@ static int64_t argbuf_id(LLVMValueRef members, uint64_t want, int64_t base_id, c
     return -1;
 }
 
-/* A pointer or texture read from an argument buffer in a vertex or fragment function: the buffer it points to
+/* A pointer or texture read from an argument buffer: the buffer it points to
  * or the texture gets a number of its own (struct mf_air_indirect). The place in the argument buffer must be
  * known now. */
 static void argbuf_texture(struct ctx *c, LLVMValueRef inst, unsigned buffer, uint16_t id) {
@@ -2158,7 +2170,8 @@ static void argbuf_load(struct ctx *c, LLVMValueRef inst, const struct aval *p) 
         fail(c, "a sampler in an argument buffer is not supported (byte %llu)", (unsigned long long)off);
         return;
     }
-    if (id < 0 || id > UINT16_MAX || strcmp(what, "air.buffer")) {
+    const bool list = !strcmp(what, "air.command_buffer") && c->b.shader->info.stage == MESA_SHADER_COMPUTE;
+    if (id < 0 || id > UINT16_MAX || (strcmp(what, "air.buffer") && !list)) {
         fail(c, "only buffer pointers and textures can be read from an argument buffer (byte %llu)",
              (unsigned long long)off);
         return;
@@ -2181,10 +2194,12 @@ static void argbuf_load(struct ctx *c, LLVMValueRef inst, const struct aval *p) 
         }
         info->indirect[info->indirect_count++] =
             (struct mf_air_indirect){.slot = (uint8_t)slot, .buffer = (uint8_t)p->res, .id = (uint16_t)id};
+        if (list) info->list_mask |= 1u << slot;
         info->buffer_mask |= 1u << slot;
         info->buffer_size[slot] = 0;
     }
-    struct aval *r = new_val(c, inst, AV_PTR_UBO);
+    const bool device = space == 1 && c->b.shader->info.stage == MESA_SHADER_COMPUTE;
+    struct aval *r = new_val(c, inst, device ? AV_PTR_SSBO : AV_PTR_UBO);
     r->res = info->indirect[i].slot;
     r->offset = nir_imm_int(b, 0);
 }
@@ -3739,6 +3754,39 @@ static nir_def *deriv(nir_builder *b, nir_def *v, bool y) {
 /* Lower air.atomic.{global,local}.* intrinsics to V3D 7.1 TMU atomics
  * (ssbo_atomic / shared_atomic). Float atomic add is lowered via a CAS loop
  * over cmpxchg because V3D TMU atomics are integer-only. */
+/* air.*_render_command and air.*_compute_command(list, command, ...) */
+static bool emit_command_call(struct ctx *c, LLVMValueRef inst, const char *name, unsigned nargs) {
+    if (!starts(name, "air.") || (!strstr(name, "_render_command") && !strstr(name, "_compute_command")))
+        return false;
+    struct air_command_arg a[8];
+    const struct aval *list = nargs >= 2 ? get(c, LLVMGetOperand(inst, 0)) : NULL;
+    nir_def *at = nargs >= 2 ? getd(c, LLVMGetOperand(inst, 1)) : NULL;
+    if (c->failed) return true;
+    if (!list || list->kind != AV_PTR_SSBO || list->cand || !(c->info->list_mask >> list->res & 1) ||
+        nargs - 2 > ARRAY_SIZE(a)) {
+        fail(c, "%s: the command buffer is not from an argument buffer", name);
+        return true;
+    }
+    for (unsigned i = 0; i < nargs - 2; i++) {
+        LLVMValueRef v = LLVMGetOperand(inst, i + 2);
+        a[i] = (struct air_command_arg){.binding = -1};
+        if (LLVMGetTypeKind(LLVMTypeOf(v)) != LLVMPointerTypeKind) {
+            a[i].value = getd(c, v);
+        } else {
+            const struct aval *p = get(c, v);
+            if (!p || (p->kind != AV_PTR_SSBO && p->kind != AV_PTR_UBO) || p->nn || p->cand) {
+                fail(c, "%s: a pointer into no known buffer", name);
+                return true;
+            }
+            a[i].value = p->offset;
+            a[i].binding = (int)p->res;
+        }
+        if (c->failed) return true;
+    }
+    const char *why = air_command(&c->b, name + 4, list->res, at, a, nargs - 2);
+    if (why) fail(c, "%s: %s", name, why);
+    return true;
+}
 static bool emit_atomic_call(struct ctx *c, LLVMValueRef inst, const char *name, unsigned nargs) {
     if (!starts(name, "air.atomic.")) return false;
     const char *p = name + 11;
@@ -3760,6 +3808,10 @@ static bool emit_atomic_call(struct ctx *c, LLVMValueRef inst, const char *name,
         (is_local ? ptr->kind != AV_PTR_SHARED
                   : (ptr->kind != AV_PTR_SSBO && ptr->kind != AV_PTR_UBO && ptr->kind != AV_NULL_PTR))) {
         fail(c, "atomic %s on unsupported pointer", name);
+        return true;
+    }
+    if (ptr->argbuf) {
+        fail(c, "atomic %s on an argument buffer", name);
         return true;
     }
     if (ptr->nn) {
@@ -4207,6 +4259,7 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         return;
     if (emit_mem_intrinsic(c, inst, name)) return;
     if (emit_atomic_call(c, inst, name, nargs)) return;
+    if (emit_command_call(c, inst, name, nargs)) return;
     if ((starts(name, "air.sincos.") || starts(name, "air.fast_sincos.")) && nargs == 2) {
         /* T sincos(T x, thread T *cosval): sin returned, cos stored through pointer */
         nir_def *x = getd(c, LLVMGetOperand(inst, 0));

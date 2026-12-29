@@ -1,8 +1,9 @@
 /* Indirect command buffers. Part of MalumV3DMetal.m, which is compiled as a whole.
  * The CPU fills a list of draws or dispatches once and an encoder runs it as often as it likes. The list is kept as
  * it was given, with what it names retained, and -executeCommandsInBuffer: encodes each command like a direct one:
- * the commands are read then, so a list has to be filled before the encoder that runs it is told to. Kernels that fill
- * a list on the GPU get no pipeline (the translator refuses their command_buffer argument). */
+ * the commands are read then, so a list has to be filled before the encoder that runs it is told to. A kernel fills a
+ * list through a buffer of its own (air_command_layout.h), which is read when its dispatch has run. */
+#include "air_command_layout.h"
 enum { RV_LIST_NONE, RV_LIST_DRAW, RV_LIST_INDEXED, RV_LIST_GROUPS, RV_LIST_THREADS };
 enum { RV_LIST_DEPTH = 1, RV_LIST_BIAS = 2, RV_LIST_CLIP = 4, RV_LIST_CULL = 8, RV_LIST_WINDING = 16, RV_LIST_FILL = 32 };
 struct rv_list_buffer {
@@ -30,7 +31,9 @@ struct rv_list_command {
     uint8_t _ownState; /* RV_LIST_DEPTH ...: taken from the commands, not from the encoder */
     struct rv_list_command *_commands;
     struct rv_list_buffer *_buffers; /* _slots[0] + _slots[1] for each command */
+    MalumV3DBuffer *_records;        /* what kernels write, NULL until one is to */
 }
+- (id)rvCommand:(NSUInteger)at;
 @end
 /* One command of a list, to fill */
 @interface MalumV3DIndirectCommand : NSObject {
@@ -87,6 +90,7 @@ static void rv_list_copy(MalumV3DIndirectCommandBuffer *to, NSUInteger at, const
         rv_list_reset(self, i);
     free(_commands);
     free(_buffers);
+    [_records release];
     [_label release];
     [super dealloc];
 }
@@ -116,7 +120,24 @@ static void rv_list_copy(MalumV3DIndirectCommandBuffer *to, NSUInteger at, const
     return _count * (sizeof(*_commands) + (_slots[0] + _slots[1]) * sizeof(*_buffers));
 }
 - (uint64_t)gpuResourceID {
-    return (uint64_t)(uintptr_t)self;
+    if (!_records) {
+        const NSUInteger slots = _slots[0] + _slots[1], words = MF_COMMAND_BUFFERS + MF_BUFFER_WORDS * (slots + 1),
+                         bytes = 4 * (MF_LIST_HEADER + words * (_count + 1));
+        _records = bytes <= 0xffffffffu ? [_device newBufferWithLength:bytes options:0] : nil;
+        uint32_t *w = _records ? (uint32_t *)rv_buf_cpu(_records) : NULL;
+        if (!w) {
+            [_records release];
+            _records = nil;
+            malum_public_log("indirect command buffer: no memory for commands from a kernel");
+            return 0;
+        }
+        memset(w, 0, bytes);
+        w[MF_LIST_WORDS] = (uint32_t)words;
+        w[MF_LIST_COUNT] = (uint32_t)_count;
+        w[MF_LIST_SLOTS] = (uint32_t)_slots[0];
+        w[MF_LIST_FRAGMENT_SLOTS] = (uint32_t)_slots[1];
+    }
+    return [_records gpuAddress];
 }
 - (NSUInteger)storageMode {
     return 0;
@@ -298,6 +319,83 @@ static void rv_list_copy(MalumV3DIndirectCommandBuffer *to, NSUInteger at, const
 }
 @end
 
+static MalumV3DBuffer *rv_list_records(id list) {
+    const MalumV3DIndirectCommandBuffer *l = rv_list(list);
+    return l ? l->_records : nil;
+}
+/* What a kernel wrote for command 'at': 'w' */
+static BOOL rv_list_take_one(MalumV3DIndirectCommandBuffer *l, NSUInteger at, const uint32_t *w,
+                             const MalumV3DComputeCommandEncoder *e) {
+    const uint32_t resets = w[MF_COMMAND_RESETS], *v = w + MF_COMMAND_VALUES;
+    MalumV3DIndirectCommand *c = [l rvCommand:at];
+    BOOL ok = YES;
+    if (resets) rv_list_reset(l, at);
+    for (NSUInteger i = 0; i < l->_slots[0] + l->_slots[1]; ++i) {
+        const uint32_t *b = w + MF_COMMAND_BUFFERS + MF_BUFFER_WORDS * i, from = (b[MF_BUFFER_SET] & 0xff) - 1;
+        if (!b[MF_BUFFER_SET] || b[MF_BUFFER_SET] >> 8 != (resets & 0xffffff)) continue;
+        if (from >= 31 || !e->_boundBufs[from]) {
+            ok = NO;
+            continue;
+        }
+        struct rv_list_buffer *to = &rv_list_buffers(l, at)[i];
+        rv_list_hold(&to->buffer, e->_boundBufs[from]);
+        to->offset = e->_boundOffs[from] + b[MF_BUFFER_OFFSET];
+        to->stride = b[MF_BUFFER_STRIDE] == ~0u ? RV_NSU_MAX : b[MF_BUFFER_STRIDE];
+    }
+    if (!w[MF_COMMAND_KIND] || w[MF_COMMAND_KIND] >> 8 != (resets & 0xffffff)) return ok;
+    const MTLSize grid = {v[0], v[1], v[2]}, group = {v[3], v[4], v[5]};
+    switch (w[MF_COMMAND_KIND] & 0xff) {
+    case MF_COMMAND_DRAW:
+        [c drawPrimitives:v[0] vertexStart:v[1] vertexCount:v[2] instanceCount:v[3] baseInstance:v[4]];
+        return ok;
+    case MF_COMMAND_INDEXED: {
+        const uint32_t from = v[2] - 1;
+        if (from >= 31 || !e->_boundBufs[from]) return NO;
+        [c drawIndexedPrimitives:v[0]
+                      indexCount:v[1]
+                       indexType:v[7]
+                     indexBuffer:e->_boundBufs[from]
+               indexBufferOffset:e->_boundOffs[from] + v[3]
+                   instanceCount:v[4]
+                      baseVertex:(int32_t)v[5]
+                    baseInstance:v[6]];
+        return ok;
+    }
+    case MF_COMMAND_GROUPS:
+        [c concurrentDispatchThreadgroups:grid threadsPerThreadgroup:group];
+        return ok;
+    case MF_COMMAND_THREADS:
+        [c concurrentDispatchThreads:grid threadsPerThreadgroup:group];
+        return ok;
+    default:
+        return NO;
+    }
+}
+/* The commands a kernel wrote with the bindings of 'e', after its dispatch */
+static BOOL rv_list_take(id list, const MalumV3DComputeCommandEncoder *e, char *why, size_t len) {
+    MalumV3DIndirectCommandBuffer *l = rv_list(list);
+    uint32_t *w = l && l->_records ? (uint32_t *)rv_buf_cpu(l->_records) : NULL;
+    if (!w) {
+        snprintf(why, len, "indirect command buffer: the commands from a kernel are not readable");
+        return NO;
+    }
+    /* not from the header: the kernel could have written there */
+    const NSUInteger slots = l->_slots[0] + l->_slots[1], words = MF_COMMAND_BUFFERS + MF_BUFFER_WORDS * (slots + 1);
+    NSUInteger bad = 0;
+    for (NSUInteger i = 0; i <= l->_count; ++i) {
+        uint32_t *c = w + MF_LIST_HEADER + words * i;
+        BOOL any = c[MF_COMMAND_KIND] || c[MF_COMMAND_RESETS];
+        for (NSUInteger k = 0; k < slots && !any; ++k)
+            any = c[MF_COMMAND_BUFFERS + MF_BUFFER_WORDS * k + MF_BUFFER_SET] != 0;
+        if (!any) continue;
+        if (i < l->_count) bad += !rv_list_take_one(l, i, c, e);
+        memset(c, 0, words * 4);
+    }
+    if (bad)
+        snprintf(why, len, "indirect command buffer: %lu commands from a kernel name no buffer", (unsigned long)bad);
+    return !bad;
+}
+
 /* nil where a list would need commands that do not exist here: patches and meshes */
 static id rv_list_new(MalumV3DMTLDevice *device, id desc, NSUInteger count) {
     enum { DRAWS = 1 | 2, DISPATCHES = 32 | 64 };
@@ -397,29 +495,14 @@ static id rv_list_new(MalumV3DMTLDevice *device, id desc, NSUInteger count) {
 @end
 
 @implementation MalumV3DComputeCommandEncoder (IndirectCommands)
-- (void)rvListFail:(const char *)m {
-    if (!_cb) return;
-    if (!_cb->_rvErr[0]) snprintf(_cb->_rvErr, sizeof(_cb->_rvErr), "%s", m);
-    malum_public_log(m);
-}
 - (void)executeCommandsInBuffer:(id)list withRange:(NSRange)r {
     const MalumV3DIndirectCommandBuffer *l = rv_list(list);
     if (!l || !rv_list_range(l, r)) {
-        [self rvListFail:"indirect command buffer: no such commands"];
+        [self rvFail:"indirect command buffer: no such commands"];
         return;
     }
-    /* the encoder's own state, back afterwards */
-    MalumV3DComputePipelineState *pso = [_pso retain];
-    MalumV3DBuffer *bufs[31];
-    NSUInteger offs[31], bytes[31], inl[12], tg[31];
-    const NSUInteger ib[2] = {_ibWidth, _ibHeight};
-    memcpy(bufs, _boundBufs, sizeof(bufs));
-    memcpy(offs, _boundOffs, sizeof(offs));
-    memcpy(bytes, _csBytesLen, sizeof(bytes));
-    memcpy(inl, _inlineLens, sizeof(inl));
-    memcpy(tg, _tgLen, sizeof(tg));
-    for (int i = 0; i < 31; ++i)
-        [bufs[i] retain];
+    struct rv_cs_state was;
+    rv_cs_save(self, &was);
     for (NSUInteger n = 0; n < r.length; ++n) {
         const struct rv_list_command *c = &l->_commands[r.location + n];
         const struct rv_list_buffer *b = rv_list_buffers(l, r.location + n);
@@ -431,28 +514,18 @@ static id rv_list_new(MalumV3DMTLDevice *device, id desc, NSUInteger count) {
         _ibWidth = c->imageblock[0];
         _ibHeight = c->imageblock[1];
         if (!_pso)
-            [self rvListFail:"indirect command buffer: a dispatch without a pipeline"];
+            [self rvFail:"indirect command buffer: a dispatch without a pipeline"];
         else if (c->kind == RV_LIST_THREADS)
             [self dispatchThreads:c->grid threadsPerThreadgroup:c->group];
         else
             [self dispatchThreadgroups:c->grid threadsPerThreadgroup:c->group];
     }
-    [self setComputePipelineState:pso];
-    [pso release];
-    for (int i = 0; i < 31; ++i) {
-        [self setBuffer:bufs[i] offset:offs[i] atIndex:(NSUInteger)i];
-        [bufs[i] release];
-    }
-    memcpy(_csBytesLen, bytes, sizeof(bytes));
-    memcpy(_inlineLens, inl, sizeof(inl));
-    memcpy(_tgLen, tg, sizeof(tg));
-    _ibWidth = ib[0];
-    _ibHeight = ib[1];
+    rv_cs_restore(self, &was);
 }
 - (void)executeCommandsInBuffer:(id)list indirectBuffer:(id)b indirectBufferOffset:(NSUInteger)o {
     MalumV3DBuffer *buf = b && malum_is_cls(b, "MalumV3DBuffer") ? (MalumV3DBuffer *)b : nil;
     if (!buf || (o & 3u) || buf->_length < 8 || o > buf->_length - 8 || !rv_buf_cpu(buf)) {
-        [self rvListFail:"indirect command buffer: no range at this place of the buffer"];
+        [self rvFail:"indirect command buffer: no range at this place of the buffer"];
         return;
     }
     const uint32_t *a = (const uint32_t *)((const uint8_t *)buf->_contents + o);
@@ -487,5 +560,16 @@ static id rv_list_new(MalumV3DMTLDevice *device, id desc, NSUInteger count) {
 - (void)optimizeIndirectCommandBuffer:(id)list withRange:(NSRange)r {
     (void)list;
     (void)r;
+}
+@end
+
+@implementation MalumV3DArgumentEncoder (IndirectCommands)
+- (void)setIndirectCommandBuffer:(id)list atIndex:(NSUInteger)i {
+    uint8_t *field = argument_field(self, i);
+    if (field) malum_encode(field, rv_list(list) ? [rv_list(list) gpuResourceID] : 0);
+}
+- (void)setIndirectCommandBuffers:(const id *)lists withRange:(NSRange)r {
+    for (NSUInteger i = 0; i < r.length; ++i)
+        [self setIndirectCommandBuffer:lists ? lists[i] : nil atIndex:r.location + i];
 }
 @end

@@ -101,7 +101,7 @@ struct mf_air_varyings {
  * read once at a constant offset. */
 #define MF_AIR_CONFIG_TYPE "CA::OGL::Metal::FragmentShaderConfig"
 
-/* A buffer a vertex or fragment function reaches through an argument buffer: the pointer with
+/* A buffer a function reaches through an argument buffer: the pointer with
  * [[id(id)]] in the argument buffer at [[buffer(buffer)]]. V3D binds buffers by number, so the
  * translated function reads it as buffer 'slot', a number the function does not use itself; whoever
  * draws binds there what the argument buffer points to. Textures the same way, with texture numbers. */
@@ -149,10 +149,11 @@ struct mf_air_info {
     uint8_t config_buffer;
     bool writes_stencil;     /* fragment: has a [[stencil]] output (FRAG_RESULT_STENCIL) */
     uint32_t vs_output_mask; /* vertex function without a result: the device buffers it may write */
-    uint8_t indirect_count;  /* argument buffer entries read (vertex, fragment) */
+    uint8_t indirect_count;  /* argument buffer entries read (kernels: MF_GPU_VA64 only) */
     struct mf_air_indirect indirect[MF_AIR_MAX_INDIRECT];
     uint8_t indirect_texture_count;
     struct mf_air_indirect indirect_texture[MF_AIR_MAX_INDIRECT];
+    uint32_t list_mask; /* kernel: the buffers that are indirect command buffers it fills (air_command_layout.h) */
 };
 
 /* Translate function 'name' of one AIR bitcode module. Returns NULL and a
