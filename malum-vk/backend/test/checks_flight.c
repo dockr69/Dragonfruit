@@ -128,7 +128,18 @@ static void many(uint32_t red, uint32_t blue) {
     for (unsigned i = 0; i < 3; i++)
         mvk_bo_release(target[i]);
 }
+/* The plug-in's encoder goes on without a pass when none could be made; what it asks then is refused */
+static void without_a_pass(void) {
+    char err[200] = "";
+    expect(!mfrp_pass_count(NULL, 0) && !mfrp_pass_count(NULL, MFRP_NOT_COUNTED) && !mfrp_pass_set_zs_store(NULL, 0, 1) &&
+               !mfrp_pass_set_zs_store(NULL, 1, 1),
+           "no pass: nothing to count for, no depth to store");
+    expect(!mfrp_pass_barrier(NULL, err, sizeof err) && err[0], "no pass: a barrier is an error");
+    err[0] = 0;
+    expect(!mfrp_pass_set_color_store(NULL, 0, 1, 0, err, sizeof err) && err[0], "no pass: a store action is an error");
+}
 void checks_flight(void) {
+    without_a_pass();
     mvk_batch_force(1);
     quad = plain_pipeline("v_plain", "f_color"), copy = plain_pipeline("v_full", "f_read");
     const uint32_t red = colour(1, 0, 0), blue = colour(0, 0, 1);

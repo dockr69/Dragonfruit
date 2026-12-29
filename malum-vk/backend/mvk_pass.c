@@ -119,7 +119,8 @@ static bool start_counting(struct mfrp_pass *p) {
     return true;
 }
 int mfrp_pass_count(struct mfrp_pass *p, uint32_t entry) {
-    if (!p->open || entry == p->entry) return p->open;
+    if (!p || !p->open) return 0; /* NULL: the encoder goes on without a pass that could not be made */
+    if (entry == p->entry) return 1;
     stop_counting(p);
     p->entry = entry;
     return start_counting(p);
@@ -434,6 +435,7 @@ struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, siz
     return NULL;
 }
 int mfrp_pass_barrier(struct mfrp_pass *p, char *err, size_t err_size) {
+    if (!p) return mvk_fail(err, err_size, "a barrier outside a render pass");
     if (!p->drawn) return 1;
     p->barriers++;
     if (!p->open) return mvk_fail(err, err_size, "the pass has failed before");
@@ -499,7 +501,7 @@ void mfrp_track_output(struct mfrp_pass *p, struct mfrp_output output) {
 }
 int mfrp_pass_set_color_store(struct mfrp_pass *p, unsigned index, uint8_t store, uint8_t resolve, char *err,
                               size_t err_size) {
-    if (index >= MFRP_MAX_RTS || !p->color[index])
+    if (!p || index >= MFRP_MAX_RTS || !p->color[index])
         return mvk_fail(err, err_size, "the pass has no colour attachment %u", index);
     if (resolve && !p->resolved[index])
         return mvk_fail(err, err_size, "colour attachment %u has no resolve texture", index);
@@ -508,6 +510,7 @@ int mfrp_pass_set_color_store(struct mfrp_pass *p, unsigned index, uint8_t store
     return 1;
 }
 int mfrp_pass_set_zs_store(struct mfrp_pass *p, uint8_t stencil, uint8_t store) {
+    if (!p) return 0;
     struct mfrp_attachment *a = stencil ? &p->d.stencil : &p->d.depth;
     if (!a->handle) return 0;
     a->store = store;
