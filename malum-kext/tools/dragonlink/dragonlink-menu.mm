@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-/* dragonlink-menu: the item beside the clock. Shows the network ports, the bridge and the board's own Wi-Fi, and turns
- * the two on and off. No rights of its own: dragonlinkd does the work. */
+/* dragonlink-menu: the item beside the clock. Shows the network ports, the board's temperature and fan, the bridge and
+ * the board's own Wi-Fi, and turns the last two on and off. No rights of its own: dragonlinkd does the work. */
 #import <AppKit/AppKit.h>
+#import <IOKit/IOKitLib.h>
 
 #include "link_protocol.hpp"
 
@@ -32,6 +33,15 @@ static bool ask(const std::string &command, int &status, std::string &text) {
     }
     close(fd);
     return dragonlink::split_answer(answer, status, text);
+}
+
+/* A number the driver keeps on IOResources; -1: there is none. */
+static long long sensor(CFStringRef key) {
+    const io_service_t at = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOResources"));
+    if (!at) return -1;
+    id value = CFBridgingRelease(IORegistryEntryCreateCFProperty(at, key, kCFAllocatorDefault, 0));
+    IOObjectRelease(at);
+    return [value isKindOfClass:NSNumber.class] ? [value longLongValue] : -1;
 }
 
 @interface LinkItem : NSObject <NSApplicationDelegate, NSMenuDelegate>
@@ -99,13 +109,20 @@ static bool ask(const std::string &command, int &status, std::string &text) {
 - (void)toggleWifi {
     [self change:_now.wifi == "on" ? "wifi off" : "wifi on"];
 }
-- (void)line:(NSString *)text {
-    [_menu addItemWithTitle:text action:nil keyEquivalent:@""].enabled = NO;
+- (NSMenuItem *)item:(NSString *)title symbol:(NSString *)symbol action:(SEL)action {
+    NSMenuItem *item = [_menu addItemWithTitle:title action:action keyEquivalent:@""];
+    item.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+    item.target = self;
+    item.enabled = action != nil;
+    return item;
+}
+- (void)header:(NSString *)title {
+    [_menu addItem:[NSMenuItem sectionHeaderWithTitle:title]];
 }
 - (void)show {
     const bool on = _now.known && _now.bridge;
-    NSImage *image = [NSImage imageWithSystemSymbolName:on ? @"point.3.filled.connected.trianglepath.dotted"
-                                                           : @"point.3.connected.trianglepath.dotted"
+    NSImage *image = [NSImage imageWithSystemSymbolName:on ? @"arrow.left.arrow.right.circle.fill"
+                                                           : @"arrow.left.arrow.right.circle"
                                accessibilityDescription:on ? @"Bridge on" : @"Bridge off"];
     [image setTemplate:YES];
     _item.button.image = image;
@@ -113,32 +130,42 @@ static bool ask(const std::string &command, int &status, std::string &text) {
     _item.button.appearsDisabled = !_now.known;
 
     [_menu removeAllItems];
-    if (!_now.known) [self line:@"The dragonlink service does not answer"];
-    for (const dragonlink::Port &p : _now.ports)
-        [self line:[NSString stringWithFormat:@"%s (%s): %@%@", p.kind.c_str(), p.name.c_str(),
-                                              p.link ? @"connected" : @"no cable",
-                                              p.bridged ? @", bridged" : @""]];
-    [_menu addItem:NSMenuItem.separatorItem];
-    NSMenuItem *bridge = [_menu addItemWithTitle:_busy ? @"Bridge: one moment…" : @"Bridge the network ports"
-                                          action:@selector(toggleBridge)
-                                   keyEquivalent:@""];
-    bridge.target = self;
+    if (!_now.known) [self item:@"The dragonlink service does not answer" symbol:@"exclamationmark.triangle" action:nil];
+    if (!_now.ports.empty()) [self header:@"Network Ports"];
+    for (const dragonlink::Port &p : _now.ports) {
+        NSMenuItem *port = [self item:[NSString stringWithFormat:@"%s (%s)", p.kind.c_str(), p.name.c_str()]
+                               symbol:p.kind == "USB-C" ? @"cable.connector.horizontal" : @"network"
+                               action:nil];
+        port.subtitle = [NSString stringWithFormat:@"%@%@", p.link ? @"Connected" : @"No cable",
+                                                   p.bridged ? @", in the bridge" : @""];
+    }
+    [self header:@"Sharing"];
+    NSMenuItem *bridge = [self item:_busy ? @"One moment…" : @"Bridge Network Ports"
+                             symbol:@"arrow.left.arrow.right"
+                             action:@selector(toggleBridge)];
     bridge.enabled = _now.known && !_busy;
     bridge.state = on ? NSControlStateValueOn : NSControlStateValueOff;
     bridge.toolTip =
         @"Do not connect both LAN ports to the same network while it is on. A restart turns it off.";
     if (!_now.wifi.empty()) {
         const bool up = _now.wifi == "on";
-        NSString *title =
-            up ? [NSString stringWithFormat:@"Own Wi-Fi (%u devices)", _now.stations] : @"Own Wi-Fi";
-        NSMenuItem *wifi = [_menu addItemWithTitle:title action:@selector(toggleWifi) keyEquivalent:@""];
-        wifi.target = self;
+        NSMenuItem *wifi = [self item:@"Own Wi-Fi"
+                               symbol:@"antenna.radiowaves.left.and.right"
+                               action:@selector(toggleWifi)];
+        if (up)
+            wifi.subtitle = [NSString stringWithFormat:@"%u %@", _now.stations, _now.stations == 1 ? @"device" : @"devices"];
         wifi.enabled = !_busy;
         wifi.state = up ? NSControlStateValueOn : NSControlStateValueOff;
         wifi.toolTip = @"The card is either in a network or is one: macOS's Wi-Fi is off while this is on.";
     }
     if (_problem.length)
-        [self line:[_problem stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]];
+        [self item:[_problem stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]
+            symbol:@"exclamationmark.triangle"
+            action:nil];
+    const std::string heat = dragonlink::heat_line(sensor(CFSTR("MalumTemperature")), sensor(CFSTR("MalumFanPercent")));
+    if (heat.empty()) return;
+    [self header:@"Board"];
+    [self item:[NSString stringWithUTF8String:heat.c_str()] symbol:@"thermometer.medium" action:nil];
 }
 @end
 

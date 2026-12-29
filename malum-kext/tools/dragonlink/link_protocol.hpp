@@ -80,6 +80,14 @@ inline Status parse_status(const std::string &text) {
             p.bridged |= p.name == m;
     return s;
 }
+/* The board's heat, as the driver publishes it (malum-kext/q8b_sensors.hpp): 1/10 degrees C and percent, -1 for what is
+ * not there. Empty: nothing to show. */
+inline std::string heat_line(long long deci, long long fan) {
+    std::string s;
+    if (deci > 0 && deci < 1500) s = std::to_string((deci + 5) / 10) + " °C";
+    if (fan >= 0 && fan <= 100) s += (s.empty() ? "Fan " : ", fan ") + std::to_string(fan) + " %";
+    return s;
+}
 /* The service's answer: false when it is not one. */
 inline bool split_answer(const std::string &answer, int &status, std::string &text) {
     const size_t end = answer.find('\n');

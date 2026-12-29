@@ -30,7 +30,7 @@ class Dragonlink(unittest.TestCase):
     def test_programs(self):
         subprocess.run([*FLAGS, str(TOOL / "dragonlinkd.cpp"), "-o", self.exe], check=True)
         self.assertEqual(subprocess.run([self.exe], capture_output=True).returncode, 77)  # not as root
-        subprocess.run([*FLAGS, "-fobjc-arc", str(TOOL / "dragonlink-menu.mm"), "-framework", "AppKit",
+        subprocess.run([*FLAGS, "-fobjc-arc", str(TOOL / "dragonlink-menu.mm"), "-framework", "AppKit", "-framework", "IOKit",
                         "-o", self.exe], check=True)
 
 

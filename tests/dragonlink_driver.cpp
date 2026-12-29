@@ -40,6 +40,9 @@ int main() {
     CHECK(s.known && !s.bridge && s.ports.empty() && s.wifi.empty());
     CHECK(!parse_status("").known && !parse_status("malum-share: no\nbridge\n").known);
 
+    CHECK(heat_line(414, 30) == "41 °C, fan 30 %" && heat_line(415, -1) == "42 °C" && heat_line(-1, 0) == "Fan 0 %");
+    CHECK(heat_line(-1, -1).empty() && heat_line(4000, 0xffffffffll).empty());
+
     int status = -1;
     std::string text;
     CHECK(split_answer("0\nbridge off\n", status, text) && status == 0 && text == "bridge off\n");
